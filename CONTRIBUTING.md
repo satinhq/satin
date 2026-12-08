@@ -29,6 +29,10 @@ Check [Known issues](docs/known-issues.md) first: it may already be listed.
 
 Keep pull requests focused on one change. Documentation fixes are welcome on their own.
 
+## Release notes
+
+A change people will notice gets an entry under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md). The release commit renames that heading to `## X.Y.Z`. Once npm has published the version, a follow-up commit adds the publish day in UTC: `## X.Y.Z - YYYY-MM-DD`. The site's [Changelog](https://satin.build/docs/changelog.html) page is generated from this file, and the GitHub Release body for `vX.Y.Z` is printed from it with `node scripts/release/notes.mjs X.Y.Z`, so both show the same text.
+
 ## Sign your work
 
 Sign off every commit under the Developer Certificate of Origin 1.1 (below) with `git commit -s`, using your own name and email. A sign-off certifies the rights described in the certificate. Don't sign for someone else. No Contributor License Agreement is needed.

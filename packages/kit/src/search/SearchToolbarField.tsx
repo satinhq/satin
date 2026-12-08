@@ -5,7 +5,14 @@ import {
   PadSearchPresentationContext,
   PadSearchTabContext,
 } from './PadSearchPresentationContext.tsx'
-import { useContext, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import { createPortal } from 'react-dom'
 import { GlassBackground } from '../glass/GlassEffect.tsx'
@@ -66,6 +73,40 @@ export function SearchToolbarField({
   const pad = navigation && readDeviceIdiom() === 'pad'
   const search = useSearchPresentation(configuration, inputRef, pad)
   const { presented } = search
+  const ownsItem = !host.hasAttribute('data-satin-search-toolbar-host')
+  const [item] = useState(() => host.ownerDocument.createElement('div'))
+  const [attachedHost, setAttachedHost] = useState<HTMLElement>()
+  const movingItem = useRef(false)
+  useLayoutEffect(() => {
+    if (!ownsItem) return
+    item.setAttribute('data-satin-toolbar-item', 'search')
+    if (pad) item.setAttribute('data-satin-search-pad-item', 'true')
+    else item.removeAttribute('data-satin-search-pad-item')
+    if (pad && presented) item.setAttribute('data-satin-search-expanded', 'true')
+    else item.removeAttribute('data-satin-search-expanded')
+    if (item.parentElement === host) return
+
+    // The portal keeps one container. Older WebKit can blur during a DOM move.
+    const input = inputRef.current
+    const focused = input && input.ownerDocument.activeElement === input
+    const selection = focused
+      ? ([input.selectionStart, input.selectionEnd, input.selectionDirection ?? undefined] as const)
+      : undefined
+    movingItem.current = true
+    try {
+      if (item.isConnected && host.isConnected && typeof host.moveBefore === 'function')
+        host.moveBefore(item, null)
+      else host.append(item)
+      if (focused && input.ownerDocument.activeElement !== input) {
+        focusFromFramework(input, { preventScroll: true })
+        if (selection) input.setSelectionRange(...selection)
+      }
+      setAttachedHost(host)
+    } finally {
+      movingItem.current = false
+    }
+  }, [host, item, ownsItem, pad, presented])
+  useLayoutEffect(() => () => item.remove(), [item, ownsItem])
   useSearchKeyboardMotion(rowRef, !navigation, presented)
   usePadSearchFieldMotion(rowRef, pad && !drawer, presented, searchTab !== null, liquid?.regions)
   useLayoutEffect(() => {
@@ -96,7 +137,6 @@ export function SearchToolbarField({
   }, [presented, scroller, screenKey, stacked, navigation, drawer])
 
   const prompt = configuration.prompt ?? 'Search'
-  const ownsItem = !host.hasAttribute('data-satin-search-toolbar-host')
   const row = (
     <div
       ref={rowRef}
@@ -110,7 +150,7 @@ export function SearchToolbarField({
         <GlassBackground
           shape="capsule"
           recipe={darkAppearance ? undefined : 'searchField'}
-          toolbarMaterial={!presented && !navigation}
+          toolbarMaterial={!presented && !navigation && (!ownsItem || attachedHost === host)}
         />
         <SymbolImage
           name="magnifyingglass"
@@ -128,7 +168,13 @@ export function SearchToolbarField({
           value={configuration.text}
           onChange={search.change}
           onFocus={search.present}
-          onBlur={pad ? search.resign : undefined}
+          onBlur={
+            pad
+              ? () => {
+                  if (!movingItem.current) search.resign()
+                }
+              : undefined
+          }
           onSubmit={search.submit}
           onKeyDown={event => {
             if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
@@ -188,20 +234,7 @@ export function SearchToolbarField({
   ))
   return (
     <>
-      {createPortal(
-        ownsItem ? (
-          <div
-            data-satin-toolbar-item="search"
-            data-satin-search-pad-item={pad || undefined}
-            data-satin-search-expanded={(pad && presented) || undefined}
-          >
-            {row}
-          </div>
-        ) : (
-          row
-        ),
-        host,
-      )}
+      {createPortal(row, ownsItem ? item : host)}
       {navigation && (!pad || drawer) && configuration.scopes && presented && (
         <div data-satin-search-navigation-scopes="" data-satin-search-presented="">
           <SearchScopesBar scopes={configuration.scopes} presented={presented} />

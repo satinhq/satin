@@ -14,6 +14,7 @@ export {
   type TabSectionProps,
   type TabProps,
   type TabViewProps,
+  type TabBarMinimizeBehavior,
   useNavigation,
   type Navigation,
   type RunAppOptions,

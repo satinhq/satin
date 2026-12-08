@@ -316,6 +316,30 @@ it('does not let an optional script failure obscure a slow but successful app', 
   expect(prelaunchDOM.querySelector('[role="alert"]')).toBeNull()
 })
 
+it.each(['error', 'abort'])('ignores a Cloudflare analytics %s during launch', eventType => {
+  const mark = vi.spyOn(performance, 'mark')
+  const beacon = document.createElement('script')
+  beacon.src =
+    'https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092'
+  document.body.append(beacon)
+  installLaunchWatchdog(10_000)
+  beacon.dispatchEvent(new Event(eventType))
+  expect(prelaunchDOM.querySelector('[role="alert"]')).toBeNull()
+  window.dispatchEvent(new Event('satin-launch-revealed'))
+  expect(mark).not.toHaveBeenCalledWith('satin-launch-failed')
+})
+
+it('does not extend the launch deadline for a pending Cloudflare beacon', () => {
+  const beacon = document.createElement('script')
+  beacon.src = 'https://static.cloudflareinsights.com/beacon.min.js'
+  document.body.append(beacon)
+  installLaunchWatchdog(10_000)
+  vi.advanceTimersByTime(10_000)
+  expect(prelaunchDOM.querySelector('[role="alert"]')?.textContent).toContain(
+    'Launch stopped making progress.',
+  )
+})
+
 it('replaces a script timeout with its real failure and preserves it through unrelated progress', () => {
   installLaunchWatchdog(10_000)
   document.body.insertAdjacentHTML('beforeend', '<script src="/failed-entry.js"></script>')

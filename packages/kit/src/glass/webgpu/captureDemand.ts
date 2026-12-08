@@ -1,7 +1,7 @@
 import { orderedTopLayerDialogs } from '../../modal/lifecycle.ts'
 import { topLayerDialogOf } from '../topLayer.ts'
 import { contextSampleInset } from './contextComposite.ts'
-import { atRest, presentationTravel } from '../presentationFrame.ts'
+import { atRest, heldPresentations, presentationTravel } from '../presentationFrame.ts'
 import { bandsCover, snapCaptureBand, type CaptureBand, type SampleRect } from './captureBands.ts'
 
 export type { CaptureBand, SampleRect } from './captureBands.ts'
@@ -42,6 +42,15 @@ export function beneathPresentation(host: Element) {
   return dialogs
     .slice(own + 1)
     .some(dialog => dialog.open && dialog.hasAttribute('data-satin-presentation'))
+}
+
+/** Whether `host` is content of a presentation held for its first glass (a sheet about to enter).
+ * The entrance moves the presentation's glass over all of it: once that motion is prepared, its
+ * envelope samples the whole of `host`. A capture of a part of it would be followed by a whole one
+ * before the presentation could move. */
+export function enteringPresentation(host: Element) {
+  const dialog = topLayerDialogOf(host)
+  return !!dialog && heldPresentations(host.ownerDocument).some(([node]) => dialog.contains(node))
 }
 
 type HostBox = { left: number; top: number; right: number; bottom: number }

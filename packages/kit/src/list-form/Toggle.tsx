@@ -273,6 +273,7 @@ function ToggleControl({
       data-satin-toggle={row ? undefined : 'true'}
       data-satin-horizontal-drag={!row && !disabled ? 'both' : undefined}
       data-checked={checked}
+      data-satin-glass-own-contact="true"
       onPointerDown={begin}
       onPress={() => {
         onChange(!checked)

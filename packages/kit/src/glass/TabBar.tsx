@@ -14,7 +14,8 @@ import { MaterialEffectContext } from './liquidContext.ts'
 import { sidebarCssTokens } from '../settings/tokens.ts'
 import { AdaptiveTabsContext } from '../layout/adaptiveTabsContext.ts'
 import { useSafeAreaMetrics } from '../safe-area/useSafeAreaMetrics.ts'
-import { GLASS_DOCK_HEIGHT_PX, glassDockHeight, glassDockWidth } from './lens/Scene.tsx'
+import { GLASS_DOCK_HEIGHT_PX, glassDockHeight } from './lens/Scene.tsx'
+import { tabBarHeight, tabBarIdiom, tabBarWidth } from '../tabs/tabBarLayout.ts'
 import { useLayoutClass } from '../root/runtimeContext.ts'
 import {
   useId,
@@ -32,6 +33,7 @@ import { Pressable } from '../press/Pressable.tsx'
 import { useGlassMaterialContext } from './context.ts'
 import { resolveTabBarModel, TabBarAccessoryContext } from './tabBarModel.ts'
 import { type GlassVariant } from './tokens.ts'
+import type { TabBarMinimizeBehavior } from '../tabs/tabMinimization.ts'
 
 export type TabBarItem = Readonly<{
   accessibilityLabel?: string
@@ -55,6 +57,8 @@ export type TabBarProps = Omit<HTMLAttributes<HTMLElement>, 'children' | 'onSele
     adaptive?: boolean
     onShowSidebar?: () => void
     variant?: GlassVariant
+    /** TabView's `tabBarMinimizeBehavior`, carried to the glass runtime that minimizes the bar. */
+    minimizeBehavior?: TabBarMinimizeBehavior
   }>
 
 /** An item's horizontal extent inside the tab bar host, in CSS pixels from its left edge. */
@@ -77,6 +81,7 @@ export function TabBar({
   selected,
   style,
   variant = 'regular',
+  minimizeBehavior,
   ...props
 }: TabBarProps) {
   const searchPresentation = useContext(PadSearchPresentationContext)
@@ -115,6 +120,10 @@ export function TabBar({
   const hasAccessory = useContext(TabBarAccessoryContext)
   const compact =
     readDeviceIdiom() === 'phone' && metrics.layoutViewport.width > metrics.layoutViewport.height
+  // A phone bar hugs its items only when no accessory shares its chrome. Native iOS 27.2 keeps
+  // the full-width bar with an accessory in both orientations (landscape: 640 pt for three or
+  // five tabs), so the bar, the accessory and the Search target share one frame.
+  const compactHugsItems = compact && !hasAccessory
   const intrinsicWidth =
     readDeviceIdiom() === 'phone' && !compact && items.length < 4 && !hasAccessory
 
@@ -122,13 +131,14 @@ export function TabBar({
   const actionSize = compact
     ? glassDockHeight(metrics.layoutViewport.width, metrics.layoutViewport.height)
     : GLASS_DOCK_HEIGHT_PX
-  const availableDockWidth =
-    glassDockWidth(
-      metrics.layoutViewport.width,
-      metrics.screen,
-      metrics.insets,
-      metrics.layoutViewport.height,
-    ) - (hasTrailingAction ? actionSize + 8 : 0)
+  const idiom = tabBarIdiom()
+  const barWidth = tabBarWidth(
+    metrics.layoutViewport.width,
+    metrics.layoutViewport.height,
+    metrics.insets,
+    idiom,
+  )
+  const availableDockWidth = barWidth - (hasTrailingAction ? actionSize + 8 : 0)
   const action = hasTrailingAction ? (
     <TabTrailingSlot
       kind="action"
@@ -194,6 +204,7 @@ export function TabBar({
       placement: 'top',
       searchProgress,
       itemFrames,
+      minimizeBehavior,
     })
     return () => liquid?.registerTabs(regionId, undefined)
   }, [
@@ -208,6 +219,7 @@ export function TabBar({
     liquidTop,
     itemFrames,
     searchProgress,
+    minimizeBehavior,
   ])
 
   useLayoutEffect(() => {
@@ -221,6 +233,7 @@ export function TabBar({
       tint,
       insetHost: elementRef.current ?? undefined,
       intrinsicWidth,
+      minimizeBehavior,
     })
     return () => liquid?.registerTabs(regionId, undefined)
   }, [
@@ -234,6 +247,7 @@ export function TabBar({
     tint,
     sidebar,
     intrinsicWidth,
+    minimizeBehavior,
   ])
   if (!sidebar)
     return (
@@ -244,25 +258,25 @@ export function TabBar({
           }}
           data-satin-tab-inset="true"
           style={{
-            height: compact
-              ? glassDockHeight(metrics.layoutViewport.width, metrics.layoutViewport.height)
-              : metrics.layoutViewport.width > metrics.layoutViewport.height
-                ? 48
-                : GLASS_DOCK_HEIGHT_PX,
-            width:
-              compact || intrinsicWidth
-                ? 'max-content'
-                : glassDockWidth(
-                    metrics.layoutViewport.width,
-                    metrics.screen,
-                    metrics.insets,
-                    metrics.layoutViewport.height,
-                  ),
+            height: tabBarHeight(
+              metrics.layoutViewport.width,
+              metrics.layoutViewport.height,
+              idiom,
+            ),
+            width: compactHugsItems || intrinsicWidth ? 'max-content' : barWidth,
             maxWidth: availableDockWidth,
-            transform: `translateX(${(metrics.insets.left - metrics.insets.right) / 2}px)`,
+            // A trailing action takes the bar's end, so the items start at its leading edge.
+            marginInline: hasTrailingAction ? 0 : 'auto',
+            // TabView's phone chrome (and any chrome with an action) is already the bar,
+            // centred in the safe area (`tabBarLayout`); only an iPad bar without one centres
+            // itself here. Shifting both counted a one-sided inset twice.
+            transform:
+              idiom === 'phone' || hasTrailingAction
+                ? undefined
+                : `translateX(${(metrics.insets.left - metrics.insets.right) / 2}px)`,
           }}
         >
-          {(compact || intrinsicWidth) && (
+          {(compactHugsItems || intrinsicWidth) && (
             <div
               data-satin-tab-size-probe={compact ? 'true' : 'portrait'}
               style={{ '--satin-tab-count': items.length } as CSSProperties}

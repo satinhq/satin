@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ShapeCadence, evaluateTrack, validateTrack } from './cadence.ts'
+import { ShapeCadence, evaluateTrack, validateTrack } from '../../../../glass/dist/webgpu/cadence.js'
 describe('page-locked glass timing', () => {
   it.each([30, 60, 120])('caps a %i Hz page without catching up missed frames', hz => {
     const clock = new ShapeCadence()

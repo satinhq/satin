@@ -1,8 +1,12 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { TAB_BAR_MATERIAL, TAB_PILL_MATERIAL, TAB_MATERIAL_LUMINANCES } from './tabMaterialModel.ts'
-import { stableTabSelection } from './tabSelectionMaterial.ts'
+import {
+  TAB_BAR_MATERIAL,
+  TAB_PILL_MATERIAL,
+  TAB_MATERIAL_LUMINANCES,
+} from '../../../../glass/dist/lens/tabMaterialModel.js'
+import { stableTabSelection } from '../../../../glass/dist/lens/tabSelectionMaterial.js'
 import { TAB_SELECTION_MEASUREMENTS } from './tabSelectionMeasurements.test-fixture'
 
 describe('Phase reference fit flat-constrained dense-input model', () => {

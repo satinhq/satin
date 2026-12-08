@@ -12,6 +12,13 @@ export function imageRequiredForReveal(root: HTMLElement, image: HTMLImageElemen
     rect.top >= route.bottom
   )
     return false
+  return !hiddenWithin(root, image)
+}
+
+/** Whether something between the image and the root hides it: a hidden, inactive-tab or covered
+ * ancestor, `display: none`, or `visibility: hidden` the image did not set to guard its own
+ * pending pixels. */
+export function hiddenWithin(root: HTMLElement, image: HTMLImageElement) {
   const rootVisibility = getComputedStyle(root).visibility
   for (
     let parent: HTMLElement | null = image;
@@ -21,9 +28,10 @@ export function imageRequiredForReveal(root: HTMLElement, image: HTMLImageElemen
     if (
       parent.hidden ||
       parent.dataset.satinTabActive === 'false' ||
+      parent.dataset.satinCovered === 'true' ||
       getComputedStyle(parent).display === 'none'
     )
-      return false
+      return true
     // Pending artwork hides its own undecoded pixels. That deliberate guard is
     // distinct from a hidden ancestor or an author-hidden committed image.
     const pendingMarker = parent === image && image.hasAttribute('data-satin-content-pending')
@@ -32,9 +40,9 @@ export function imageRequiredForReveal(root: HTMLElement, image: HTMLImageElemen
       (parent.style.visibility === 'hidden' ||
         (rootVisibility !== 'hidden' && getComputedStyle(parent).visibility === 'hidden'))
     )
-      return false
+      return true
   }
-  return true
+  return false
 }
 
 export function hasPendingContent(root: HTMLElement) {

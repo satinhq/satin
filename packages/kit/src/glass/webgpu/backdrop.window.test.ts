@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
-import { Backdrop } from './backdrop.ts'
-import { FrameGraph } from './frameGraph.ts'
-import type { LayerDevice } from './layers.ts'
-import { compositeUniforms, planeCompositeUniforms } from './rasterUniforms.ts'
-import type { BackdropLayer, RasterSetup } from '../worker/protocol.ts'
+import { Backdrop } from '../../../../glass/dist/webgpu/backdrop.js'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import { compositeUniforms, planeCompositeUniforms } from '../../../../glass/dist/webgpu/rasterUniforms.js'
+import type { BackdropLayer, RasterSetup } from '../../../../glass/dist/worker/protocol.js'
 
 // What glass shows where a plane's capture window has no pixels (review round, October 2).
 // A window edge that is not an end of the content is "open": beyond it the plane's fill is shown,

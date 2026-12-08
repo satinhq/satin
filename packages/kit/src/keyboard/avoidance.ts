@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 import { caretLineAt, type CaretLine } from './caretMirror.ts'
 import { revealDelta } from './geometry.ts'
 
@@ -100,7 +101,7 @@ export function createKeyboardAvoidance() {
     if (!surface.isConnected) return
     if (state.lift) {
       state.lift.spacer?.remove()
-      surface.scrollTop = state.lift.scrollTop
+      setProgrammaticScrollTop(surface, state.lift.scrollTop)
     } else surface.style.paddingBottom = state.restorePadding
     surface.removeAttribute('data-satin-keyboard-avoiding')
   }
@@ -261,7 +262,7 @@ export function createKeyboardAvoidance() {
 
     const scrollBy = (scroller: HTMLElement, delta: number) => {
       const before = scroller.scrollTop
-      scroller.scrollTop = before + delta
+      setProgrammaticScrollTop(scroller, before + delta)
       const moved = scroller.scrollTop - before
       if (caret) caret = { top: caret.top - moved, bottom: caret.bottom - moved }
       return moved

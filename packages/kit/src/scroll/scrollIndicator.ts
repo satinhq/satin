@@ -11,6 +11,8 @@
  * top at the bar's safe edge + 3 pt even under a large title).
  */
 
+import { afterNativeScroll, type NativeScrollSnapshot } from './nativeScroll.ts'
+
 /** Minimum thumb length while not rubber-banding, as UIKit keeps. */
 const MINIMUM_THUMB_PX = 36
 /** Shortest the thumb gets while rubber-banding past an end. */
@@ -57,12 +59,45 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
   scroller.dataset.satinScrollIndicatorOwned = 'true'
   const { frame, track, thumb, mode = 'screen' } = parts
   let trackLength = 0
+  let cachedVisible = 0
+  let cachedTotal = 0
+  let lastLength = -1
+  let lastPosition = -1
   let hideTimer = 0
+  let hideDeadline = 0
   let interacting = false
   let heldPointer: number | undefined
   let contactTimer = 0
   let layoutFrame = 0
   let disposed = false
+  // Use a paused WAAPI transform animation on real browsers so moving the thumb on scroll never
+  // mutates the DOM `style` attribute (eliminating per-frame style recalcs and MutationObserver
+  // wakes across the document). Falls back to inline style.transform where WAAPI is unavailable.
+  const WAAPI_RANGE_PX = 10_000
+  const useWaapiPosition =
+    typeof thumb.animate === 'function' &&
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('animation-timeline: scroll()')
+  let positionAnimation: Animation | undefined
+  const setThumbPosition = (position: number) => {
+    if (useWaapiPosition) {
+      if (!positionAnimation) {
+        positionAnimation = thumb.animate(
+          [
+            { transform: 'translate3d(0, 0px, 0)' },
+            { transform: `translate3d(0, ${WAAPI_RANGE_PX}px, 0)` },
+          ],
+          { duration: WAAPI_RANGE_PX, fill: 'both', easing: 'linear' },
+        )
+        positionAnimation.finished?.catch(() => {})
+        positionAnimation.pause()
+      }
+      positionAnimation.currentTime = Math.max(0, Math.min(WAAPI_RANGE_PX, position))
+      return
+    }
+    thumb.style.transform = `translate3d(0, ${position}px, 0)`
+  }
   // Navigation entries also publish a presentation kind; only dialogs own sheet motion/insets.
   const nearestPresentation = frame.closest('dialog[data-satin-presentation]')
   const presentation =
@@ -73,29 +108,41 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
     ? frame.closest<HTMLElement>('.satin-presentation-surface')
     : null
 
-  const place = () => {
-    const visible = scroller.clientHeight
-    const total = scroller.scrollHeight
+  const setScrollable = (value: 'true' | 'false') => {
+    if (track.dataset.satinScrollIndicatorScrollable !== value)
+      track.dataset.satinScrollIndicatorScrollable = value
+  }
+  const place = (scrollTop?: number) => {
+    const visible = cachedTotal > 0 ? cachedVisible : scroller.clientHeight
+    const total = cachedTotal > 0 ? cachedTotal : scroller.scrollHeight
     const range = total - visible
     if (range <= 0 || trackLength <= 0) {
-      track.dataset.satinScrollIndicatorScrollable = 'false'
+      setScrollable('false')
       return
     }
-    track.dataset.satinScrollIndicatorScrollable = 'true'
-    const offset = scroller.scrollTop
+    setScrollable('true')
+    const offset = scrollTop ?? scroller.scrollTop
     const overshoot = offset < 0 ? -offset : Math.max(0, offset - range)
     const resting = Math.max(MINIMUM_THUMB_PX, (trackLength * visible) / total)
     const length = Math.max(MINIMUM_BANDED_THUMB_PX, resting - overshoot)
     const progress = Math.min(1, Math.max(0, offset / range))
     const position = progress * (trackLength - length)
-    thumb.style.height = `${length}px`
-    thumb.style.transform = `translate3d(0, ${position}px, 0)`
+    if (Math.abs(length - lastLength) >= 0.01) {
+      lastLength = length
+      thumb.style.height = `${length}px`
+    }
+    if (Math.abs(position - lastPosition) >= 0.01) {
+      lastPosition = position
+      setThumbPosition(position)
+    }
   }
 
   // Detents supply the scale. A rounded clientHeight/border-box ratio is not that transform.
   const measure = () => {
     const frameBox = frame.getBoundingClientRect()
     const scrollerBox = scroller.getBoundingClientRect()
+    cachedVisible = scroller.clientHeight
+    cachedTotal = scroller.scrollHeight
     const frameStyle = getComputedStyle(frame)
     const declaredScale = parseFloat(frameStyle.getPropertyValue('--satin-sheet-content-scale'))
     const scale = declaredScale > 0 ? declaredScale : 1
@@ -133,13 +180,26 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
   }
 
   const hide = () => {
+    hideTimer = 0
     if (heldPointer !== undefined) return
+    const remaining = hideDeadline - performance.now()
+    if (remaining > 8) {
+      hideTimer = window.setTimeout(hide, remaining)
+      return
+    }
     interacting = false
     track.dataset.satinScrollIndicatorVisible = 'false'
   }
   const scheduleHide = () => {
-    window.clearTimeout(hideTimer)
-    if (heldPointer === undefined) hideTimer = window.setTimeout(hide, HIDE_DELAY_MS)
+    if (heldPointer !== undefined) {
+      if (hideTimer) {
+        window.clearTimeout(hideTimer)
+        hideTimer = 0
+      }
+      return
+    }
+    hideDeadline = performance.now() + HIDE_DELAY_MS
+    if (!hideTimer) hideTimer = window.setTimeout(hide, HIDE_DELAY_MS)
   }
   const endContact = () => {
     if (heldPointer === undefined) return
@@ -175,7 +235,10 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
     if (heldPointer !== undefined) return
     interacting = true
     heldPointer = event.pointerId
-    window.clearTimeout(hideTimer)
+    if (hideTimer) {
+      window.clearTimeout(hideTimer)
+      hideTimer = 0
+    }
     // Ancestors may actually scroll by chaining. Input arms them; only their own scroll shows them.
     window.addEventListener('pointerup', ended, true)
     window.addEventListener('pointercancel', ended, true)
@@ -189,9 +252,9 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
     interacting = true
     scheduleHide()
   }
-  const scrolled = (event: Event) => {
-    if (!interacting || event.target !== scroller) return
-    place()
+  const scrolled = (snapshot: NativeScrollSnapshot) => {
+    if (!interacting) return
+    place(snapshot.top)
     if (track.dataset.satinScrollIndicatorVisible !== 'true')
       track.dataset.satinScrollIndicatorVisible = 'true'
     scheduleHide()
@@ -206,7 +269,7 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
     scheduleMeasure()
   })
   children.observe(scroller, { childList: true })
-  scroller.addEventListener('scroll', scrolled, { passive: true })
+  const releaseScroll = afterNativeScroll(scroller, scrolled)
   scroller.addEventListener('pointerdown', startInteraction, true)
   scroller.addEventListener('wheel', wheel, { passive: true, capture: true })
   const motion = new MutationObserver(scheduleMeasure)
@@ -221,13 +284,17 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
     disposed = true
     endContact()
     window.clearTimeout(hideTimer)
+    hideTimer = 0
     cancelAnimationFrame(layoutFrame)
     motion.disconnect()
     resize.disconnect()
     children.disconnect()
-    scroller.removeEventListener('scroll', scrolled)
+    releaseScroll()
+    positionAnimation?.cancel()
+    positionAnimation = undefined
     scroller.removeEventListener('pointerdown', startInteraction, true)
     scroller.removeEventListener('wheel', wheel, true)
+    hideDeadline = 0
     hide()
     track.dataset.satinScrollIndicatorScrollable = 'false'
     if (indicatorOwners.get(scroller) === release) indicatorOwners.delete(scroller)

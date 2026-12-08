@@ -1,15 +1,20 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { fallbackGlassRequested } from './selection.ts'
+import { fallbackGlassRequested, requestedCssMaterial } from './selection.ts'
 import { FallbackGlassRuntime } from './runtime.ts'
 import { FallbackMaterial } from './material.ts'
-import { TabMotion, TAB_INTERACTIVE_MOTION } from '../lens/tabMotion.ts'
-import { createRenderSpecs, type RuntimeGeometry } from '../renderSpecs.ts'
+import { TabMotion, TAB_INTERACTIVE_MOTION } from '../../../../glass/dist/lens/tabMotion.js'
+import { createRenderSpecs, type RuntimeGeometry, type RuntimeOptions } from '../renderSpecs.ts'
+import { ProductionGlassRuntime } from '../webgpu/production.ts'
+import { TabBarMinimization, type TabBarMinimizeBehavior } from '../../tabs/tabMinimization.ts'
+import { observeNativeScroll } from '../../scroll/nativeScroll.ts'
 import { FallbackRegions } from './regions.ts'
 import { holdPresentationForGlass } from '../../presentation/glassReady.ts'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 import { FallbackCanvasOwnership } from './canvasOwnership.ts'
 import { setGlassShapeTrack } from '../shapeTrackRegistry.ts'
+import { tabTouch } from '../../../test/tabTouch.ts'
+import { droppingKnots, largestDrift, sampleTimes, valuesAt } from '../../../test/sampledTracks.ts'
 
 afterEach(() => {
   delete document.documentElement.dataset.satinGlass
@@ -30,6 +35,44 @@ it('requires explicit selection even when WebGPU is unavailable, and allows a UR
   expect(fallbackGlassRequested()).toBe(false)
   window.history.replaceState(null, '', '/?glass=fallback')
   expect(fallbackGlassRequested()).toBe(true)
+})
+
+it('selects each CSS material by name, and nothing when unset', () => {
+  vi.stubEnv('SATIN_STRICT_GLASS', '')
+  expect(requestedCssMaterial()).toBe(null)
+  for (const value of ['fallback', 'flat'] as const) {
+    document.documentElement.dataset.satinGlass = value
+    expect(requestedCssMaterial()).toBe(value)
+    expect(fallbackGlassRequested()).toBe(true)
+  }
+  window.history.replaceState(null, '', '/?glass=webgpu')
+  expect(requestedCssMaterial()).toBe(null)
+  delete document.documentElement.dataset.satinGlass
+  window.history.replaceState(null, '', '/?glass=flat')
+  expect(requestedCssMaterial()).toBe('flat')
+  // Strict glass (a strict build) wins over the measuring setting too.
+  vi.stubEnv('SATIN_STRICT_GLASS', '1')
+  expect(requestedCssMaterial()).toBe(null)
+})
+
+it('draws the flat material with the same fill and nothing sampled behind it', () => {
+  const spec = {
+    frameX: 0,
+    frameY: 0,
+    shape: { first: { centerX: 150, centerY: 31, halfWidth: 150, halfHeight: 31, radius: 31 } },
+  } as import('../../../../glass/dist/renderSpecs.js').SurfaceRenderSpec
+  const part = (sampled?: boolean) => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const material = new FallbackMaterial(host, sampled === undefined ? undefined : { sampled })
+    material.paint(spec, 'light')
+    return material.element.firstElementChild as HTMLElement
+  }
+  const blurred = part()
+  const flat = part(false)
+  expect(blurred.style.backdropFilter).toBe('blur(18px) saturate(1.4)')
+  expect(flat.style.backdropFilter).toBe('none')
+  expect(flat.style.background).toBe(blurred.style.background)
 })
 
 it('paints registered sheet corners without a GPU and removes material with its owner', () => {
@@ -271,7 +314,7 @@ it.each([0, -30_000, 30_000])(
       shape: {
         first: { centerX: 150, centerY: 31, halfWidth: 150, halfHeight: 31, radius: 31 },
       },
-    } as import('../renderSpecs.ts').SurfaceRenderSpec
+    } as import('../../../../glass/dist/renderSpecs.js').SurfaceRenderSpec
     const compact = {
       ...spec,
       shape: {
@@ -296,7 +339,7 @@ it.each([0, -30_000, 30_000])(
   },
 )
 
-it('takes chrome canvas ownership and reprojects a running collapse when geometry changes', async () => {
+function tabFixture(finished = new Promise<void>(() => {})) {
   Object.defineProperty(document, 'fonts', {
     configurable: true,
     value: { ready: Promise.resolve() },
@@ -316,7 +359,7 @@ it('takes chrome canvas ownership and reprojects a running collapse when geometr
       ({
         effect: new Effect(frames as Keyframe[]),
         cancel() {},
-        finished: new Promise(() => {}),
+        finished,
         startTime: 0,
       }) as unknown as Animation,
   )
@@ -357,18 +400,152 @@ it('takes chrome canvas ownership and reprojects a running collapse when geometr
     tabBarPillCenterY: 31,
   }
   const play = vi.spyOn(FallbackMaterial.prototype, 'play').mockResolvedValue(undefined)
-  const runtime = await FallbackGlassRuntime.create({
+  const options = {
     geometry,
     appearance: 'dark',
     elements: { chrome: { dock }, band: { canvas, rimCanvas }, scroller, contentHost: scroller },
-  } as unknown as import('../renderSpecs.ts').RuntimeOptions)
+  } as unknown as RuntimeOptions
+  return { options, dock, scroller, play, canvas, rimCanvas, lift, appCanvas }
+}
+
+/** These fixtures exercise the scroll rule, so they opt in the way an app's TabView does. */
+async function mountFallbackTabs(behavior: TabBarMinimizeBehavior | 'unset' = 'onScrollDown') {
+  const fixture = tabFixture()
+  const runtime = await FallbackGlassRuntime.create(fixture.options)
+  if (behavior !== 'unset') runtime.setTabBarMinimizeBehavior(behavior)
+  return { ...fixture, runtime }
+}
+
+function scrollDown(scroller: HTMLElement) {
+  tabTouch(scroller, 'touchstart', 1, 650)
+  tabTouch(scroller, 'touchmove', 1, 550)
+  scroller.scrollTop = 100
+  scroller.dispatchEvent(new Event('scroll'))
+  tabTouch(scroller, 'touchend', 1, 550)
+}
+
+it.each(['unset', 'automatic', 'never'] as const)(
+  'keeps the bar expanded through a long scroll when the option is %s',
+  async behavior => {
+    const { runtime, scroller, play } = await mountFallbackTabs(behavior)
+    scrollDown(scroller)
+    expect(play).not.toHaveBeenCalled()
+    expect(runtime['minimize'].compact).toBe(false)
+    runtime.dispose()
+  },
+)
+
+it.each(['automatic', 'never'] as const)(
+  'restores a minimized bar when the option changes to %s',
+  async behavior => {
+    const { runtime, scroller, play } = await mountFallbackTabs()
+    scrollDown(scroller)
+    expect(runtime['minimize'].compact).toBe(true)
+    const collapses = play.mock.calls.length
+    runtime.setTabBarMinimizeBehavior(behavior)
+    // The restore plays on the dock and its selection thumb.
+    expect(play.mock.calls.length).toBe(collapses + 2)
+    expect(runtime['minimize'].compact).toBe(false)
+    // The bar stays expanded under the new option.
+    scroller.scrollTop = 0
+    scroller.dispatchEvent(new Event('scroll'))
+    const restores = play.mock.calls.length
+    scrollDown(scroller)
+    expect(play.mock.calls.length).toBe(restores)
+    expect(runtime['minimize'].compact).toBe(false)
+    runtime.dispose()
+  },
+)
+
+it.each(['fallback', 'webgpu'] as const)(
+  'keeps the settled compact restore control available to a physical tap in %s',
+  async backend => {
+    let complete!: () => void
+    const { options, dock, scroller } = tabFixture(
+      new Promise<void>(resolve => (complete = resolve)),
+    )
+    let dispose: () => void
+    if (backend === 'fallback') {
+      const runtime = await FallbackGlassRuntime.create(options)
+      runtime.setTabBarMinimizeBehavior('onScrollDown')
+      dispose = () => runtime.dispose()
+    } else {
+      const minimize = new TabBarMinimization('onScrollDown')
+      const menuUp = vi.fn(),
+        menuCancel = vi.fn()
+      const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+      Object.assign(runtime, {
+        options,
+        minimize,
+        menuUp,
+        menuCancel,
+        currentSpecs: () => createRenderSpecs(options.geometry, options.appearance),
+        tabInput: vi.fn(),
+        track: vi.fn(),
+        schedulePrepare: vi.fn(),
+      })
+      runtime['bindInput']()
+      const unsubscribe = observeNativeScroll(scroller, snapshot => {
+        const direction = minimize.observe(scroller, snapshot)
+        if (direction) runtime['minimizeTrack'](direction)
+      })
+      dispose = () => {
+        unsubscribe()
+        minimize.unbind()
+        runtime['minimizeDom']?.dispose()
+        document.removeEventListener('pointerup', menuUp, true)
+        document.removeEventListener('pointercancel', menuUp, true)
+        window.removeEventListener('blur', menuCancel)
+      }
+    }
+    try {
+      const button = dock.parentElement!.querySelector<HTMLButtonElement>(
+        '[aria-label="Show tab bar"]',
+      )!
+      expect(button.hidden).toBe(true)
+      tabTouch(scroller, 'touchstart', 1, 650)
+      tabTouch(scroller, 'touchmove', 1, 550)
+      scroller.scrollTop = 100
+      scroller.dispatchEvent(new Event('scroll'))
+      complete()
+      await Promise.resolve()
+      expect(dock.inert).toBe(true)
+      expect(button.hidden).toBe(false)
+      expect(button.disabled).toBe(false)
+      expect(button.closest('[inert]')).toBeNull()
+      expect(button.style.width).toBe('48px')
+      expect(button.style.height).toBe('48px')
+      const centre = parseFloat(button.style.left) + 24
+      vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000)
+      const pointer = {
+        pointerId: 4,
+        pointerType: 'touch',
+        button: 0,
+        isPrimary: true,
+        clientX: centre,
+      }
+      button.setPointerCapture = vi.fn()
+      button.hasPointerCapture = () => true
+      button.releasePointerCapture = vi.fn()
+      button.dispatchEvent(new PointerEvent('pointerdown', pointer))
+      button.dispatchEvent(new PointerEvent('pointerup', pointer))
+      expect(button.hidden).toBe(true)
+    } finally {
+      dispose()
+    }
+  },
+)
+
+it('takes chrome canvas ownership and reprojects a running collapse when geometry changes', async () => {
+  const { runtime, scroller, play, canvas, rimCanvas, lift, appCanvas } = await mountFallbackTabs()
   expect([canvas, rimCanvas, lift].map(el => el.style.visibility)).toEqual([
     'hidden',
     'hidden',
     'hidden',
   ])
   expect(appCanvas.style.visibility).toBe('')
-  scroller.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1 }))
+  tabTouch(scroller, 'touchstart', 1, 650)
+  tabTouch(scroller, 'touchmove', 1, 550)
   scroller.scrollTop = 100
   scroller.dispatchEvent(new Event('scroll'))
   expect(play).toHaveBeenCalledTimes(2)
@@ -381,6 +558,130 @@ it('takes chrome canvas ownership and reprojects a running collapse when geometr
   expect(frames[1]!.shape.first.halfWidth * 2).toBeCloseTo(360)
   runtime.dispose()
   expect([canvas, rimCanvas, lift].map(el => el.style.visibility)).toEqual(['', '', 'visible'])
+})
+
+it.each([true, false])(
+  'uses net travel even when the offset sample at a reversal is delivered: %s',
+  async deliverReversal => {
+    const { runtime, scroller, play } = await mountFallbackTabs()
+    const move = (offset: number, y: number, deliverScroll = true) => {
+      scroller.scrollTop = offset
+      tabTouch(scroller, 'touchmove', 1, y)
+      if (deliverScroll) scroller.dispatchEvent(new Event('scroll'))
+    }
+    try {
+      tabTouch(scroller, 'touchstart', 1, 650)
+      move(60, 590)
+      move(50, 600, deliverReversal)
+      move(63, 587)
+      expect(play).not.toHaveBeenCalled()
+      move(64, 586)
+      expect(play).toHaveBeenCalledTimes(2)
+    } finally {
+      runtime.dispose()
+    }
+  },
+)
+
+it('keeps a new contact when the former scroll run ends during that contact', async () => {
+  const { runtime, scroller, play } = await mountFallbackTabs()
+  try {
+    tabTouch(scroller, 'touchstart', 1, 650)
+    tabTouch(scroller, 'touchmove', 1, 620)
+    scroller.scrollTop = 30
+    scroller.dispatchEvent(new Event('scroll'))
+    tabTouch(scroller, 'touchend', 1, 620)
+    tabTouch(scroller, 'touchstart', 2, 650)
+    scroller.dispatchEvent(new Event('scrollend'))
+    tabTouch(scroller, 'touchmove', 2, 570)
+    scroller.scrollTop = 110
+    scroller.dispatchEvent(new Event('scroll'))
+    expect(play).toHaveBeenCalledTimes(2)
+  } finally {
+    runtime.dispose()
+  }
+})
+
+it('does not let a former scroller authorize collapse on the incoming tab', async () => {
+  const { runtime, scroller, play } = await mountFallbackTabs()
+  const incoming = document.createElement('div')
+  document.body.append(incoming)
+  Object.defineProperties(incoming, { scrollHeight: { value: 2000 }, clientHeight: { value: 800 } })
+  try {
+    tabTouch(scroller, 'touchstart', 1, 650)
+    tabTouch(scroller, 'touchmove', 1, 620)
+    scroller.scrollTop = 30
+    scroller.dispatchEvent(new Event('scroll'))
+    runtime.retargetContent(incoming, incoming)
+    tabTouch(scroller, 'touchstart', 2, 650)
+    tabTouch(scroller, 'touchmove', 2, 400)
+    incoming.scrollTop = 250
+    incoming.dispatchEvent(new Event('scroll'))
+    expect(play).not.toHaveBeenCalled()
+    tabTouch(incoming, 'touchstart', 3, 650)
+    tabTouch(incoming, 'touchmove', 3, 570)
+    incoming.scrollTop = 314
+    incoming.dispatchEvent(new Event('scroll'))
+    expect(play).toHaveBeenCalledTimes(2)
+  } finally {
+    runtime.dispose()
+    incoming.remove()
+  }
+})
+
+it('keeps a matched fallback material on its group while its owner moves and reverses', () => {
+  const registry = new GlassRegionRegistry()
+  const group = document.createElement('div')
+  const element = document.createElement('div')
+  const canvas = document.createElement('canvas')
+  group.append(element)
+  element.append(canvas)
+  document.body.append(group)
+  let left = 10
+  let now = 1000
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  Object.defineProperties(element, {
+    offsetParent: { value: group },
+    offsetWidth: { value: 84 },
+    offsetHeight: { value: 84 },
+    offsetLeft: { get: () => left },
+  })
+  const removeGroup = registry.registerContainer('pair', group, document.createElement('canvas'))
+  const remove = registry.register({
+    id: 'left',
+    element,
+    canvas,
+    descriptor: {
+      id: 'left',
+      shape: 'capsule',
+      material: { variant: 'regular', interactive: true },
+      container: { id: 'pair', spacing: 28 },
+      union: 'pair',
+      namespace: 'demo',
+      morph: { id: 'left', namespace: 'demo' },
+    },
+  })
+  const regions = new FallbackRegions(registry, 'light')
+  const material = group.querySelector<HTMLElement>(':scope > [data-satin-fallback-material]')
+  expect(material).toBeTruthy()
+  expect((material!.firstElementChild as HTMLElement).style.background).toContain('0.58')
+  const play = vi.spyOn(FallbackMaterial.prototype, 'play').mockResolvedValue(undefined)
+  left = 62
+  regions.refresh()
+  const join = play.mock.calls[0]![0]
+  expect(join[0]!.shape.first.centerX).toBe(52)
+  expect(join.at(-1)!.shape.first.centerX).toBe(104)
+  now += 100
+  left = 10
+  regions.refresh()
+  const split = play.mock.calls[1]![0]
+  expect(split[0]!.shape.first.centerX).toBeCloseTo(join[6]!.shape.first.centerX)
+  expect(split.at(-1)!.shape.first.centerX).toBe(52)
+  expect(group.querySelector('[data-satin-fallback-material]')).toBe(material)
+  regions.dispose()
+  expect(material!.isConnected).toBe(false)
+  remove()
+  removeGroup()
 })
 
 it('hides retained region overlays and container canvases until CSS ownership ends', () => {
@@ -452,4 +753,67 @@ it('retains over-capacity app owners for fallback and releases their material on
   expect(registry.size).toBe(0)
   expect(document.querySelectorAll('[data-satin-fallback-material]')).toHaveLength(0)
   fallback.dispose()
+})
+
+it('plays a densely sampled track whose edges stay within a quarter device pixel', () => {
+  // WebKit measures a running transform across every keyframe in each compositing update of a
+  // touch scroll; 241 keyframes per layer stalled real-touch flicks while the tab bar collapsed.
+  const tracks: Keyframe[][] = []
+  vi.spyOn(Element.prototype, 'animate').mockImplementation(frames => {
+    tracks.push(frames as Keyframe[])
+    return {
+      startTime: null,
+      finished: new Promise(() => {}),
+      cancel: vi.fn(),
+    } as unknown as Animation
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const material = new FallbackMaterial(host)
+  // A collapsing capsule on an underdamped spring, sampled 241 times as the minimize track is.
+  const specs = Array.from({ length: 241 }, (_, index) => {
+    const t = (index / 240) * 0.7
+    const progress = 1 - Math.exp(-9 * t) * Math.cos(11 * t)
+    const halfWidth = 150 - 126 * progress
+    return {
+      frameX: 0,
+      frameY: 0,
+      shape: {
+        first: {
+          centerX: 150 - 119 * progress,
+          centerY: 31,
+          halfWidth,
+          halfHeight: 31,
+          radius: 31,
+        },
+      },
+    } as import('../../../../glass/dist/renderSpecs.js').SurfaceRenderSpec
+  })
+  void material.play(specs, 709, 0, 'light')
+  const kept = tracks[0]!
+  expect(kept.length).toBeLessThan(80)
+  // The part's edges on screen: its translate plus its width and height, as the DOM places them.
+  const edges = (frames: readonly Keyframe[]) => (t: number) => {
+    const [left, top] = valuesAt(frames, 'transform', t)
+    const [width] = valuesAt(frames, 'width', t)
+    const [height] = valuesAt(frames, 'height', t)
+    return [left!, left! + width!, top!, top! + height!]
+  }
+  // The full track: the samples the material was given, one keyframe each.
+  const full = specs.map((spec, index) => {
+    const { centerX, centerY, halfWidth, halfHeight } = spec.shape.first
+    return {
+      offset: index / 240,
+      transform: `translate3d(${centerX - halfWidth}px,${centerY - halfHeight}px,0)`,
+      width: `${halfWidth * 2}px`,
+      height: `${halfHeight * 2}px`,
+    }
+  })
+  const times = sampleTimes(241)
+  expect(kept[0]!.width).toBe(full[0]!.width)
+  expect(kept.at(-1)!.width).toBe(full[240]!.width)
+  expect(largestDrift(times, edges(full), edges(kept))).toBeLessThanOrEqual(1 / 12)
+  // The check sees a chord that cuts a corner: thinning further breaks the bound.
+  expect(largestDrift(times, edges(full), edges(droppingKnots([kept])[0]!))).toBeGreaterThan(1 / 12)
+  material.dispose()
 })

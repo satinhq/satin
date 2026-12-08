@@ -10,6 +10,8 @@ vi.mock('./webgpu/production.ts', () => ({
 
 let cleanup: (() => void) | undefined
 beforeEach(() => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   // Imports use real I/O. Frames belong to the test so readiness never depends
   // on a loaded worker reaching happy-dom's next rendering tick in time.
@@ -23,6 +25,7 @@ beforeEach(() => {
     commitAppearance() {},
     updateGeometry() {},
     setTabSelection() {},
+    setTabBarMinimizeBehavior() {},
     setContentHost() {},
     retargetContent() {},
     dispose: gpu.dispose,
@@ -41,6 +44,7 @@ afterEach(() => {
   document.querySelector('[data-satin-glass-notice]')?.remove()
   window.history.replaceState(null, '', '/')
   delete document.documentElement.dataset.satinGlass
+  delete document.documentElement.dataset.satinGlassRenderer
   vi.unstubAllEnvs()
   vi.useRealTimers()
   vi.doUnmock('./fallback/runtime.ts')
@@ -186,6 +190,30 @@ it.each([
     'capture coverage failed',
   )
 })
+
+it.each([
+  ['unset', 'webgpu'],
+  ['fallback', 'fallback'],
+  ['flat', 'flat'],
+] as const)(
+  'data-satin-glass %s runs, and the root reports, the %s renderer',
+  async (requested, renderer) => {
+    if (requested !== 'unset') document.documentElement.dataset.satinGlass = requested
+    const view = await mount()
+    if (renderer === 'webgpu') await act(async () => vi.dynamicImportSettled())
+    else await waitForFallback(view)
+    expect(document.documentElement.dataset.satinGlassRenderer).toBe(renderer)
+    const material = view.host.querySelector<HTMLElement>(
+      '[data-test-region] [data-satin-fallback-material] > div',
+    )
+    if (renderer === 'webgpu')
+      expect(view.chrome.querySelector('[data-satin-fallback-material]')).toBeNull()
+    else expect(material?.style.backdropFilter).toMatch(renderer === 'flat' ? /^none$/ : /^blur\(/)
+    cleanup?.()
+    cleanup = undefined
+    expect(document.documentElement.dataset.satinGlassRenderer).toBeUndefined()
+  },
+)
 
 it.each(['release', 'development'])(
   'a rejected %s startup selects fallback and releases readiness',

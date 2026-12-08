@@ -4,14 +4,13 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Menu } from './Menu.tsx'
 import { PickerRow } from '../list-form/ListForm.tsx'
-import { GlassButton } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { getGlassErrors } from './errors.ts'
 import { openModal } from '../modal/lifecycle.ts'
 import * as safeAreaMetrics from '../safe-area/useSafeAreaMetrics.ts'
 import { ContextMenu } from '../actions/RowActions.tsx'
-import { menuMorphDuration } from './lens/menuMorphMotion.ts'
+import { menuMorphDuration } from '../../../glass/dist/lens/menuMorphMotion.js'
 
 const mounted: Array<() => void> = []
 beforeEach(() => {
@@ -99,7 +98,6 @@ function mount(
             <Menu
               label="Actions"
               actions={[{ id: 'copy', label: 'Copy', onPress: onPress ?? (() => {}) }]}
-              trigger={props => <GlassButton {...props}>Actions</GlassButton>}
             />
           )}
         </MaterialEffectContext>
@@ -171,6 +169,11 @@ function mount(
     dispose: mounted.at(-1)!,
   }
 }
+
+it('draws the default trigger inside the glass region the menu opens from', () => {
+  const { trigger } = mount()
+  expect(trigger.closest('[data-satin-glass-effect]')?.querySelector('canvas')).toBeTruthy()
+})
 
 it('dismisses an unadmitted menu and permits a fresh opening after readiness fails', async () => {
   const menu = mount()

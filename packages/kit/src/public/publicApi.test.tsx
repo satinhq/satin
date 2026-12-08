@@ -10,7 +10,15 @@ import { Pressable } from '../press/Pressable.tsx'
 import { prepareSceneRoutes } from '../restoration/routes.ts'
 // @vitest-environment happy-dom
 import * as React from 'react'
-import { act, createContext, useContext, useState, type ReactNode } from 'react'
+import {
+  act,
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { notificationRoutes } from '../push/schema.ts'
@@ -728,6 +736,52 @@ it('keeps rejected tab requests invisible, accepts external values and resists l
   expect(active()).toBe('home')
   expect(runtime!.scene.read('selected-tab')).toEqual({ version: 1, value: 'home' })
   expect(requests).toEqual(['home'])
+})
+
+it('switches tabs in DeclaredTabView without re-rendering untouched retained tabs and still syncs external scene writes', () => {
+  let runtime: AppRuntime
+  const renders = { a: 0, b: 0, c: 0 }
+  function TabA() {
+    renders.a++
+    return <div>A</div>
+  }
+  function TabB() {
+    renders.b++
+    return <div>B</div>
+  }
+  function TabC() {
+    renders.c++
+    return <div>C</div>
+  }
+  const routes = defineRoutes({ a: route(TabA), b: route(TabB), c: route(TabC) })
+  const structure = defineNavigation(routes, {
+    tabs: [
+      { id: 'a', label: 'A', icon: null, root: 'a' },
+      { id: 'b', label: 'B', icon: null, root: 'b' },
+      { id: 'c', label: 'C', icon: null, root: 'c' },
+    ],
+  })
+  function App() {
+    runtime = useAppContext()
+    return <TabView<typeof structure> />
+  }
+  const active = () =>
+    document.querySelector('[data-satin-tab-active=true]')?.getAttribute('data-satin-tab-panel')
+  act(() => {
+    root = runApp({ app, routes, navigation: structure, content: App })
+  })
+  click('b')
+  click('c')
+  const aAfterC = renders.a
+  // Switching between b and c must not re-render untouched retained tab a.
+  click('b')
+  expect(active()).toBe('b')
+  expect(renders.a).toBe(aAfterC)
+  // External scene writes still update visible selection cleanly.
+  act(() => {
+    runtime!.scene.write(runtime!.sceneRoutes!.selectionKey, { version: 1, value: 'a' })
+  })
+  expect(active()).toBe('a')
 })
 
 it.each([
@@ -2458,3 +2512,216 @@ it('passes a badge without an explicit Tab composition', () => {
   })
   expect(document.querySelector('nav button')?.getAttribute('data-test-badge')).toBe('3')
 })
+
+it('cancels a pending DeclaredTabView switch on B-then-A tap without mutating saved scene state or popping A (M1/S3/N7)', () => {
+  let runtime: AppRuntime
+  const routes = defineRoutes({
+    home: route(() => <p>Home</p>),
+    detail: route(() => <p>Detail</p>),
+    library: route(() => <p>Library</p>),
+  })
+  const navigation = defineNavigation(routes, {
+    tabs: [
+      { id: 'home', label: 'Home', root: 'home' },
+      { id: 'library', label: 'Library', root: 'library' },
+    ],
+  })
+  function App() {
+    runtime = useAppContext()
+    return <TabView<typeof navigation> />
+  }
+  act(() => {
+    root = runApp({ app, routes, navigation, content: App })
+  })
+  act(() => {
+    runtime!.stacks.get('home')!.push('detail', undefined)
+  })
+  expect(runtime!.stacks.get('home')!.getState().entries).toHaveLength(2)
+  expect(runtime!.scene.read('selected-tab')).toBeUndefined()
+  const [homeBtn, libBtn] = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
+  act(() => {
+    libBtn!.click()
+    homeBtn!.click()
+  })
+  // Home must NOT have popped its stack, and scene must never have been written to library.
+  expect(runtime!.stacks.get('home')!.getState().entries).toHaveLength(2)
+  expect(
+    document.querySelector('[data-satin-tab-panel="home"]')?.getAttribute('data-satin-tab-active'),
+  ).toBe('true')
+  expect(
+    document
+      .querySelector('[data-satin-tab-panel="library"]')
+      ?.getAttribute('data-satin-tab-active'),
+  ).toBe('false')
+  expect(runtime!.scene.read('selected-tab')).toBeUndefined()
+
+  // Idle reselect on home still pops its stack to root.
+  act(() => {
+    homeBtn!.click()
+  })
+  expect(runtime!.stacks.get('home')!.getState().entries).toHaveLength(1)
+
+  // Intentional switch to Library commits and persists to the scene.
+  act(() => {
+    libBtn!.click()
+  })
+  expect(
+    document
+      .querySelector('[data-satin-tab-panel="library"]')
+      ?.getAttribute('data-satin-tab-active'),
+  ).toBe('true')
+  expect(runtime!.scene.read('selected-tab')).toEqual({ version: 1, value: 'library' })
+})
+
+it('keeps a deep link to the visible tab active when it lands during a pending tab switch (S1/N5)', () => {
+  let runtime: AppRuntime
+  const routes = defineRoutes({
+    home: route(() => <p>Home root</p>),
+    detail: route(() => <p>Deep linked detail</p>),
+    library: route(() => <p>Library</p>),
+  })
+  const navigation = defineNavigation(routes, {
+    tabs: [
+      { id: 'home', label: 'Home', root: 'home' },
+      { id: 'library', label: 'Library', root: 'library' },
+    ],
+  })
+  function App() {
+    runtime = useAppContext()
+    return <TabView<typeof navigation> />
+  }
+  act(() => {
+    root = runApp({ app, routes, navigation, content: App })
+  })
+  const [homeBtn, libBtn] = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
+  const scope = new URL(app.scope, location.origin).href
+  const detailUrl = encodePushRoute(
+    scope,
+    { screen: 'detail', version: 1 },
+    createRouteCodec(resolveRoutes(routes)).pushRules(['home', 'library']),
+    'live-no-tab',
+  )
+  // Tap Library (pending transition) then immediately deliver a tabless notification deep link
+  // inside the same act: it targets the visible tab (home), cancels the pending Library switch,
+  // and leaves home active with the deep-linked route on top.
+  act(() => {
+    libBtn!.click()
+    expect(runtime!.sceneRoutes!.openURL(detailUrl)).toBe(true)
+  })
+  expect(
+    document.querySelector('[data-satin-tab-panel="home"]')?.getAttribute('data-satin-tab-active'),
+  ).toBe('true')
+  expect(
+    document
+      .querySelector('[data-satin-tab-panel="library"]')
+      ?.getAttribute('data-satin-tab-active'),
+  ).toBe('false')
+  expect(runtime!.stacks.get('home')!.getState().entries.at(-1)?.screenId).toBe('detail')
+  expect(runtime!.scene.read('selected-tab')).toEqual({ version: 1, value: 'home' })
+  // Immediately afterwards, tapping home reselects cleanly and pops back to root (N5: not swallowed).
+  act(() => {
+    homeBtn!.click()
+  })
+  expect(runtime!.stacks.get('home')!.getState().entries).toHaveLength(1)
+})
+
+it.each(['uncontrolled', 'controlled'] as const)(
+  'bounds React 19 transition starvation through public DeclaredTabView (%s mode) via the engine detector (S4)',
+  async mode => {
+    let tick = 0
+    const listeners = new Set<() => void>()
+    const store = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      get: () => tick,
+      emit: () => {
+        tick++
+        for (const listener of listeners) listener()
+      },
+    }
+    function busy(ms: number) {
+      const end = performance.now() + ms
+      while (performance.now() < end) {}
+    }
+    function SlowRow({ index }: { index: number }) {
+      busy(1)
+      return <div>Row {index}</div>
+    }
+    function StreamingHome() {
+      const value = useSyncExternalStore(store.subscribe, store.get)
+      useEffect(() => {
+        const id = setInterval(() => store.emit(), 16)
+        return () => clearInterval(id)
+      }, [])
+      return <p>Stream #{value}</p>
+    }
+    function SlowLibrary() {
+      return (
+        <div>
+          {Array.from({ length: 100 }, (_, index) => (
+            <SlowRow key={index} index={index} />
+          ))}
+        </div>
+      )
+    }
+    const routes = defineRoutes({
+      home: route(StreamingHome),
+      library: route(SlowLibrary),
+    })
+    const navigation = defineNavigation(routes, {
+      tabs: [
+        { id: 'home', label: 'Home', root: 'home' },
+        { id: 'library', label: 'Library', root: 'library' },
+      ],
+    })
+    const onSelectionChange = vi.fn()
+    function App() {
+      const [selected, setSelected] = useState<'home' | 'library'>('home')
+      return mode === 'controlled' ? (
+        <TabView<typeof navigation>
+          selection={selected}
+          onSelectionChange={id => {
+            onSelectionChange(id)
+            setSelected(id)
+          }}
+        />
+      ) : (
+        <TabView<typeof navigation> onSelectionChange={onSelectionChange} />
+      )
+    }
+    const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      root = runApp({ app, routes, navigation, content: App })
+      await new Promise(resolve => setTimeout(resolve, 80))
+      const libBtn = [...document.querySelectorAll<HTMLButtonElement>('nav button')].find(
+        button => button.textContent === 'library',
+      )!
+      const started = performance.now()
+      libBtn.click()
+      let elapsed = -1
+      while (performance.now() - started < 2000) {
+        if (
+          document
+            .querySelector('[data-satin-tab-panel="library"]')
+            ?.getAttribute('data-satin-tab-active') === 'true'
+        ) {
+          elapsed = performance.now() - started
+          break
+        }
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(elapsed).toBeGreaterThan(0)
+      expect(elapsed).toBeLessThan(800)
+      // Uncontrolled DeclaredTabView commits forced switches via onCommitSelection so the app's
+      // onSelectionChange observer fires only once per tap even on a starved promotion.
+      if (mode === 'uncontrolled') expect(onSelectionChange).toHaveBeenCalledTimes(1)
+    } finally {
+      ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+    }
+  },
+  6000,
+)

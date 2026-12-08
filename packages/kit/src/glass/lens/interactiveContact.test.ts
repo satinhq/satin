@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { InteractiveContact } from './interactiveContact.ts'
+import { InteractiveContact } from '../../../../glass/dist/lens/interactiveContact.js'
 
 it('a dragged press follows the finger, squishes along the motion and springs back on release', () => {
   const contact = new InteractiveContact()

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { TabMotion, TAB_INTERACTIVE_MOTION, TAB_MOTION, nearestTab } from './tabMotion.ts'
-import { NATIVE_HELD_TOP_TAB } from '../webgpu/interactionProfiles.ts'
+import {
+  TabMotion,
+  TAB_INTERACTIVE_MOTION,
+  TAB_MOTION,
+  nearestTab,
+} from '../../../../glass/dist/lens/tabMotion.js'
+import { NATIVE_HELD_TOP_TAB } from '../../../../glass/dist/webgpu/interactionProfiles.js'
 
 describe('tab interaction lifecycle', () => {
   it('starts an unselected-tab press on down and preserves its trajectory on up', () => {
@@ -444,4 +449,22 @@ it('rests on, and releases a drag into, each tab of an unequal-width iPad top ba
   for (let at = 916; at <= 2500; at += 16) motion.sample(at, false)
   expect(motion.selected).toBe(2)
   expect(motion.frame).toEqual({ centre: 210.5, width: 77, height: 36 })
+})
+
+it('bounds the presented selection when a second tab switch interrupts the first', () => {
+  for (const interruption of [16, 50, 100, 200]) {
+    const motion = new TabMotion()
+    motion.configure([60, 180, 300], 92, 52, 360, { selected: 0 })
+    motion.select(2, 100)
+    for (let at = 100; at <= 100 + interruption; at += 2) motion.sample(at, false)
+    const start = motion.capsule()
+    motion.select(1, 100 + interruption)
+    for (let at = 100 + interruption; at < 1200; at += 2) {
+      motion.sample(at, false)
+      const shape = motion.capsule()
+      expect(shape.halfWidth).toBeLessThanOrEqual(Math.max(start.halfWidth, 46))
+      expect(shape.halfHeight).toBeLessThanOrEqual(Math.max(start.halfHeight, 26))
+    }
+    expect(motion.selected).toBe(1)
+  }
 })

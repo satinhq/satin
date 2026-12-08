@@ -6,8 +6,6 @@ You write React. Satin gives you screens and navigation, lists and forms, sheets
 
 > **Public beta for iOS 27.** APIs may change before 1.0. [Known issues](docs/known-issues.md) lists what iOS limits, what we're fixing and what we won't do.
 
-Satin's APIs follow the declarative style people already use to build iPhone and iPad apps. If you've used SwiftUI, Jetpack Compose or Flutter, it will feel familiar.
-
 ## Start an app
 
 You need Node 22.12 or later (or Node 24) and an iPhone or iPad on iOS 27, or the iOS Simulator.

@@ -47,11 +47,13 @@ export class PhotoRecovery {
   ready(id: string, scope = 'main') {
     return !this.pending(id, scope) || this.plane(id).ready.has(scope)
   }
-  defer(id: string, sources: readonly string[], scope = 'main') {
+  defer(id: string, sources: readonly string[], scope = 'main', preservePending = false) {
     const state = this.plane(id)
     const settled = new Set<string>()
     state.ready.delete(scope)
-    for (const photo of state.photos.values()) photo.pending.delete(scope)
+    if (!preservePending) {
+      for (const photo of state.photos.values()) photo.pending.delete(scope)
+    }
     let attempts = 0
     for (const source of sources) {
       const photo = state.photos.get(source) ?? {

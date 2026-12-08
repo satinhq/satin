@@ -1,0 +1,63 @@
+{
+  "version": "0.3.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "name": "@satinhq/glass",
+  "description": "Shared glass renderer and material for React.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "./dist/styles.css",
+    "./dist/packageIdentity.js",
+    "./dist/errors.js",
+    "./dist/webgpu/entry.worker.js",
+    "./dist/webgpu/sourcePixels.worker.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/styles.css",
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --pretty false",
+    "lint": "oxlint src",
+    "test": "node --test test/package-contract.test.mjs"
+  },
+  "peerDependencies": {
+    "react": "^19.2.8"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "@types/react": "^19.2.18",
+    "@types/node": "^24.13.3",
+    "@webgpu/types": "0.1.72",
+    "react": "^19.2.8",
+    "oxlint": "^1.79.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "tag": "latest"
+  },
+  "homepage": "https://satin.build",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/satinhq/satin.git",
+    "directory": "packages/glass"
+  }
+}

@@ -21,7 +21,10 @@ export type IconName =
   | 'text'
   | 'time'
 
-export type IconTone = 'black' | 'blue' | 'gray' | 'green' | 'orange' | 'pink' | 'purple' | 'red'
+export {}
+import {
+  type IconTone,
+} from '@satinhq/glass/internal'
 
 export type SettingsRowData = Readonly<{
   id: string

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { captureRegionForeground } from './foreground.ts'
+import { captureRegionForeground } from '../../../../glass/dist/webgpu/foreground.js'
 
 afterEach(() => vi.unstubAllGlobals())
 

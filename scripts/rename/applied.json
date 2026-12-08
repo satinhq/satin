@@ -6,9 +6,10 @@
   "repository": "https://github.com/satinhq/satin",
   "createPackage": "create-satin",
   "workspaceScope": "@satinhq",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "packages": {
     "kit": "@satinhq/kit",
+    "glass": "@satinhq/glass",
     "lint": "@satinhq/lint",
     "push": "@satinhq/push"
   }

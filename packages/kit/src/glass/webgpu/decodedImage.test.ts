@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 afterEach(() => vi.unstubAllGlobals())
 it('shares pending image decodes and retries a failed decode', async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   let resolve!: () => void
   const decode = vi
@@ -20,7 +22,7 @@ it('shares pending image decodes and retries a failed decode', async () => {
       decode = decode
     },
   )
-  const { decodedGlassImage } = await import('./decodedImage.ts')
+  const { decodedGlassImage } = await import('../../../../glass/dist/webgpu/decodedImage.js')
   const first = decodedGlassImage('first')
   expect(decodedGlassImage('first')).toBe(first)
   expect(decode).toHaveBeenCalledTimes(1)
@@ -35,6 +37,8 @@ it('shares pending image decodes and retries a failed decode', async () => {
 })
 
 it('retires cancelled speculative artwork but preserves a decode adopted by a destination', async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   const images: { src: string; resolve: () => void }[] = []
   vi.stubGlobal(
@@ -55,7 +59,7 @@ it('retires cancelled speculative artwork but preserves a decode adopted by a de
       }
     },
   )
-  const { decodedGlassImage } = await import('./decodedImage.ts')
+  const { decodedGlassImage } = await import('../../../../glass/dist/webgpu/decodedImage.js')
   const abandoned = new AbortController()
   const first = decodedGlassImage('cancelled-art', {}, abandoned.signal)
   const cancelled = expect(first).rejects.toMatchObject({ name: 'AbortError' })

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { InteractivePress, interactivePressScale } from './interactivePress.ts'
+import {
+  InteractivePress,
+  interactivePressScale,
+} from '../../../../glass/dist/lens/interactivePress.js'
 
 const run = (press: InteractivePress, from: number, to: number) => {
   const out: number[] = []
@@ -35,6 +38,24 @@ describe('interactive glass press (native fit)', () => {
     expect(Math.abs(p.sample(950))).toBeLessThan(0.08)
     expect(p.needsFrame).toBe(p.amount !== 0)
   })
+  it('keeps a lens grabbed during its release inside its pressed pixel dimensions', () => {
+    const press = new InteractivePress()
+    press.down(0)
+    press.sample(240)
+    press.up(240)
+    const start = press.sample(292)
+    press.down(292)
+    const box = (amount: number) => {
+      const scale = interactivePressScale('surface', 232, amount)
+      return [Math.round(232 * scale), Math.round(156 * scale)]
+    }
+    const limit = box(1).map((size, i) => Math.max(size, box(start)[i]))
+    for (let ms = 292; ms <= 1300; ms += 4) {
+      const [width, height] = box(press.sample(ms))
+      expect(width).toBeLessThanOrEqual(limit[0])
+      expect(height).toBeLessThanOrEqual(limit[1])
+    }
+  })
   it('Reduce Motion keeps the resting size', () => {
     const p = new InteractivePress()
     p.down(0)
@@ -42,7 +63,7 @@ describe('interactive glass press (native fit)', () => {
   })
 })
 
-import { glassMenuMorphProgress } from './interactivePress.ts'
+import { glassMenuMorphProgress } from '../../../../glass/dist/lens/interactivePress.js'
 describe('glass Menu morph (from its trigger)', () => {
   it('follows the native opening overshoot and closing undershoot', () => {
     const open = Array.from({ length: 43 }, (_, i) => glassMenuMorphProgress('open', i * 10))
@@ -57,7 +78,10 @@ describe('glass Menu morph (from its trigger)', () => {
   })
 })
 
-import { interactiveHighlight, withHighlight } from './interactivePress.ts'
+import {
+  interactiveHighlight,
+  withHighlight,
+} from '../../../../glass/dist/lens/interactivePress.js'
 describe('interactive glass highlight (GPU tint of the pressed shape)', () => {
   it('holds the native iPad plateau without a flash and clears on release', () => {
     // Dark: no flash above the held plateau (native: +51 of 223 sRGB, steady from ~170 ms).
@@ -79,5 +103,36 @@ describe('interactive glass highlight (GPU tint of the pressed shape)', () => {
     expect(a).toBeCloseTo(0.825)
     expect(b).toBeCloseTo(1)
     expect(r).toBeCloseTo(0.5 / 0.825)
+  })
+  it('a release before any frame drawn past the lift samples exactly as before (no hand-over)', () => {
+    const frames = (drawnAt?: number) => {
+      const p = new InteractivePress()
+      p.down(0)
+      for (let t = 0; t < 60; t += 1000 / 60) p.copy().sample(t + 1000 / 60)
+      p.sample(50)
+      p.up(60, drawnAt)
+      expect(p.seam).toBeUndefined()
+      return run(p, 50, 600)
+    }
+    const plain = frames()
+    expect(frames(60)).toEqual(plain)
+    expect(frames(55)).toEqual(plain)
+  })
+  it('a late release hands over from the drawn growth to the release curve, then is the curve', () => {
+    const p = new InteractivePress()
+    p.down(0)
+    p.sample(100)
+    const drawn = p.copy().sample(116.7)
+    const curve = new InteractivePress()
+    curve.down(0)
+    curve.up(60)
+    p.up(60, 116.7)
+    const seam = p.seam!
+    expect(seam.at).toBe(116.7)
+    expect(seam.offset).toBeCloseTo(drawn - curve.copy().sample(116.7), 9)
+    // Continuous with what was drawn, then the curve once the hand-over ends.
+    expect(p.copy().sample(116.7)).toBeCloseTo(drawn, 9)
+    const after = seam.at + seam.ms
+    expect(p.copy().sample(after + 1)).toBe(curve.copy().sample(after + 1))
   })
 })

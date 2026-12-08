@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { prepareOfflineBundle, prepareLaunchContent } from './launch.ts'
+import { prepareOfflineBundle, prepareLaunchContent, LAUNCH_ARTWORK_HOLD_MS } from './launch.ts'
 
 beforeEach(() => vi.stubGlobal('location', { href: 'https://example.com/' }))
 
@@ -122,6 +122,31 @@ describe('offline launch barrier', () => {
   })
 })
 
+/** A laid-out launch screen holding the given images, and `document.fonts` replaced by `fonts`. */
+function launchScreen(fonts: object) {
+  const root = document.createElement('div')
+  document.body.append(root)
+  vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844))
+  const original = Object.getOwnPropertyDescriptor(document, 'fonts')
+  Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+  const image = (box: DOMRect, decode: () => Promise<void>, parent: HTMLElement = root) => {
+    const element = document.createElement('img')
+    element.loading = 'lazy'
+    // Still loading (happy-dom reports an image without bytes as complete).
+    Object.defineProperty(element, 'complete', { configurable: true, value: false })
+    vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => box)
+    vi.spyOn(element, 'decode').mockImplementation(decode)
+    parent.append(element)
+    return element
+  }
+  const restore = () => {
+    if (original) Object.defineProperty(document, 'fonts', original)
+    else Reflect.deleteProperty(document, 'fonts')
+    root.remove()
+  }
+  return { root, image, restore }
+}
+
 describe('initial content preparation', () => {
   it('starts eager image decoding while fonts are pending and waits for both', async () => {
     let finishFonts!: () => void
@@ -132,45 +157,46 @@ describe('initial content preparation', () => {
     const decoded = new Promise<void>(resolve => {
       finishImage = resolve
     })
-    const image = { loading: 'lazy', decode: vi.fn(() => decoded) }
-    vi.stubGlobal('document', { fonts: { ready: fonts } })
-    const root = {
-      querySelector: () => null,
-      querySelectorAll: (selector: string) => (selector === 'img' ? [image] : []),
-    } as unknown as HTMLElement
-    let ready = false
-    const pending = prepareLaunchContent(root).then(() => {
-      ready = true
-    })
-    expect(image.loading).toBe('eager')
-    expect(image.decode).toHaveBeenCalledOnce()
-    finishImage()
-    await Promise.resolve()
-    expect(ready).toBe(false)
-    finishFonts()
-    await pending
-    expect(ready).toBe(true)
+    const screen = launchScreen({ status: 'loading', ready: fonts })
+    try {
+      // Not laid out yet: an unsized image may be visible, so launch waits for it.
+      const image = screen.image(new DOMRect(), () => decoded)
+      let ready = false
+      const pending = prepareLaunchContent(screen.root).then(() => {
+        ready = true
+      })
+      expect(image.loading).toBe('eager')
+      expect(image.decode).toHaveBeenCalledOnce()
+      finishImage()
+      await Promise.resolve()
+      expect(ready).toBe(false)
+      finishFonts()
+      await pending
+      expect(ready).toBe(true)
+    } finally {
+      screen.restore()
+    }
   })
 })
 
 it('bounds unresolved optional content decoding without treating the app as failed', async () => {
   vi.useFakeTimers()
-  vi.stubGlobal('document', { fonts: { ready: new Promise(() => {}) } })
-  const root = {
-    querySelector: () => null,
-    querySelectorAll: (selector: string) =>
-      selector === 'img' ? [{ loading: 'lazy', decode: () => new Promise(() => {}) }] : [],
-  } as unknown as HTMLElement
-  let ready = false
-  const pending = prepareLaunchContent(root).then(() => {
-    ready = true
-  })
-  await vi.advanceTimersByTimeAsync(4_999)
-  expect(ready).toBe(false)
-  await vi.advanceTimersByTimeAsync(1)
-  await pending
-  expect(ready).toBe(true)
-  vi.useRealTimers()
+  const screen = launchScreen({ status: 'loading', ready: new Promise(() => {}) })
+  try {
+    screen.image(new DOMRect(), () => new Promise(() => {}))
+    let ready = false
+    const pending = prepareLaunchContent(screen.root).then(() => {
+      ready = true
+    })
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(ready).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(ready).toBe(true)
+  } finally {
+    vi.useRealTimers()
+    screen.restore()
+  }
 })
 
 describe('connected-only launch', () => {
@@ -472,5 +498,422 @@ it('marks safe worker install reasons while retaining resource diagnostics', asy
     expect(rejected.message).toContain('https://example.test/private.js')
     if (!failure.stalled && !failure.networkFailure)
       expect(rejected.message).toContain('Internal fetch stage: raw exception')
+  }
+})
+
+const settledWithin = (promise: Promise<unknown>, ms: number) =>
+  Promise.race([
+    promise.then(() => 'prepared'),
+    new Promise(resolve => setTimeout(() => resolve('pending'), ms)),
+  ])
+const box = (y: number, width = 80, height = 80) => new DOMRect(16, y, width, height)
+const never = () => new Promise<void>(() => {})
+// WebKit keeps fonts.ready pending until the load event even when no face is loading.
+const idleFonts = () => ({
+  status: 'loaded',
+  ready: never(),
+  [Symbol.iterator]: () => [][Symbol.iterator](),
+})
+
+it('lifts the launch cover without waiting for covered or offscreen artwork, or idle fonts', async () => {
+  const screen = launchScreen(idleFonts())
+  try {
+    const covered = document.createElement('div')
+    covered.dataset.satinCovered = 'true'
+    screen.root.append(covered)
+    screen.image(box(120), () => Promise.resolve())
+    screen.image(box(1200), never)
+    screen.image(box(120), never, covered)
+    await expect(settledWithin(prepareLaunchContent(screen.root), 200)).resolves.toBe('prepared')
+    // An image with no size yet may be visible: it still holds the cover until it decodes.
+    let decoded!: () => void
+    screen.image(box(0, 0, 0), () => new Promise<void>(resolve => (decoded = resolve)))
+    const preparation = prepareLaunchContent(screen.root)
+    await expect(settledWithin(preparation, 100)).resolves.toBe('pending')
+    decoded()
+    await expect(settledWithin(preparation, 200)).resolves.toBe('prepared')
+  } finally {
+    screen.restore()
+  }
+})
+
+it('does not hold the launch for an unsized image in a hidden tab or below the screen', async () => {
+  const screen = launchScreen(idleFonts())
+  try {
+    const tab = document.createElement('section')
+    tab.dataset.satinTabActive = 'false'
+    tab.style.display = 'none'
+    screen.root.append(tab)
+    // Hidden tabs lay out nothing: the image reports an empty box at the origin.
+    const hidden = screen.image(new DOMRect(), never, tab)
+    const below = screen.image(new DOMRect(16, 900, 0, 0), never)
+    await expect(settledWithin(prepareLaunchContent(screen.root), 200)).resolves.toBe('prepared')
+    expect(hidden.loading).toBe('lazy')
+    expect(below.loading).toBe('lazy')
+  } finally {
+    screen.restore()
+  }
+})
+
+it('promotes an image that moves into view while the update check runs, and waits for it', async () => {
+  const screen = launchScreen(idleFonts())
+  try {
+    let position = box(1200)
+    let decoded!: () => void
+    const image = screen.image(position, () => new Promise<void>(resolve => (decoded = resolve)))
+    vi.mocked(image.getBoundingClientRect).mockImplementation(() => position)
+    let finishUpdate!: () => void
+    const update = new Promise<void>(resolve => (finishUpdate = resolve))
+    const preparation = prepareLaunchContent(screen.root, undefined, update)
+    await expect(settledWithin(preparation, 50)).resolves.toBe('pending')
+    expect(image.loading).toBe('lazy')
+    // A banner above it went away while the update check ran.
+    position = box(120)
+    finishUpdate()
+    await expect(settledWithin(preparation, 50)).resolves.toBe('pending')
+    expect(image.loading).toBe('eager')
+    expect(image.decode).toHaveBeenCalledOnce()
+    decoded()
+    await expect(settledWithin(preparation, 200)).resolves.toBe('prepared')
+  } finally {
+    screen.restore()
+  }
+})
+
+it('holds the cover briefly for visible remote artwork, never past the hold', async () => {
+  const screen = launchScreen(idleFonts())
+  try {
+    const artwork = (y: number) => {
+      const image = screen.image(box(y), () => Promise.resolve())
+      image.setAttribute('data-satin-image-concealed', '')
+      return image
+    }
+    // Artwork that shows within the hold completes the first frame.
+    const quick = artwork(120)
+    artwork(1200)
+    const preparation = prepareLaunchContent(screen.root)
+    await expect(settledWithin(preparation, 50)).resolves.toBe('pending')
+    quick.removeAttribute('data-satin-image-concealed')
+    await expect(settledWithin(preparation, 50)).resolves.toBe('prepared')
+    // Artwork on a slow network: the cover lifts once the hold has passed.
+    artwork(220)
+    const started = performance.now()
+    await prepareLaunchContent(screen.root)
+    const held = performance.now() - started
+    expect(held).toBeGreaterThanOrEqual(LAUNCH_ARTWORK_HOLD_MS - 5)
+    expect(held).toBeLessThan(LAUNCH_ARTWORK_HOLD_MS + 150)
+  } finally {
+    screen.restore()
+  }
+})
+
+it('waits for a face that starts loading while the update check runs', async () => {
+  const faces: { status: FontFaceLoadStatus; loaded: Promise<void> }[] = []
+  const screen = launchScreen({
+    status: 'loaded',
+    ready: never(),
+    [Symbol.iterator]: () => faces[Symbol.iterator](),
+  })
+  try {
+    let finishUpdate!: () => void
+    const update = new Promise<void>(resolve => (finishUpdate = resolve))
+    const preparation = prepareLaunchContent(screen.root, undefined, update)
+    // A stylesheet arrives after the first look at the fonts, and its face starts loading.
+    let finishFace!: () => void
+    const face = {
+      status: 'loading' as FontFaceLoadStatus,
+      loaded: new Promise<void>(resolve => (finishFace = resolve)),
+    }
+    faces.push(face)
+    finishUpdate()
+    await expect(settledWithin(preparation, 50)).resolves.toBe('pending')
+    face.status = 'loaded'
+    finishFace()
+    await expect(settledWithin(preparation, 100)).resolves.toBe('prepared')
+  } finally {
+    screen.restore()
+  }
+})
+
+it('follows each image to its current request: a removed image stops counting, a new source counts', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  const screen = launchScreen(idleFonts())
+  try {
+    const removed = screen.image(box(120), never)
+    let finishOld!: () => void
+    const replaced = screen.image(
+      box(220),
+      () => new Promise<void>(resolve => (finishOld = resolve)),
+    )
+    replaced.setAttribute('src', '/old.jpg')
+    let finishUpdate!: () => void
+    const update = new Promise<void>(resolve => (finishUpdate = resolve))
+    let prepared = false
+    void prepareLaunchContent(screen.root, undefined, update).then(() => (prepared = true))
+    await vi.advanceTimersByTimeAsync(0)
+    // While the update check runs, one row goes away and another shows a new picture.
+    removed.remove()
+    let finishNew!: () => void
+    vi.mocked(replaced.decode).mockImplementation(
+      () => new Promise<void>(resolve => (finishNew = resolve)),
+    )
+    replaced.setAttribute('src', '/new.jpg')
+    finishOld()
+    finishUpdate()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(replaced.decode).toHaveBeenCalledTimes(2)
+    expect(prepared).toBe(false)
+    finishNew()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(prepared).toBe(true)
+  } finally {
+    vi.useRealTimers()
+    screen.restore()
+  }
+})
+
+it('notices an image leaving the screen or selecting a new candidate when nothing else settles', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  const screen = launchScreen(idleFonts())
+  try {
+    // The only image the launch waits for goes away; its decode never settles.
+    const removed = screen.image(box(120), never)
+    let prepared = false
+    void prepareLaunchContent(screen.root).then(() => (prepared = true))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(prepared).toBe(false)
+    removed.remove()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(prepared).toBe(true)
+
+    // A viewport change makes a responsive image select another candidate. Its attributes stay
+    // the same; the newly selected source is what the first frame shows.
+    let finishFirst!: () => void
+    const responsive = screen.image(
+      box(120),
+      () => new Promise<void>(resolve => (finishFirst = resolve)),
+    )
+    responsive.setAttribute('srcset', '/small.jpg 1x, /large.jpg 2x')
+    const selected = (source: string) =>
+      Object.defineProperty(responsive, 'currentSrc', { configurable: true, value: source })
+    selected('http://localhost/small.jpg')
+    prepared = false
+    void prepareLaunchContent(screen.root).then(() => (prepared = true))
+    await vi.advanceTimersByTimeAsync(0)
+    let finishSecond!: () => void
+    vi.mocked(responsive.decode).mockImplementation(
+      () => new Promise<void>(resolve => (finishSecond = resolve)),
+    )
+    selected('http://localhost/large.jpg')
+    window.dispatchEvent(new Event('resize'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(responsive.decode).toHaveBeenCalledTimes(2)
+    finishFirst()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(prepared).toBe(false)
+    finishSecond()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(prepared).toBe(true)
+  } finally {
+    vi.useRealTimers()
+    screen.restore()
+  }
+})
+
+it('keeps waiting for a local image found during the artwork hold, and never for hidden artwork', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  const screen = launchScreen(idleFonts())
+  const artwork = (y: number, parent?: HTMLElement) => {
+    const image = screen.image(box(y), () => Promise.resolve(), parent)
+    image.setAttribute('data-satin-image-concealed', '')
+    return image
+  }
+  try {
+    // Priority loads early; it does not make covered artwork part of the first frame.
+    const covered = document.createElement('div')
+    covered.dataset.satinCovered = 'true'
+    screen.root.append(covered)
+    artwork(120, covered).setAttribute('fetchpriority', 'high')
+    let prepared = false
+    void prepareLaunchContent(screen.root).then(() => (prepared = true))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(prepared).toBe(true)
+
+    const visible = artwork(120)
+    let position = box(1200)
+    let decoded!: () => void
+    const local = screen.image(position, () => new Promise<void>(resolve => (decoded = resolve)))
+    vi.mocked(local.getBoundingClientRect).mockImplementation(() => position)
+    prepared = false
+    void prepareLaunchContent(screen.root).then(() => (prepared = true))
+    await vi.advanceTimersByTimeAsync(100)
+    // The artwork shows and the layout moves a local image into view.
+    position = box(220)
+    visible.removeAttribute('data-satin-image-concealed')
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS)
+    expect(local.decode).toHaveBeenCalledOnce()
+    expect(prepared).toBe(false)
+    decoded()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(prepared).toBe(true)
+  } finally {
+    vi.useRealTimers()
+    screen.restore()
+  }
+})
+
+it('signals onInitialContentSettled as soon as above-the-fold images and fonts settle, without waiting for launchWork (update check)', async () => {
+  const screen = launchScreen(idleFonts())
+  try {
+    // 1. App with no images pays nothing even while launchWork (update check) is pending.
+    let finishNoImageUpdate!: () => void
+    const noImageUpdate = new Promise<void>(resolve => (finishNoImageUpdate = resolve))
+    let noImageSettled = false
+    const noImagePrep = prepareLaunchContent(screen.root, undefined, noImageUpdate, () => {
+      noImageSettled = true
+    })
+    await expect(settledWithin(noImagePrep, 20)).resolves.toBe('pending')
+    expect(noImageSettled).toBe(true)
+    finishNoImageUpdate()
+    await noImagePrep
+
+    // 2. Visible image settles while slow update check is still running: callback fires right away,
+    // while prepareLaunchContent continues waiting for the update check.
+    let decoded!: () => void
+    screen.image(box(120), () => new Promise<void>(resolve => (decoded = resolve)))
+    let finishUpdate!: () => void
+    const slowUpdate = new Promise<void>(resolve => (finishUpdate = resolve))
+    let settledCount = 0
+    const prep = prepareLaunchContent(screen.root, undefined, slowUpdate, () => {
+      settledCount++
+    })
+    await expect(settledWithin(prep, 20)).resolves.toBe('pending')
+    expect(settledCount).toBe(0)
+
+    decoded()
+    await expect(settledWithin(prep, 20)).resolves.toBe('pending')
+    expect(settledCount).toBe(1)
+
+    finishUpdate()
+    await prep
+    expect(settledCount).toBe(1)
+
+    // 3. Aborted launch preparation still signals onInitialContentSettled cleanly.
+    const abort = new AbortController()
+    screen.image(box(140), () => new Promise<void>(() => {}))
+    let abortedSettled = false
+    const abortedPrep = prepareLaunchContent(screen.root, abort.signal, undefined, () => {
+      abortedSettled = true
+    })
+    await Promise.resolve()
+    expect(abortedSettled).toBe(false)
+    abort.abort()
+    await abortedPrep
+    expect(abortedSettled).toBe(true)
+  } finally {
+    screen.restore()
+  }
+})
+
+it('keeps the launch cover remote-artwork hold for up to LAUNCH_ARTWORK_HOLD_MS after slow launchWork without double-holding fast launchWork', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  const screen = launchScreen(idleFonts())
+  const artwork = (y: number) => {
+    const image = screen.image(box(y), () => Promise.resolve())
+    image.setAttribute('data-satin-image-concealed', '')
+    return image
+  }
+  try {
+    // 1. Slow update check (700 ms) + remote artwork arriving at 850 ms:
+    //    onInitialContentSettled fires after the pass 1 hold (250 ms) so glass does not wait on
+    //    the update check, while the launch cover still holds up to LAUNCH_ARTWORK_HOLD_MS after
+    //    launchWork finishes and lifts as soon as the artwork shows (850 ms < 700 + 250 ms).
+    const slowArt = artwork(120)
+    let finishSlowWork!: () => void
+    const slowWork = new Promise<void>(resolve => (finishSlowWork = resolve))
+    let settledAt: number | undefined
+    let preparedAt: number | undefined
+    const t0 = performance.now()
+    const prep = prepareLaunchContent(screen.root, undefined, slowWork, () => {
+      settledAt = performance.now() - t0
+    }).then(() => {
+      preparedAt = performance.now() - t0
+    })
+
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS)
+    expect(settledAt).toBe(LAUNCH_ARTWORK_HOLD_MS)
+    expect(preparedAt).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(450) // t = 700 ms
+    finishSlowWork()
+    await vi.advanceTimersByTimeAsync(100) // t = 800 ms: cover still holds for artwork
+    expect(preparedAt).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(50) // t = 850 ms: artwork arrives inside the post-work hold
+    slowArt.removeAttribute('data-satin-image-concealed')
+    await vi.advanceTimersByTimeAsync(0)
+    await prep
+    expect(preparedAt).toBe(850)
+
+    // 2. Slow update check (600 ms) + remote artwork that never arrives:
+    //    cover lifts at 600 + LAUNCH_ARTWORK_HOLD_MS (not immediately when launchWork resolves).
+    const stuckArt = artwork(220)
+    let finishStuckWork!: () => void
+    const stuckWork = new Promise<void>(resolve => (finishStuckWork = resolve))
+    let stuckPrepared = false
+    const stuckPrep = prepareLaunchContent(screen.root, undefined, stuckWork).then(() => {
+      stuckPrepared = true
+    })
+    await vi.advanceTimersByTimeAsync(600)
+    finishStuckWork()
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS - 10)
+    expect(stuckPrepared).toBe(false)
+    await vi.advanceTimersByTimeAsync(10)
+    await stuckPrep
+    expect(stuckPrepared).toBe(true)
+    stuckArt.remove()
+
+    // 3a. Fast update check (50 ms) after non-artwork content already settled at t = 0:
+    //     max(content, work) is 50 ms, so the cover holds until 50 + LAUNCH_ARTWORK_HOLD_MS
+    //     (matching the pre-split hold, never double-holding to 500 ms).
+    const fastArt = artwork(320)
+    let finishFastWork!: () => void
+    const fastWork = new Promise<void>(resolve => (finishFastWork = resolve))
+    let fastPreparedAt: number | undefined
+    const tFast = performance.now()
+    const fastPrep = prepareLaunchContent(screen.root, undefined, fastWork).then(() => {
+      fastPreparedAt = performance.now() - tFast
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    finishFastWork()
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS)
+    await fastPrep
+    expect(fastPreparedAt).toBe(50 + LAUNCH_ARTWORK_HOLD_MS)
+    fastArt.remove()
+
+    // 3b. Fast update check (50 ms) finishing BEFORE a pass 1 local image (120 ms):
+    //     max(content, work) is 120 ms, so pass 2 must add zero extra hold past pass 1's 120 + 250 ms.
+    let decodeLocal!: () => void
+    const localImg = screen.image(box(80), () => new Promise<void>(resolve => (decodeLocal = resolve)))
+    const fastArt2 = artwork(340)
+    let finishFastWork2!: () => void
+    const fastWork2 = new Promise<void>(resolve => (finishFastWork2 = resolve))
+    let fast2PreparedAt: number | undefined
+    const tFast2 = performance.now()
+    const fastPrep2 = prepareLaunchContent(screen.root, undefined, fastWork2).then(() => {
+      fast2PreparedAt = performance.now() - tFast2
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    finishFastWork2()
+    await vi.advanceTimersByTimeAsync(70) // t = 120 ms
+    decodeLocal()
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS)
+    await fastPrep2
+    expect(fast2PreparedAt).toBe(120 + LAUNCH_ARTWORK_HOLD_MS)
+    localImg.remove()
+    fastArt2.remove()
+  } finally {
+    vi.useRealTimers()
+    screen.restore()
   }
 })

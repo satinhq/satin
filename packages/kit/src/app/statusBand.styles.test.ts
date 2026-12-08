@@ -19,6 +19,9 @@ it.each(['auto', 'contain'])('keeps the %s scene a short fixed strip source', fi
   root.dataset.satinRoot = 'true'
   const scene = document.createElement('div')
   scene.dataset.satinStatusBandSource = 'scene'
+  const paint = document.createElement('div')
+  paint.dataset.satinScenePaintLayer = 'true'
+  scene.append(paint)
   root.append(scene)
   document.body.append(root)
 
@@ -28,10 +31,16 @@ it.each(['auto', 'contain'])('keeps the %s scene a short fixed strip source', fi
   expect(getComputedStyle(scene).position).toBe('fixed')
   expect(getComputedStyle(scene).height).toBe('12px')
   expect(getComputedStyle(scene).top).toBe('0px')
+  root.style.setProperty('--satin-viewport-width', '750px')
+  root.style.setProperty('--satin-status-band-frame-height', '797px')
+  root.style.setProperty('--satin-viewport-height', '390px')
+  expect(getComputedStyle(scene).width).toBe('750px')
+  expect(getComputedStyle(paint).height).toBe('390px')
 
   // A fixed child does not follow the flow root's keyboard pan correction.
   root.style.setProperty('--satin-keyboard-offset-top', '-37px')
   root.dataset.satinKeyboard = 'visible'
+  expect(getComputedStyle(paint).height).toBe('797px')
   expect(getComputedStyle(scene).top).toBe(getComputedStyle(root).top)
   expect(getComputedStyle(scene).top).toBe('-37px')
   delete root.dataset.satinKeyboard

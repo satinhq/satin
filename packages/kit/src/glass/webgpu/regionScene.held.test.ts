@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest'
-import { GLASS_RENDERER_PROTOCOL } from '../rendererContract.ts'
-import { FrameGraph } from './frameGraph.ts'
-import { RegionScene } from './regionScene.ts'
-import { WebGPURaster } from './raster.ts'
-import { Glass, type GlassRegion } from '../regions.ts'
-import type { LayerDevice } from './layers.ts'
+import { GLASS_RENDERER_PROTOCOL } from '../../../../glass/dist/rendererContract.js'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
+import { RegionScene } from '../../../../glass/dist/webgpu/regionScene.js'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
+import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
 
 // A held region (GlassRegion.suspended) keeps the pixels of its own tab. Before another tab's
 // planes replace the backdrop it is drawn one last time over its own, then parked: nothing can

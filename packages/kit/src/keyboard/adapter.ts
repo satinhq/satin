@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../app/viewport.ts'
 import { lagMark, lagTraceEnabled } from '../glass/webgpu/lagTrace.ts'
 import { SCROLL_PRESS_SLOP_PX } from '../scroll/pressOwnership.ts'
 import { useSyncExternalStore } from 'react'
@@ -334,7 +335,12 @@ export function installKeyboardAdapter(root: HTMLElement) {
     // offset and then resetting scroll leaves fixed frames compensated for a
     // pan that WebKit has already removed, until its next viewport event.
     if (engaged && (window.scrollX || window.scrollY)) window.scrollTo(0, 0)
-    const viewportHeight = viewport?.height ?? windowHeight
+    // iOS 27.2 WebKit on Duo can report visualViewport.height === 0 after an unfold->fold
+    // viewport-fit=cover->auto transition. Treat zero as "no report" (same as an implausible
+    // height) so an open keyboard is retained rather than dismissed and no bogus full-screen
+    // occlusion is published.
+    const missingViewport = viewport != null && viewport.height <= 0
+    const viewportHeight = viewport ? viewport.height : windowHeight
     const viewportOffset = viewport?.offsetTop ?? 0
     const viewportScale = viewport?.scale ?? 1
     let reported = keyboardGeometry(
@@ -349,7 +355,7 @@ export function installKeyboardAdapter(root: HTMLElement) {
     // publish or remember that occlusion. Retain visible geometry; after a resume
     // from hidden, recover only a measured keyboard for this exact window size.
     let recoveringMeasuredGeometry = false
-    if (!isPlausibleKeyboardHeight(width, layoutHeight, reported.height)) {
+    if (missingViewport || !isPlausibleKeyboardHeight(width, layoutHeight, reported.height)) {
       if (snapshot.visible && layoutWidth === width && snapshot.layoutHeight === layoutHeight)
         return
       const rememberedHeight =
@@ -582,14 +588,16 @@ export function installKeyboardAdapter(root: HTMLElement) {
     // the field focused). It applies now, so the composer leaves with the keyboard, not 120 ms
     // after it. Keyboard arrival, and the keyboard leaving after editing ended, apply now too.
     const editing = editable(document.activeElement) && root.contains(document.activeElement)
+    const validViewportWidth = viewport && viewport.width > 0 ? viewport.width : viewportWidth
     const dismissed =
       editing &&
       snapshot.visible &&
-      viewport !== null &&
+      viewport != null &&
+      viewport.height > 0 &&
       window.innerWidth === width &&
-      viewport.width === viewportWidth &&
+      validViewportWidth === viewportWidth &&
       Math.abs(viewport.height - layoutHeight) <= 1
-    viewportWidth = viewport?.width ?? viewportWidth
+    viewportWidth = validViewportWidth
     // An intermediate growth may already have armed the rotation timer. The full-height
     // report resolves that ambiguity; do not carry its settling delay into a known dismissal.
     if (dismissed) {
@@ -600,7 +608,10 @@ export function installKeyboardAdapter(root: HTMLElement) {
       resizing ||
       (!dismissed &&
         (window.innerWidth !== width ||
-          (editing && viewport && viewport.height > snapshot.viewportHeight)))
+          (editing &&
+            viewport &&
+            viewport.height > 0 &&
+            viewport.height > snapshot.viewportHeight)))
     )
       settleResize()
     else update()
@@ -821,7 +832,10 @@ export function installScrollKeyboardDismissal(
       return
     if (mode === 'interactively') {
       const viewport = window.visualViewport
-      const keyboardTop = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
+      const keyboardTop =
+        viewport && viewport.height > 0
+          ? viewport.offsetTop + viewport.height
+          : readLayoutViewport().height
       if (event.clientY <= start.y || event.clientY < keyboardTop) return
     }
     dismissKeyboard()

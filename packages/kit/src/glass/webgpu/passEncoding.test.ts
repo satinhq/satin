@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest'
-import { clampScissor, encodePass } from './passes.ts'
-import { WebGPURaster } from './raster.ts'
-import { encodeMaterial } from './rasterMaterial.ts'
-import type { RasterSetup } from '../worker/protocol.ts'
-import type { Passes, Target } from './passes.ts'
-import type { ResultLayout } from './rasterUniforms.ts'
+import { clampScissor, encodePass } from '../../../../glass/dist/webgpu/passes.js'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
+import { encodeMaterial } from '../../../../glass/dist/webgpu/rasterMaterial.js'
+import type { RasterSetup } from '../../../../glass/dist/worker/protocol.js'
+import type { Passes, Target } from '../../../../glass/dist/webgpu/passes.js'
+import type { ResultLayout } from '../../../../glass/dist/webgpu/rasterUniforms.js'
 /** WebKit-like encoder: an out-of-bounds scissor invalidates the pass, and ending an
  * invalid (or never ending a) pass leaves the command encoder locked, so finish() fails. */
 function webkitEncoder(width: number, height: number) {
@@ -76,7 +76,7 @@ it('presents a surface whose envelope moved or grew past a resized layer without
 })
 it('summarizes worker frames per interaction kind after the loop has been quiet', async () => {
   vi.useFakeTimers()
-  const { FrameProbe } = await import('./frameProbe.ts')
+  const { FrameProbe } = await import('../../../../glass/dist/webgpu/frameProbe.js')
   const posted: unknown[][] = [],
     probe = new FrameProbe(s => posted.push(s))
   const device = {
@@ -137,6 +137,8 @@ it.each([false, true])('preserves material ping-pong with member highlight %s', 
       mark: vi.fn(),
       publish: vi.fn(),
       unpublish: vi.fn(),
+      // A lift overlay reads the result, so the material takes the result path.
+      publishedReadWithin: () => true,
     },
     setup: {
       width: 140,
@@ -169,17 +171,22 @@ it.each([false, true])('preserves material ping-pong with member highlight %s', 
     raster as unknown as { encodeResult: (e: GPUCommandEncoder, x: number) => boolean }
   ).encodeResult.bind(raster)
   expect(encode({} as GPUCommandEncoder, 0)).toBe(true)
-  expect(kernel.mock.calls[1][2]).toBe(tinted)
-  const firstOutput = memberHighlight ? original : tinted
+  // The bar kernel draws the surface's tint in its own pass (exactKernels.ts, rounded variant),
+  // into the material target; only a member highlight is a tint pass over it.
+  const [bar] = kernel.mock.calls
+  expect([bar[1], bar[2], bar[7]]).toEqual(['bar', original, true])
+  expect(bar[3].__roundedTint).toEqual([0.2, 0.3, 0.4, 0.5])
+  expect(bar[3].uMorphParams[0]).toBe(2)
+  const firstOutput = memberHighlight ? tinted : original
   expect(targets.material).toBe(firstOutput)
   expect(custom.mock.calls.at(-1)?.[4]).toEqual([firstOutput])
+  const tints = kernel.mock.calls.filter(call => call[1] === 'tint')
+  expect(tints).toHaveLength(memberHighlight ? 1 : 0)
   if (memberHighlight) {
-    const tints = kernel.mock.calls.filter(call => call[1] === 'tint')
-    expect(tints).toHaveLength(2)
-    expect(tints[0]![3].uMorphParams[0]).toBe(2)
-    expect(tints[1]![3].uMorphParams).toEqual([1, 0, 0, 0])
-    expect(tints[1]![3].uShape).toEqual([90, 50, 24, 24])
-    expect(tints[1]![3].uTint).toEqual([1, 1, 1, 0.4])
+    expect(tints[0]![2]).toBe(tinted)
+    expect(tints[0]![3].uMorphParams).toEqual([1, 0, 0, 0])
+    expect(tints[0]![3].uShape).toEqual([90, 50, 24, 24])
+    expect(tints[0]![3].uTint).toEqual([1, 1, 1, 0.4])
   }
   expect(copy).not.toHaveBeenCalled()
   expect(encode({} as GPUCommandEncoder, 1)).toBe(true)
@@ -236,6 +243,8 @@ it('renders a same-size toolbar material change and its retained-source reinstal
       upload() {},
     },
     draw() {
+      // As encodeResult does: storage follows the spec it is about to encode.
+      Reflect.get(raster, 'prepareStorage').call(raster)
       const current = Reflect.get(raster, 'setup') as RasterSetup
       encodeMaterial(
         {} as GPUCommandEncoder,
@@ -254,7 +263,8 @@ it('renders a same-size toolbar material change and its retained-source reinstal
   const pressed = { ...setup.spec, tint: [1, 1, 1, 0.12] as const }
   raster.updateSpec(pressed)
   expect(() => raster.draw(0)).not.toThrow()
-  expect(submitted.at(-1)).toBe('tint')
+  // The bar kernel draws a tint in its own pass (exactKernels.ts).
+  expect(submitted.at(-1)).toBe('bar')
   // The old retry compared against the already-mutated spec and kept the missing target.
   expect(() => raster.installRetained({ ...setup, spec: pressed }, lease, lease)).not.toThrow()
   raster.updateSpec(setup.spec)

@@ -5,7 +5,7 @@ import {
   planCaptureWindow,
   windowCoversScrollport,
   type CaptureWindowRequest,
-} from './captureWindow.ts'
+} from '../../../glass/dist/captureWindow.js'
 import { GLASS_OVERSCAN_Y_PX } from './lens/Scene.tsx'
 
 // Review round (October 2): coverage is judged for the scrollport as it is now, and for what a

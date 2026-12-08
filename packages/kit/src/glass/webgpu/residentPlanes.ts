@@ -8,9 +8,11 @@ import type { CaptureBand } from './captureDemand.ts'
  *
  * Budget: every resident byte counts. A retained plane holds its ImageBitmap and its uploaded
  * texture in the worker (2 x the image); its main-thread capture canvas is released when it is
- * retained (a later context readback re-rasters it). Cached material contexts hold one ImageData
- * each. Planes are validated against the page state they were captured in (host connected,
- * appearance, text size, no damage since) before any reuse. */
+ * retained (document-owned mode restores bands from the retained ImageBitmap; worker mode
+ * re-rasters for readback). Worker-mode cached material contexts hold one ImageData each;
+ * document-owned mode uses per-area row-lazy CPU contexts and does not cache contexts here.
+ * Planes are validated against the page state they were captured in (host connected, appearance,
+ * text size, no damage since) before any reuse. */
 export type ResidentPlane = {
   window?: CaptureWindow
   /** The only rows a banded capture holds (captureDemand.ts). */
@@ -27,6 +29,9 @@ export type ResidentPlane = {
   text: string
   /** Image bytes of the capture (the worker holds this twice: image and texture). */
   imageBytes: number
+  /** In document-owned mode, the same ImageBitmap already retained by the renderer (0 extra
+   * bytes), so returning from retention restores its SourceBand[] without re-rastering. */
+  image?: ImageBitmap
 }
 
 export class ResidentPlanes<Context> {

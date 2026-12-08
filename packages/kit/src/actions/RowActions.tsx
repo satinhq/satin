@@ -1017,15 +1017,44 @@ function RowActionsEngine({
         event,
       )
     }
-    const hasCompositor =
+    const disabledScope = element.closest<HTMLElement>('[data-satin-row-compositor-disabled]')
+    const inSidebar = Boolean(element.closest('[data-satin-pane="sidebar"]'))
+    const isCompositorDisabled = () =>
+      !inSidebar && disabledScope?.dataset.satinRowCompositorDisabled === 'true'
+    const supportsCompositor =
       typeof (window as unknown as { ScrollTimeline?: unknown }).ScrollTimeline === 'function' &&
       typeof CSS !== 'undefined' &&
       CSS.supports('animation-timeline: scroll()')
-    if (hasCompositor && element.dataset.satinRowSwipe) element.dataset.satinRowCompositor = 'true'
-    const stopArming =
-      hasCompositor && element.dataset.satinRowSwipe ? armRowSourceNearViewport(element) : undefined
-    if (host.current?.dataset.satinRowSwipe && scrollSource.current)
-      scrollSource.current.scrollLeft = scrollSource.current.clientWidth * 2
+    let compositorDisabled = isCompositorDisabled()
+    let stopArming: (() => void) | undefined
+    const applyCompositorPolicy = () => {
+      if (!element.dataset.satinRowSwipe) return
+      if (supportsCompositor) element.dataset.satinRowCompositor = 'true'
+      if (!supportsCompositor) return
+      compositorDisabled = isCompositorDisabled()
+      if (compositorDisabled) {
+        stopArming?.()
+        stopArming = undefined
+        element.dataset.satinRowSource = 'dormant'
+      } else {
+        const wasDormant = element.dataset.satinRowSource === 'dormant'
+        if (wasDormant) delete element.dataset.satinRowSource
+        if (!stopArming) stopArming = armRowSourceNearViewport(element)
+        if (scrollSource.current && scrollSource.current.clientWidth > 0)
+          scrollSource.current.scrollLeft = scrollSource.current.clientWidth * 2
+      }
+    }
+    applyCompositorPolicy()
+    let scopeObserver: MutationObserver | undefined
+    if (disabledScope && supportsCompositor && element.dataset.satinRowSwipe && !inSidebar) {
+      scopeObserver = new MutationObserver(() => {
+        if (isCompositorDisabled() !== compositorDisabled) applyCompositorPolicy()
+      })
+      scopeObserver.observe(disabledScope, {
+        attributes: true,
+        attributeFilter: ['data-satin-row-compositor-disabled'],
+      })
+    }
     const nativeScroll = () => {
       if (!arena || !session || session.status !== 'active') return
       session = reduceGestureArena(arena, session, {
@@ -1056,8 +1085,10 @@ function RowActionsEngine({
         captureOwner.releasePointerCapture(pointerId)
       scrub.current?.cancel()
       cancelFallbackFrame()
+      scopeObserver?.disconnect()
       stopArming?.()
       delete element.dataset.satinRowCompositor
+      if (compositorDisabled) delete element.dataset.satinRowSource
       finishLift()
       clearTimer()
       releaseScroll()

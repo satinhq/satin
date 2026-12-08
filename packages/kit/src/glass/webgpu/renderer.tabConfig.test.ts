@@ -13,13 +13,55 @@ const state = vi.hoisted(() => ({
   copies: [] as unknown[],
   settle: undefined as Promise<void> | undefined,
   compilation: undefined as Promise<void> | undefined,
+  kernelCompilation: undefined as Promise<void> | undefined,
+  realization: undefined as Promise<void> | undefined,
+  prewarmCalls: [] as (readonly string[] | undefined)[],
+  edgePrewarmCalls: [] as (readonly string[] | undefined)[],
+  realizedOps: [] as { label: string }[],
+  layerOwner: undefined as { liveDevice: unknown } | undefined,
+  /** Regions whose press the scene holds (its `interactNow` applies their releases). */
+  livePresses: new Set<string>(),
+  /** Holds the scene's `scene` requests, as a menu's preparation holds the queue. */
+  sceneHold: undefined as Promise<void> | undefined,
+  interactions: [] as string[],
 }))
-vi.mock('./passes.ts', () => ({
-  prewarmKernels: async () => state.compilation,
+vi.mock('../../../../glass/dist/webgpu/passes.js', () => ({
+  prewarmKernels: async (
+    _device: unknown,
+    names?: readonly string[],
+    collectRealize?: { label: string }[],
+  ) => {
+    state.prewarmCalls.push(names)
+    collectRealize?.push({ label: 'kernel-ok' })
+    return state.kernelCompilation ?? state.compilation
+  },
 }))
-vi.mock('./layers.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/edgePass.js', () => ({
+  prewarmScrollEdges: async (
+    _device: unknown,
+    names?: readonly string[],
+    collectRealize?: { label: string }[],
+  ) => {
+    state.edgePrewarmCalls.push(names)
+    collectRealize?.push({ label: 'edge-ok' })
+    return state.compilation
+  },
+}))
+vi.mock('../../../../glass/dist/webgpu/rasterShaders.js', () => ({
+  prewarmRasterPipelines: async () => state.compilation,
+}))
+vi.mock('../../../../glass/dist/webgpu/areaMips.js', () => ({
+  prewarmAreaMips: async () => state.compilation,
+}))
+vi.mock('../../../../glass/dist/webgpu/pipelineWarmup.js', () => ({
+  realizePipelines: async (_device: unknown, ops: readonly { label: string }[]) => {
+    state.realizedOps.push(...ops)
+    return state.realization
+  },
+}))
+vi.mock('../../../../glass/dist/webgpu/layers.js', () => ({
   LayerDevice: class {
-    liveDevice = {
+    liveDevice: unknown = {
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
       createCommandEncoder: () => {
         const commands: Array<() => void> = []
@@ -34,26 +76,31 @@ vi.mock('./layers.ts', () => ({
         },
       },
     }
+    constructor() {
+      state.layerOwner = this
+    }
     subscribe() {}
     report() {
       return {}
     }
-    async ready() {}
+    async ready() {
+      return this.liveDevice
+    }
   },
 }))
-vi.mock('./errors.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/errors.js', async () => {
   const { gpuScopeMock } = await import('../../../test/workerMocks.ts')
   return gpuScopeMock()
 })
-vi.mock('./frameProbe.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/frameProbe.js', async () => {
   const { frameProbeMock } = await import('../../../test/workerMocks.ts')
   return frameProbeMock(state)
 })
-vi.mock('./backdrop.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/backdrop.js', async () => {
   const { backdropMock } = await import('../../../test/workerMocks.ts')
   return backdropMock()
 })
-vi.mock('./regionScene.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/regionScene.js', () => ({
   RegionScene: class {
     navigationRasters() {
       return []
@@ -80,13 +127,21 @@ vi.mock('./regionScene.ts', () => ({
       this.navigationActive = true
     }
     present() {}
-    async request() {}
+    interactNow(input: { regionId: string; phase: string }) {
+      if (input.phase === 'pressed' || !state.livePresses.has(input.regionId)) return false
+      state.interactions.push(`now ${input.phase}`)
+      return true
+    }
+    async request(request: { type: string; interaction?: { phase: string } }) {
+      if (request.type === 'scene') await state.sceneHold
+      if (request.interaction) state.interactions.push(`queued ${request.interaction.phase}`)
+    }
     diagnostics() {
       return {}
     }
   },
 }))
-vi.mock('./raster.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
     navigationRoutes = 2
     spec = {}
@@ -136,7 +191,9 @@ vi.mock('./raster.ts', () => ({
   },
 }))
 
-let renderer: ReturnType<typeof import('./renderer.ts').createWebGPURenderer>
+let renderer: ReturnType<
+  typeof import('../../../../glass/dist/webgpu/renderer.js').createWebGPURenderer
+>
 let posted: Reply[],
   frame: ((at?: number) => void) | undefined,
   id = 0
@@ -154,6 +211,8 @@ async function atlas(key = 'navigation:1') {
   })
 }
 beforeEach(async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   posted = []
   frame = undefined
@@ -163,7 +222,15 @@ beforeEach(async () => {
   state.copies = []
   state.settle = undefined
   state.compilation = undefined
+  state.kernelCompilation = undefined
+  state.realization = undefined
+  state.prewarmCalls = []
+  state.edgePrewarmCalls = []
+  state.realizedOps = []
   state.fail = ''
+  state.livePresses = new Set()
+  state.sceneHold = undefined
+  state.interactions = []
   vi.stubGlobal('GPUTextureUsage', {
     TEXTURE_BINDING: 1,
     RENDER_ATTACHMENT: 2,
@@ -180,7 +247,7 @@ beforeEach(async () => {
   vi.stubGlobal('cancelAnimationFrame', () => {
     frame = undefined
   })
-  const { createWebGPURenderer } = await import('./renderer.ts')
+  const { createWebGPURenderer } = await import('../../../../glass/dist/webgpu/renderer.js')
   renderer = createWebGPURenderer(value => posted.push(value as Reply))
   globalThis.onmessage = renderer.receive
   await atlas()
@@ -201,6 +268,157 @@ it('holds canonical startup readiness until material compilation succeeds', asyn
   rejectCompilation(new Error('material compilation failed'))
   await flush()
   expect(reply(request)?.error).toContain('material compilation failed')
+})
+
+it('prewarms all glass kernels and edges behind startup readiness (default full sets)', async () => {
+  await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  // Passing undefined delegates to ALL_EXACT_KERNELS / ALL_EDGE_PIPELINES derived from shaders.
+  expect(state.prewarmCalls).toEqual([undefined])
+  expect(state.edgePrewarmCalls).toEqual([undefined])
+  expect(state.realizedOps.map(op => op.label)).toEqual(['kernel-ok', 'edge-ok'])
+})
+
+it('prewarms all launch pipelines on first source install even without any canonical request (REVIEW-5 S2)', async () => {
+  await send({
+    type: 'source',
+    setup: {
+      appearance: 'light',
+      spec: { tabSelection: {} },
+      width: 400,
+      height: 100,
+      resolution: 1,
+    },
+    front: {},
+    rear: {},
+    glyphs: {},
+    settle: false,
+    sentAt: 0,
+  })
+  expect(state.prewarmCalls).toEqual([undefined])
+  expect(state.edgePrewarmCalls).toEqual([undefined])
+  expect(state.realizedOps.map(op => op.label)).toEqual(['kernel-ok', 'edge-ok'])
+})
+
+it('emits pending-compile heartbeats while compiling, stops before realize, and caps wedged compiles at 6 s (REVIEW-5 M1, REVIEW-6 SF1)', async () => {
+  vi.useFakeTimers()
+  const { setGlassTimingSink } = await import('../../../../glass/dist/webgpu/profile.js')
+  const stages: string[] = []
+  setGlassTimingSink(event => stages.push(event.stage))
+  try {
+    let resolveCompile!: () => void
+    let resolveRealize!: () => void
+    state.compilation = new Promise<void>(resolve => {
+      resolveCompile = resolve
+    })
+    state.realization = new Promise<void>(resolve => {
+      resolveRealize = resolve
+    })
+    const request = enqueue({ type: 'canonical', request: { type: 'diagnostics' } })
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(reply(request)).toBeUndefined()
+    const pendingBefore = stages.filter(s => s === 'prewarm-pipeline-pending').length
+    expect(pendingBefore).toBeGreaterThanOrEqual(3)
+
+    // Once compile settles, heartbeat must stop immediately even while realize is still pending.
+    resolveCompile()
+    await vi.advanceTimersByTimeAsync(100)
+    const pendingAtRealizeStart = stages.filter(s => s === 'prewarm-pipeline-pending').length
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(stages.filter(s => s === 'prewarm-pipeline-pending').length).toBe(pendingAtRealizeStart)
+
+    resolveRealize()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(reply(request)?.error).toBeUndefined()
+  } finally {
+    setGlassTimingSink(undefined)
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  }
+})
+
+it('stops emitting compile heartbeats after the 6 s ceiling on a wedged compile (REVIEW-6 SF1)', async () => {
+  vi.useFakeTimers()
+  const { setGlassTimingSink } = await import('../../../../glass/dist/webgpu/profile.js')
+  const stages: string[] = []
+  setGlassTimingSink(event => stages.push(event.stage))
+  try {
+    // Compile promise that never settles.
+    state.compilation = new Promise<void>(() => {})
+    enqueue({ type: 'canonical', request: { type: 'diagnostics' } })
+    await vi.advanceTimersByTimeAsync(6200)
+    const countAtCeiling = stages.filter(s => s === 'prewarm-pipeline-pending').length
+    expect(countAtCeiling).toBeGreaterThanOrEqual(10)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(stages.filter(s => s === 'prewarm-pipeline-pending').length).toBe(countAtCeiling)
+  } finally {
+    setGlassTimingSink(undefined)
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  }
+})
+
+it('suppresses stale realize rejections when the GPU device is lost mid-realize (REVIEW-6 SF2)', async () => {
+  let rejectRealize!: (error: Error) => void
+  state.realization = new Promise<void>((_resolve, reject) => {
+    rejectRealize = reject
+  })
+  const request = enqueue({ type: 'canonical', request: { type: 'diagnostics' } })
+  await flush()
+  // Simulate GPU device loss during realize (e.g. popErrorScope / onSubmittedWorkDone rejection).
+  state.layerOwner!.liveDevice = undefined
+  rejectRealize(new Error('popErrorScope rejected on GPU-process teardown'))
+  await flush()
+  expect(reply(request)?.error).toBeUndefined()
+})
+
+it('surfaces live realize failures loudly and does not loop preparation on later requests (REVIEW-6 MF1/SF2)', async () => {
+  state.realization = Promise.reject(
+    new Error('Glass pipeline realization failed: broken-op: binding mismatch'),
+  )
+  void state.realization.catch(() => {})
+  const first = await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  expect(first.error).toContain('Glass pipeline realization failed: broken-op: binding mismatch')
+
+  state.prewarmCalls = []
+  state.edgePrewarmCalls = []
+  state.realization = undefined
+  const second = await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  expect(second.error).toBeUndefined()
+  expect(state.prewarmCalls).toEqual([])
+  expect(state.edgePrewarmCalls).toEqual([])
+})
+
+it('realizes compiled sibling pipelines on partial failure and never loops preparation on later requests (REVIEW-5 M2)', async () => {
+  state.kernelCompilation = Promise.reject(new Error('sheetDiffusion failed'))
+  // Prevent unhandled rejection before the renderer awaits it.
+  void state.kernelCompilation.catch(() => {})
+  const first = await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  expect(first.error).toContain('sheetDiffusion failed')
+  // Compiled sibling ops were still realized despite the rejecting family.
+  expect(state.realizedOps.map(op => op.label)).toEqual(['kernel-ok', 'edge-ok'])
+
+  // Later requests on the same device must NOT loop re-running launch preparation.
+  state.prewarmCalls = []
+  state.edgePrewarmCalls = []
+  state.kernelCompilation = undefined
+  const second = await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  expect(second.error).toBeUndefined()
+  expect(state.prewarmCalls).toEqual([])
+  expect(state.edgePrewarmCalls).toEqual([])
+})
+
+it('suppresses stale compile rejections when the GPU device is lost mid-compile (REVIEW-5 M2)', async () => {
+  let rejectKernel!: (error: Error) => void
+  state.kernelCompilation = new Promise<void>((_resolve, reject) => {
+    rejectKernel = reject
+  })
+  const request = enqueue({ type: 'canonical', request: { type: 'diagnostics' } })
+  await flush()
+  // Simulate GPU device loss while compilation is still pending.
+  state.layerOwner!.liveDevice = undefined
+  rejectKernel(new Error('device lost during compile'))
+  await flush()
+  expect(reply(request)?.error).toBeUndefined()
 })
 
 const tabConfig = (selected: number, centres = [50, 150, 250]) => ({
@@ -451,3 +669,49 @@ it.each([false, true])(
     vi.restoreAllMocks()
   },
 )
+
+const interaction = (phase: string) => ({
+  type: 'canonical',
+  request: { type: 'interaction', interaction: { regionId: 'more', phase, epoch: 1 } },
+})
+it('a live press’s release does not wait behind queued requests (a menu’s preparation)', async () => {
+  await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  state.livePresses.add('more')
+  let release!: () => void
+  state.sceneHold = new Promise<void>(resolve => (release = resolve))
+  const scene = enqueue({ type: 'canonical', request: { type: 'scene' } })
+  await flush()
+  const up = enqueue(interaction('releasing'))
+  await flush()
+  expect(reply(scene)).toBeUndefined()
+  expect(reply(up)).toBeDefined()
+  expect(state.interactions).toEqual(['now releasing'])
+  release()
+  await flush()
+  expect(reply(scene)).toBeDefined()
+})
+it('a release keeps its order behind an interaction of the same region still queued', async () => {
+  await send({ type: 'canonical', request: { type: 'diagnostics' } })
+  let release!: () => void
+  state.sceneHold = new Promise<void>(resolve => (release = resolve))
+  enqueue({ type: 'canonical', request: { type: 'scene' } })
+  await flush()
+  // The press waits its turn (the scene does not hold it yet), so its release must too.
+  enqueue(interaction('pressed'))
+  state.livePresses.add('more')
+  const up = enqueue(interaction('releasing'))
+  await flush()
+  expect(reply(up)).toBeUndefined()
+  release()
+  await flush()
+  expect(reply(up)).toBeDefined()
+  expect(state.interactions).toEqual(['queued pressed', 'queued releasing'])
+  // Once nothing of that region is queued, the next release goes ahead again.
+  state.sceneHold = new Promise<void>(() => {})
+  enqueue({ type: 'canonical', request: { type: 'scene' } })
+  await flush()
+  const next = enqueue(interaction('releasing'))
+  await flush()
+  expect(reply(next)).toBeDefined()
+  expect(state.interactions.at(-1)).toBe('now releasing')
+})

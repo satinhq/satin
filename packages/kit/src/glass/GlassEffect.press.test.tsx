@@ -12,8 +12,8 @@ vi.mock('./pressHighlight.ts', () => ({
 }))
 const { GlassEffect } = await import('./GlassEffect.tsx')
 const { MaterialEffectContext } = await import('./liquidContext.ts')
-const { GlassRegionRegistry } = await import('./regionRegistry.ts')
-const { Glass } = await import('./regions.ts')
+const { GlassRegionRegistry } = await import('../../../glass/dist/regionRegistry.js')
+const { Glass } = await import('../../../glass/dist/regions.js')
 
 const mounted: Array<() => void> = []
 afterEach(() => {

@@ -1,3 +1,4 @@
+import { toolbarGlassMetrics } from '../glass/lens/toolbarMetrics.ts'
 import { contentTypography } from '../content/typography.ts'
 
 /* Historical iOS 26.5 tokens except explicitly remeasured measured-reference values below. */
@@ -45,9 +46,9 @@ export const SETTINGS_GROUP_SPACING_PX = 35
 
 export const settingsChromeTokens = Object.freeze({
   // measured-reference toolbar reference, iPhone 17 Pro / iOS 26.5, both appearances.
-  menuToolbarWidthPx: 44,
-  menuToolbarPanelOffsetYPx: 7,
-  menuToolbarHeightPx: 44,
+  menuToolbarWidthPx: toolbarGlassMetrics.menuToolbarWidthPx,
+  menuToolbarPanelOffsetYPx: toolbarGlassMetrics.menuToolbarPanelOffsetYPx,
+  menuToolbarHeightPx: toolbarGlassMetrics.menuToolbarHeightPx,
   // iOS 27.0 (iPhone 17 Pro Max Simulator, toolbar menu measurements): the trailing item's 44 pt glass
   // ends 20 pt from the screen edge; the iOS 26.5 reference's 16 pt put it 4-5 pt too far out.
   menuToolbarTrailingInsetPx: 20,

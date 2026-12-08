@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { TabMotion } from './tabMotion.ts'
-import { tabSelectionCapsule } from './tabSelectionMaterial.ts'
+import { TabMotion } from '../../../../glass/dist/lens/tabMotion.js'
+import { tabSelectionCapsule } from '../../../../glass/dist/lens/tabSelectionMaterial.js'
 describe('consumer tab geometry', () => {
   it('uses two consumer centres for selection and drag endpoints', () => {
     const motion = new TabMotion()

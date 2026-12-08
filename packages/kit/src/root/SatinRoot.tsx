@@ -3,6 +3,7 @@ import { MediaPlayerRoot } from '../media/react.tsx'
 import { useDisplayCornerRadius } from '../safe-area/displayCorners.ts'
 import { installStatusBand } from '../app/statusBand.ts'
 import { windowControlsBackInset } from '../safe-area/windowChrome.ts'
+import { lastGlassProgressAt } from '@satinhq/glass/internal'
 import { installGlassErrorAlert } from '../glass/errorAlert.ts'
 import { reportGlassError, subscribeGlassErrors, type GlassError } from '../glass/errors.ts'
 import { installKeyboardAdapter } from '../keyboard/adapter.ts'
@@ -14,14 +15,13 @@ import {
   completeLaunchProgress,
 } from '../app/launchScreenRuntime.ts'
 import { settingsChromeTokens } from '../settings/tokens.ts'
-import { installViewportPolicy } from '../app/viewport.ts'
+import { installViewportPolicy, syncViewportPolicy } from '../app/viewport.ts'
 import { prepareOfflineBundle, prepareLaunchContent } from '../app/launch.ts'
 import { consumeJustUpdated, prepareColdLaunchUpdate } from '../app/coldLaunchUpdate.ts'
 import {
   GLASS_LAUNCH_BUDGET_MS,
   armPreparationBudget,
   armVisibleLaunchBudget,
-  glassLaunchTimedOut,
 } from '../app/launchReadiness.ts'
 import { hasUnsavedEditableState, trackEditableState } from '../app/backgroundUpdate.ts'
 import { watchReleaseUpdates } from '../app/releaseUpdates.ts'
@@ -80,7 +80,7 @@ import {
   PRESSABLE_RELEASE_DURATION_MS,
   PRESSABLE_RELEASE_EASING,
 } from '../press/tokens.ts'
-import { useSafeAreaLayoutMetrics } from '../safe-area/useSafeAreaMetrics.ts'
+import { flushSafeAreaMetrics, useSafeAreaLayoutMetrics } from '../safe-area/useSafeAreaMetrics.ts'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import { bottomToolbarGeometry } from '../navigation/bottomToolbarGeometry.ts'
 import {
@@ -321,6 +321,15 @@ export function SatinRoot({
     if (app && launch !== 'failed') setLaunchScreen(launch === 'preparing')
   }, [app, launch])
   const [preparedAttempt, setPreparedAttempt] = useState<number | null>(null)
+  // Explicit promise for initial above-the-fold images + fonts (independent of update check /
+  // bundle download) so glass startup orders its first capture without a module-global race.
+  const [initialContentReady] = useState(() => {
+    let resolve!: () => void
+    const promise = new Promise<void>(done => {
+      resolve = done
+    })
+    return { promise, resolve }
+  })
   useLayoutEffect(() => {
     performance.mark('satin-first-react-commit')
   }, [])
@@ -335,30 +344,30 @@ export function SatinRoot({
     shellObserver.current = onAppShellReady
   }, [onAppShellReady])
   useEffect(() => {
-    if (!app || launch !== 'preparing') return
+    if (!app || launch !== 'preparing') {
+      initialContentReady.resolve()
+      return
+    }
     const contentPreparation = new AbortController()
     let cancelled = false
     const prepare = async () => {
       try {
-        const [bundleReady] = await Promise.all([
-          import.meta.env.DEV
-            ? Promise.resolve(true)
-            : prepareOfflineBundle(app.scope, 20_000, progress => {
-                if (progress && progress.loaded > downloadedBytes.current) {
-                  downloadActivity.current = performance.now()
-                  downloadedBytes.current = progress.loaded
-                }
-                // First-install bytes describe a real download in every profile.
-                // Applied-update confirmation remains a separate successor phase.
-                setLaunchProgress(progress)
-              }).then(ready => {
-                if (!cancelled && ready) setBundlePrepared(true)
-                return ready
-              }),
-          prepareLaunchContent(rootRef.current!, contentPreparation.signal),
-        ])
-        if (cancelled || !bundleReady) return
-        if (app.updateProfile === 'release' && !import.meta.env.DEV) {
+        const bundleAndUpdate = async (): Promise<'ready' | 'reloading' | 'stopped'> => {
+          if (import.meta.env.DEV) return 'ready'
+          const bundleReady = await prepareOfflineBundle(app.scope, 20_000, progress => {
+            if (progress && progress.loaded > downloadedBytes.current) {
+              downloadActivity.current = performance.now()
+              downloadedBytes.current = progress.loaded
+            }
+            // First-install bytes describe a real download in every profile.
+            // Applied-update confirmation remains a separate successor phase.
+            setLaunchProgress(progress)
+          }).then(ready => {
+            if (!cancelled && ready) setBundlePrepared(true)
+            return ready
+          })
+          if (cancelled || !bundleReady) return 'stopped'
+          if (app.updateProfile !== 'release') return 'ready'
           downloadedBytes.current = 0
           const result = await prepareColdLaunchUpdate(
             app.scope,
@@ -379,12 +388,29 @@ export function SatinRoot({
               },
             },
           )
-          if (cancelled || result === 'reloading') return
+          if (cancelled) return 'stopped'
+          if (result === 'reloading') {
+            contentPreparation.abort()
+            return 'reloading'
+          }
           // The parser also detects updates activated after the old process
           // closed. Keep the app inert until either confirmation path finishes.
           const confirmation = justUpdated ? showAppliedUpdate() : completeLaunchProgress()
-          if (!(await confirmation) || cancelled) return
+          return (await confirmation) && !cancelled ? 'ready' : 'stopped'
         }
+        // Content preparation scans the first screen once more after the update check, since
+        // layout can move an image into view while it runs.
+        const update = bundleAndUpdate()
+        const [updateState] = await Promise.all([
+          update,
+          prepareLaunchContent(
+            rootRef.current!,
+            contentPreparation.signal,
+            update,
+            initialContentReady.resolve,
+          ),
+        ])
+        if (cancelled || updateState !== 'ready') return
         // This async gate is complete, not speculative rendering work. Commit
         // its handoff now instead of leaving an already-prepared app covered
         // behind React's ordinary task scheduling after worker activation.
@@ -400,14 +426,17 @@ export function SatinRoot({
           setLaunch('failed')
           console.error('Satin launch failed', error)
         }
+      } finally {
+        contentPreparation.abort()
       }
     }
     void prepare()
     return () => {
       cancelled = true
       contentPreparation.abort()
+      initialContentReady.resolve()
     }
-  }, [app, launch, launchAttempt, justUpdated])
+  }, [app, launch, launchAttempt, justUpdated, initialContentReady])
   // Glass reports after its filter commit; decoded content is already mounted.
   // Reveal that committed tree without adding two idle animation frames.
   useLayoutEffect(() => {
@@ -424,14 +453,20 @@ export function SatinRoot({
     if (launch !== 'preparing' || preparedAttempt !== launchAttempt || glassReady || glassFailed)
       return
     // Hidden pages cannot present; only visible time counts toward the budget.
-    return armVisibleLaunchBudget(() => {
-      if (glassLaunchTimedOut(true, glassReady, GLASS_LAUNCH_BUDGET_MS))
+    return armVisibleLaunchBudget(
+      ({ elapsedMs, budgetMs, capped }) => {
         reportGlassError(
           'readiness-timeout',
-          `Glass did not present within ${GLASS_LAUNCH_BUDGET_MS} ms of visible time.`,
+          capped
+            ? `Glass shader preparation exceeded ${Math.round(budgetMs)} ms of visible time (${Math.round(elapsedMs)} ms elapsed).`
+            : `Glass made no progress for ${Math.round(budgetMs)} ms (${Math.round(elapsedMs)} ms elapsed).`,
           'launch',
         )
-    })
+      },
+      GLASS_LAUNCH_BUDGET_MS,
+      document,
+      lastGlassProgressAt,
+    )
   }, [launch, preparedAttempt, launchAttempt, glassReady, glassFailed])
   useEffect(() => {
     if (launch !== 'preparing' || preparedAttempt === launchAttempt) return
@@ -497,9 +532,20 @@ export function SatinRoot({
   const tabs = { ...tabRegistration, height: Math.max(0, ...Object.values(tabHeights)) }
   const rootRef = useRef<HTMLDivElement>(null)
   const initialHistoryLength = useRef(window.history.length)
-  useLayoutEffect(() => installViewportPolicy(app?.viewportFit), [app?.viewportFit])
+  useLayoutEffect(
+    () =>
+      rootRef.current
+        ? installViewportPolicy(rootRef.current, app?.viewportFit, flushSafeAreaMetrics)
+        : undefined,
+    [app?.viewportFit],
+  )
   useLayoutEffect(() => (rootRef.current ? installStatusBand(rootRef.current) : undefined), [])
   const metrics = useSafeAreaLayoutMetrics()
+  // Keep viewport fit and scene dimension tokens locked to every committed layout viewport
+  // sample (such as an iPhone Duo fold/unfold caught by ResizeObserver or visualViewport).
+  useLayoutEffect(() => {
+    if (rootRef.current) syncViewportPolicy(rootRef.current, app?.viewportFit)
+  }, [app?.viewportFit, metrics.layoutViewport.width, metrics.layoutViewport.height])
   // Establish the viewport ruler before keyboard geometry takes its baseline.
   useLayoutEffect(() => (rootRef.current ? installKeyboardAdapter(rootRef.current) : undefined), [])
   const [layout, setLayout] = useState(() => createLayoutClassState(metrics.layoutViewport))
@@ -599,13 +645,7 @@ export function SatinRoot({
     if (!root) return
 
     return installDocumentPolicy(root, background, app?.appearance.tint)
-  }, [
-    background,
-    app?.appearance.tint,
-    metrics.insets.top,
-    metrics.layoutViewport.height,
-    metrics.standalone,
-  ])
+  }, [background, app?.appearance.tint])
 
   useEffect(() => {
     const root = rootRef.current
@@ -649,6 +689,7 @@ export function SatinRoot({
               <GlassMaterialRoot
                 displacement={glassDisplacement}
                 prepared={bundlePrepared}
+                launchContentReady={app ? initialContentReady.promise : undefined}
                 onLaunchReady={setGlassReady}
               >
                 {DeveloperMenu && app && launch === 'ready' ? (

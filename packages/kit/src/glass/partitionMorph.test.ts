@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { partitionMaterialFrame } from './partitionMorph.ts'
-import { glassBlendRadius, glassFieldDistance } from './fieldGeometry.ts'
+import { glassBlendRadius, glassFieldDistance } from '../../../glass/dist/fieldGeometry.js'
 
 it('joins nearby branches through the general field and separates distant endpoints', () => {
   const parent = { x: 0, y: 0, width: 88, height: 44 }

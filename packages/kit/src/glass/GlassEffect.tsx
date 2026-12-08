@@ -15,6 +15,7 @@ import { useDarkAppearance } from '../app/appearance.ts'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { glassPressHighlight } from './pressHighlight.ts'
 import { GlassContact, type GlassContactPhase } from './glassContact.ts'
+import { onGlassTouchDown } from './pressDispatcher.ts'
 import { GLASS_BACK_SWIPE, type GlassPressKind } from './contactPhysics.ts'
 import { nearestSegment } from './lens/scopeSegments.ts'
 import {
@@ -74,6 +75,8 @@ export type GlassEffectProps = HTMLAttributes<HTMLDivElement> &
     onEmergeSettled?: () => void
     /** @internal The renderer moved this region's rows between its glass ink and the DOM. */
     onEmergeInk?: (phase: 'open-settled' | 'close-started') => void
+    /** @internal Keep the surface's content mounted when its presentation becomes opaque. */
+    unpainted?: boolean
   }>
 /** Local content remains DOM-owned; only the material canvas is painted by reference. */
 export function GlassEffect({
@@ -89,6 +92,7 @@ export function GlassEffect({
   emerge,
   onEmergeSettled,
   onEmergeInk,
+  unpainted = false,
   children,
   style,
   onPointerDown,
@@ -131,12 +135,20 @@ export function GlassEffect({
   // The one contact path of interactive glass (glassContact.ts). It always sends through the
   // latest render's closure (`sendContact`), so a region or toolbar owner that changed since the
   // press started still receives the drag.
-  const sendContact = useRef<(phase: GlassContactPhase, x?: number, y?: number) => void>(() => {})
+  const sendContact = useRef<
+    (phase: GlassContactPhase, epoch: number, x?: number, y?: number) => void
+  >(() => {})
   const contact = useRef<GlassContact | undefined>(undefined)
   contact.current ??= new GlassContact({
-    send: (phase, point) => sendContact.current(phase, point?.x, point?.y),
+    send: (phase, point, epoch) => sendContact.current(phase, epoch, point?.x, point?.y),
     yieldsTo: owner => owner !== 'back-swipe' || !yieldsBackSwipeRef.current,
   })
+  const touchDown = useRef<(event: PointerEvent) => void>(() => {})
+  useLayoutEffect(() => {
+    const host = element.current
+    if (!host) return
+    return onGlassTouchDown(host, event => touchDown.current(event))
+  }, [])
   useEffect(() => {
     const current = contact.current
     // Unmounting, or turning non-interactive, clears a held contact at once.
@@ -175,6 +187,7 @@ export function GlassEffect({
   ])
   const emergeKey = JSON.stringify(emerge)
   useLayoutEffect(() => {
+    if (unpainted) return
     // React context crosses portals. A menu opened from a toolbar owns a separate fixed-layer
     // region, so only material that is physically inside the slot delegates ownership.
     const belongsToSlot = Boolean(
@@ -227,7 +240,7 @@ export function GlassEffect({
     }
     // Values are compared structurally so inline material expressions do not re-register.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liquid?.regions, id, descriptorKey, slotOwned, toolbarCandidate])
+  }, [liquid?.regions, id, descriptorKey, slotOwned, toolbarCandidate, unpainted])
   useLayoutEffect(() => {
     // Motion is a versioned update of this mounted region, not new DOM ownership.
     // Run after registration, including when a material/layer change replaces the entry.
@@ -255,8 +268,32 @@ export function GlassEffect({
     const bounds = (sharedMaterial() ?? element.current)?.getBoundingClientRect()
     return bounds ? { x: x - bounds.left, y: y - bounds.top } : undefined
   }
-  sendContact.current = (phase, x, y) => {
-    const epoch = performance.timeOrigin + performance.now()
+  // The press starts in the touch-down dispatcher (pressDispatcher.ts), before the app's own
+  // touch-down handlers and before React commits anything they changed.
+  touchDown.current = event => {
+    fieldTap.current = undefined
+    if (!glass.material.interactive || !element.current) return
+    const editor = hostedEditor(element.current, event.target)
+    // A touch on another text input inside the glass keeps its contact to itself; a touch on
+    // the field's own editor presses its glass.
+    const target = event.target instanceof Element ? event.target : null
+    const foreignInput =
+      !editor &&
+      !!target?.closest(
+        'input, textarea, select, [contenteditable], [data-satin-role="text-input"]',
+      ) &&
+      !ownEditor(element.current, target)
+    if (foreignInput || !contact.current?.down(event, element.current.ownerDocument)) return
+    if (editor) {
+      // A text field's glass: its padding and rounded edge belong to the editor, as a native
+      // field's whole shape does. The tap focuses it (on release, still a tap).
+      fieldTap.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, editor }
+      element.current.setAttribute('data-satin-keep-keyboard', 'true')
+    }
+  }
+  // `epoch` is the touch's own time (GlassContact's clock): the press curve starts at
+  // touch-down and the hold ends at touch-up, however long the events waited.
+  sendContact.current = (phase, epoch, x, y) => {
     if (phase !== 'dragging') highlight(phase, epoch)
     liquid?.regions?.interact({
       regionId: sharedMaterial()?.dataset.satinGlassRegionId ?? id,
@@ -268,34 +305,7 @@ export function GlassEffect({
   return (
     <div
       {...props}
-      onPointerDown={event => {
-        onPointerDown?.(event)
-        fieldTap.current = undefined
-        if (!glass.material.interactive) return
-        const native = event.nativeEvent
-        const editor = hostedEditor(element.current, event.target)
-        // A touch on another text input inside the glass keeps its contact to itself; a touch on
-        // the field's own editor presses its glass.
-        const target = event.target instanceof Element ? event.target : null
-        const foreignInput =
-          !editor &&
-          !!target?.closest(
-            'input, textarea, select, [contenteditable], [data-satin-role="text-input"]',
-          ) &&
-          !ownEditor(element.current, target)
-        if (foreignInput || !contact.current?.down(native, element.current!.ownerDocument)) return
-        if (editor) {
-          // A text field's glass: its padding and rounded edge belong to the editor, as a native
-          // field's whole shape does. The tap focuses it (on release, still a tap).
-          fieldTap.current = {
-            pointerId: event.pointerId,
-            x: event.clientX,
-            y: event.clientY,
-            editor,
-          }
-          element.current?.setAttribute('data-satin-keep-keyboard', 'true')
-        }
-      }}
+      onPointerDown={onPointerDown}
       onPointerUp={event => {
         onPointerUp?.(event)
         const tap = fieldTap.current
@@ -319,8 +329,8 @@ export function GlassEffect({
         tap.editor.setSelectionRange(end, end)
       }}
       ref={element}
-      data-satin-glass-region-id={id}
-      data-satin-glass-effect="true"
+      data-satin-glass-region-id={unpainted ? undefined : id}
+      data-satin-glass-effect={unpainted ? undefined : 'true'}
       data-satin-glass-slot-content={slotOwned || undefined}
       data-satin-glass-interactive={glass.material.interactive || undefined}
       // Interactive glass owns a drag that starts on it: it stretches toward the finger and never
@@ -332,10 +342,10 @@ export function GlassEffect({
       data-satin-glass-press-kind={press}
       style={{
         ...style,
-        position: style?.position ?? 'relative',
-        isolation: 'isolate',
-        borderRadius: radius,
-        ...(typeof shape === 'object' && shape.bottomCornerRadius !== undefined
+        position: style?.position ?? (unpainted ? undefined : 'relative'),
+        isolation: unpainted ? style?.isolation : 'isolate',
+        borderRadius: unpainted ? style?.borderRadius : radius,
+        ...(!unpainted && typeof shape === 'object' && shape.bottomCornerRadius !== undefined
           ? {
               borderBottomLeftRadius: shape.bottomCornerRadius,
               borderBottomRightRadius: shape.bottomCornerRadius,
@@ -343,7 +353,7 @@ export function GlassEffect({
           : {}),
       }}
     >
-      {!slotOwned && (
+      {!unpainted && !slotOwned && (
         <canvas
           ref={canvas}
           style={presenterStyle}
@@ -665,8 +675,7 @@ export function GlassBackground({
     const yieldsBackSwipe = GLASS_BACK_SWIPE.yieldingKinds.includes('bar')
     const contact = new GlassContact({
       yieldsTo: owner => owner !== 'back-swipe' || !yieldsBackSwipe,
-      send: (phase, point) => {
-        const epoch = performance.timeOrigin + performance.now()
+      send: (phase, point, epoch) => {
         if (phase !== 'dragging')
           glassPressHighlight(
             { host, labels: [...host.children].filter(child => !child.matches('canvas')) },
@@ -688,13 +697,13 @@ export function GlassBackground({
         button.matches(':disabled') || button.getAttribute('aria-disabled') === 'true'
       if (!disabled) contact.down(event, button.ownerDocument, button)
     }
-    button.addEventListener('pointerdown', down)
+    const stopTouchDown = onGlassTouchDown(button, down)
     // Like every interactive glass, the button owns a drag that starts on it (no back swipe),
     // unless bar buttons let the back swipe through (GLASS_BACK_SWIPE).
     const ownedDrag = button.dataset.satinHorizontalDrag
     button.dataset.satinHorizontalDrag = yieldsBackSwipe ? 'none' : 'both'
     return () => {
-      button.removeEventListener('pointerdown', down)
+      stopTouchDown()
       if (ownedDrag === undefined) delete button.dataset.satinHorizontalDrag
       else button.dataset.satinHorizontalDrag = ownedDrag
       contact.end('rest')
@@ -819,12 +828,12 @@ function useSelectionThumbContact(
       if (!event.isPrimary || event.button !== 0) return
       contact.down(event, host.ownerDocument, host)
     }
-    host.addEventListener('pointerdown', down)
+    const stopTouchDown = onGlassTouchDown(host, down)
     // The thumb owns a horizontal drag that starts on the bar (no back swipe from it).
     const ownedDrag = host.dataset.satinHorizontalDrag
     host.dataset.satinHorizontalDrag = 'both'
     return () => {
-      host.removeEventListener('pointerdown', down)
+      stopTouchDown()
       if (ownedDrag === undefined) delete host.dataset.satinHorizontalDrag
       else host.dataset.satinHorizontalDrag = ownedDrag
       contact.end('rest')

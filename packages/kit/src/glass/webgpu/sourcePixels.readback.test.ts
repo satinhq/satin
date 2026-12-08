@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { FrameGraph } from './frameGraph.ts'
-import type { LayerDevice } from './layers.ts'
-import { pixelImage } from './preparedSourcePixels.ts'
-import { SourcePixels, takeSourcePixels } from './sourcePixels.ts'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import { pixelImage } from '../../../../glass/dist/webgpu/preparedSourcePixels.js'
+import { SourcePixels, takeSourcePixels } from '../../../../glass/dist/webgpu/sourcePixels.js'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -251,7 +251,7 @@ it('bytes that are not the whole image are refused before the queue sees them, a
   const { graph, device, texels } = graphFixture()
   const short = pixelImage(3, 2)
   // Bytes for one row only.
-  const { keepSourcePixels } = await import('./preparedSourcePixels.ts')
+  const { keepSourcePixels } = await import('../../../../glass/dist/webgpu/preparedSourcePixels.js')
   keepSourcePixels(short, new Uint8ClampedArray(12))
   const held = graph.image('short', short)
   const target = graph.target('front', 3, 2, false, held.key)

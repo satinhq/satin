@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { LIQUID_ENVELOPES, LIQUID_SCRIPT, sampleLiquidShape } from './liquidMotion.ts'
+import {
+  LIQUID_ENVELOPES,
+  LIQUID_SCRIPT,
+  sampleLiquidShape,
+} from '../../../../glass/dist/lens/liquidMotion.js'
 
 function absoluteCenterX(mode: keyof typeof LIQUID_ENVELOPES, centerX: number) {
   return LIQUID_ENVELOPES[mode].frameX + centerX

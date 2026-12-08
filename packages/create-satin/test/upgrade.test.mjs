@@ -129,6 +129,11 @@ test('baseline failure leaves package and files unchanged', () =>
     assert.equal(await readFile(join(app, 'AGENTS.md'), 'utf8'), 'old AGENTS.md\n')
   }))
 
+test('changelog sections may carry a release date after the version', () => {
+  const markdown = '## Unreleased\nNext\n## 1.3.0 - 2026-12-01\nDated\n## 1.2.0 - 2026-11-27\nOld\n'
+  assert.equal(changelogBetween(markdown, '1.2.0', '1.3.0'), '## 1.3.0 - 2026-12-01\nDated')
+})
+
 test('changelog version comparison handles prerelease numbers and bounds', () => {
   const markdown = '## 1.2.0-beta.10\nTen\n## 1.2.0-beta.6\nSix\n## 1.2.0-beta.5\nFive\n'
   assert.equal(changelogBetween(markdown, '1.2.0-beta.5', '1.2.0-beta.6'), '## 1.2.0-beta.6\nSix')

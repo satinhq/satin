@@ -31,7 +31,7 @@ test('API gate detects transitively referenced tuple channel and material member
 test('the emitted root detects a real GlassTint mutation and excludes internal GlassMaterial', async () => {
   const { resolve } = await import('node:path')
   const entry = resolve('dist/index.d.ts'),
-    regions = resolve('dist/glass/regions.d.ts')
+    regions = resolve('../glass/dist/regions.d.ts')
   const build = replacement => {
     const project = openDeclarationProject(entry, {
       replace: (text, path) => (path === regions ? replacement(text) : text),

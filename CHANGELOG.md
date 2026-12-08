@@ -1,6 +1,41 @@
 # Changelog
 
-## 0.2.0
+Release dates are the day each version was published to npm, in UTC.
+
+## 0.3.0
+
+### Added
+
+- `TabView` takes `tabBarMinimizeBehavior`: `'automatic'` (the default), `'onScrollDown'` or `'never'`. `'automatic'` uses the platform's default: the bar stays expanded. With `'onScrollDown'`, the bottom tab bar shrinks to the selected tab after 64 pt of downward travel in one touch scroll, counted from where the finger started and through the fling; a new touch starts the count again. It stays compact at the top and bottom of the list and after going Back. Tap the compact tab to show the full bar again. Changing the value while the bar is minimized brings the full bar back.
+- Glass is published as its own package, `@satinhq/glass`, at the same version as `@satinhq/kit`. Installing the kit installs it; apps keep importing from `@satinhq/kit`.
+
+### Changed
+
+- **Behavior change:** the bottom tab bar no longer minimizes while content scrolls unless the app asks for it. `<TabView tabBarMinimizeBehavior="onScrollDown" />` is the closest to 0.2.0; an app that passes `content: TabView` to `runApp` passes `content: () => <TabView tabBarMinimizeBehavior="onScrollDown" />` instead. It follows the rule above, so scrolling back to the top no longer brings the full bar back; tap the compact tab.
+- Glass buttons and toolbar controls highlight the moment a finger touches them, and a quick tap lets go smoothly.
+- Bright detail behind light glass bars and buttons shows through more clearly.
+- Large glass cards blur what is behind them, more as they grow, and bend the content at their rim less deeply. Dark large cards no longer show a faint copy of the content behind them.
+- Large glass cards (200 pt and larger) stay clearer near their outer edges and ease into full blur toward the center instead of blurring uniformly across the whole card.
+- Resting tab bars and menus no longer show a colored fringe, highlights on dark bars are tighter, and bar controls bend their rim in proportion to their size in both appearances.
+- The launch cover lifts only once the first glass frame is drawn with the visible artwork in it. Glass is prepared behind the launch cover instead of the first time a menu, sheet or tab switch needs it.
+- Switching tabs no longer holds up the tab bar: the selection moves while the new tab loads.
+- Scrolling under glass does less work on each frame.
+- A sheet that fills the screen has square corners.
+- A sheet opened from a menu item starts while the menu closes instead of waiting for it.
+
+### Fixed
+
+- Rotating or resizing keeps what you are typing in a sheet or the search field: focus, selection and scroll position stay, and typing continues. A rotating sheet stays inside the new window from its first frame, and the app's layout matches the turned screen.
+- After a rotation or resize, glass shows its material until the new layout is drawn, instead of briefly showing the old layout.
+- During a push, a pop or the back swipe, each screen's title keeps its own large or inline state instead of following the other screen.
+- A horizontal scroll view, or one without saved positions, keeps its place after going Back instead of jumping to the start when something inside it changes.
+- A menu's button keeps its symbol while the menu closes. Menu rows take taps as soon as they appear, a one-row menu keeps its rounded ends as it closes, and closing a menu while it is still opening no longer swells it first.
+- The tab bar, its accessory and its glass share one width at every iPhone width. Minimizing or restoring the tab bar no longer stalls a scroll in progress.
+- On iPad, a short bottom tab bar shows each icon beside its label and centers the selection instead of clipping the labels.
+- Glass no longer reports an image that is still loading as a failed decode.
+- Cloudflare Web Analytics, when your host adds it, no longer counts as a launch failure if its script fails to load.
+
+## 0.2.0 - 2026-11-27
 
 ### Added
 
@@ -17,7 +52,7 @@
 - When an installed app can't launch, release builds show a plain sentence and a Retry button. Stages, URLs and raw errors appear only in development builds.
 - Opening a conversation no longer replays a 96 pt jump when the first layout arrives.
 
-## 0.1.2
+## 0.1.2 - 2026-10-25
 
 ### Fixed
 
@@ -25,7 +60,7 @@
 - The page itself can't scroll or bounce. App stylesheets that size or scroll `html`, `body` or `#root`, content outside the app root, and the keyboard's offset no longer move the page or trigger pull-to-refresh.
 - Glass no longer fails with "undefined is not an object (evaluating 'e[0].container.spacing')" when a toolbar button leaves its group during navigation.
 
-## 0.1.1
+## 0.1.1 - 2026-10-24
 
 ### Changed
 
@@ -39,11 +74,11 @@
 - Glass no longer fails with "undefined is not an object (evaluating 'n.texture')" when a material changes appearance without changing size, and recovers instead of repeating the error.
 - Closing sheets and scrolling right after a pop drop fewer frames, and dragging across a toolbar menu no longer recaptures the menu on every frame.
 
-## 0.1.0
+## 0.1.0 - 2026-10-20
 
 The first release without a beta suffix. The framework is unchanged from the last beta (beta.7). Install commands now use `@latest`, for example `npm create satin@latest my-app`, and the packages publish to the `latest` tag.
 
-## 0.1.0-beta.7
+## 0.1.0-beta.7 - 2026-10-20
 
 - Generated install and unsupported pages use hashable stylesheet rules for their illustrations. Strict CSP deployments no longer need to allow inline style attributes on those pages.
 - Same-origin `WebView` links open a separate browser context with scripts disabled. Only HTTP and HTTPS destinations without credentials are allowed. Set `allowsLinkOpening={false}` to remove destinations and withhold popup permissions. `onOpenURL` still requires trusted scripted content on WebKit.
@@ -57,7 +92,7 @@ The first release without a beta suffix. The framework is unchanged from the las
 - A short conversation follows the newest message when it first becomes long enough to scroll.
 - A service-worker lookup timeout reports that the lookup did not finish.
 
-## 0.1.0-beta.6
+## 0.1.0-beta.6 - 2026-10-19
 
 ### Added
 
@@ -81,37 +116,37 @@ The first release without a beta suffix. The framework is unchanged from the las
 - Removed unused glass code and its bundled notice. Deployment, subpath hosting, CSP and email recipes are updated.
 - **Behavior change:** apps that previously relied on an empty searchable field replacing their list must explicitly render their search content from a child that reads `useIsSearching()`.
 
-## 0.1.0-beta.5
+## 0.1.0-beta.5 - 2026-10-18
 
 - Tab destinations accept numeric and dot badges.
 - Keyboard-attached safe-area content follows keyboard transitions more consistently and clips correctly. Scroll insertion motion and text-input handling receive fixes.
 - Expanded guides cover remote data, deployment and web handoff. Shared `defineResource` / `useResource` loaders and press prefetch arrive in beta.6, not this release.
 
-## 0.1.0-beta.4
+## 0.1.0-beta.4 - 2026-10-17
 
 - `satinApp()` automatically includes the framework stylesheet. Existing explicit stylesheet imports remain supported. Added setup guidance for Tailwind.
 - The launch screen, download progress and connection errors render through a self-contained inline runtime before app code loads. Builds emit `satin-csp.json` with script and style hashes for deployment headers.
 - iPad search expands into a field with an in-field clear button and anchored suggestions. Tab transitions adapt to that search presentation.
 - Improved swipe contact tracking and full-swipe cancellation. Updated glass highlights, edge lighting and shadows.
 
-## 0.1.0-beta.3
+## 0.1.0-beta.3 - 2026-10-17
 
 - Reorganized the repository and published documentation around Satin's public package names. App imports remain `@satinhq/kit`; the repository directory changes do not require changing imports.
 - Expanded agent instructions, API examples and layout, input, list and form guidance shipped with the starter. The public API declarations remain compatible with beta.2.
 
-## 0.1.0-beta.2
+## 0.1.0-beta.2 - 2026-10-16
 
 - First Home Screen launch shows download progress. Transient server reachability failures show an install retry screen; configuration errors continue to fail explicitly.
 - Glass recovers after backgrounding, and the fallback tab bar updates correctly during transitions.
 - Public package names and imports remain compatible with beta.1.
 
-## 0.1.0-beta.1
+## 0.1.0-beta.1 - 2026-10-16
 
 - Improved deployment validation, installation checks and launch monitoring.
 - Improved graphics recovery and fallback handling when WebGPU is unavailable.
 - Selected tabs use the app's tint instead of always using system blue.
 
-## 0.1.0-beta.0
+## 0.1.0-beta.0 - 2026-10-16
 
 The first public beta targets installed iPhone and iPad apps on iOS 27. APIs may change before 1.0.
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SCROLL_EDGE_RAMP_PX,
   firstContentTop,
@@ -8,6 +8,7 @@ import {
   scrollEdgeStrength,
   searchHeaderEdge,
 } from './scrollEdge.ts'
+import { observeNavigationEdge } from './navigationEdge.ts'
 
 const css = frameworkStyleDeclarations()
 
@@ -132,4 +133,124 @@ it('covers the entire pinned searchable header and releases it when search is pr
   expect(searchHeaderEdge(scroller)?.strength).toBe(1)
   scroller.setAttribute('data-satin-search-presented', '')
   expect(searchHeaderEdge(scroller)).toBeUndefined()
+})
+
+describe('observeNavigationEdge fast-path invalidation', () => {
+  afterEach(() => {
+    document.body.replaceChildren()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('uses zero layout reads during steady scroll and invalidates on edge resize, first-child change, or inserted plain-list header', async () => {
+    let resizeCallback: ResizeObserverCallback | undefined
+    const observed = new Set<Element>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallback = callback
+        }
+        observe(target: Element) {
+          observed.add(target)
+        }
+        unobserve(target: Element) {
+          observed.delete(target)
+        }
+        disconnect() {
+          observed.clear()
+        }
+      },
+    )
+
+    const host = document.createElement('div')
+    const edge = document.createElement('div')
+    host.append(edge)
+    const scroller = document.createElement('div')
+    scroller.setAttribute('data-satin-list', 'plain')
+    const first = document.createElement('div')
+    scroller.append(first)
+    document.body.append(host, scroller)
+
+    let edgeBottom = 116
+    let scrollY = 0
+    let firstBaseTop = 120
+    let rectCalls = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollY,
+      set: (value: number) => {
+        scrollY = value
+      },
+      configurable: true,
+    })
+    edge.getClientRects = () => [{}] as unknown as DOMRectList
+    edge.getBoundingClientRect = () => {
+      rectCalls++
+      return new DOMRect(0, 0, 390, edgeBottom)
+    }
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 844)
+    first.getBoundingClientRect = () => {
+      rectCalls++
+      return new DOMRect(0, firstBaseTop - scrollY, 390, 60)
+    }
+
+    const stop = observeNavigationEdge(edge, scroller, false)
+    try {
+      expect(observed.has(scroller)).toBe(true)
+      expect(observed.has(edge)).toBe(true)
+      expect(observed.has(first)).toBe(true)
+      expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+
+      // Steady scroll uses fastGeometry with zero DOM rect reads.
+      rectCalls = 0
+      scrollY = 40
+      scroller.dispatchEvent(new Event('scroll'))
+      expect(rectCalls).toBe(0)
+      expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+      // Ordinary row content mutations inside a plain list (e.g. a timer label or child span)
+      // must NOT invalidate fastGeometry or trigger layout reads.
+      const rowLabel = document.createElement('span')
+      rowLabel.textContent = '0:42'
+      first.append(rowLabel)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(rectCalls).toBe(0)
+      scrollY = 48
+      scroller.dispatchEvent(new Event('scroll'))
+      expect(rectCalls).toBe(0)
+
+      // Edge resize (e.g. wrapped inline title) invalidates fastGeometry and picks up new edgeBottom.
+      edgeBottom = 140
+      scrollY = 10
+      resizeCallback?.([], {} as ResizeObserver)
+      expect(rectCalls).toBeGreaterThan(0)
+      // At scrollY=10, firstTop=110 < 140 => visible even though 110 would be close to old 116.
+      expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+      // Dynamically inserted plain-list section header inside a deeper descendant invalidates fastGeometry.
+      const wrapper = document.createElement('div')
+      const section = document.createElement('section')
+      section.setAttribute('data-satin-list-section', 'true')
+      const header = document.createElement('div')
+      header.setAttribute('data-satin-section-header', 'true')
+      section.append(header)
+      wrapper.append(section)
+      section.getBoundingClientRect = () => new DOMRect(0, -100, 390, 400)
+      header.getBoundingClientRect = () => new DOMRect(0, 140, 390, 36)
+      scroller.append(wrapper)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(header.getAttribute('data-satin-section-header-pinned')).toBe('true')
+      expect(edge.hasAttribute('data-satin-scroll-edge-yielded')).toBe(true)
+
+      // Replacing firstElementChild rebinds ResizeObserver onto the new first child.
+      const replacement = document.createElement('div')
+      replacement.getBoundingClientRect = () => new DOMRect(0, 200, 390, 50)
+      scroller.prepend(replacement)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(observed.has(replacement)).toBe(true)
+      expect(observed.has(first)).toBe(false)
+    } finally {
+      stop()
+    }
+  })
 })

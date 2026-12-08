@@ -1,4 +1,4 @@
-import { glassMaterialResponse } from './rendererContract.ts'
+import { glassMaterialResponse } from '../../../glass/dist/rendererContract.js'
 import { describe, expect, it } from 'vitest'
 import {
   Glass,
@@ -6,8 +6,8 @@ import {
   glassViewportFrame,
   validateGlassRegions,
   type GlassRegion,
-} from './regions.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
+} from '../../../glass/dist/regions.js'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 const region = (id = 'card'): GlassRegion => ({
   id,
   layer: { id: 'content', depth: 0, attachment: { kind: 'scroll', scrollId: 'list' } },

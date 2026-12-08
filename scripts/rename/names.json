@@ -2,20 +2,21 @@
   "packageProfile": "scoped",
   "brand": "Satin",
   "slug": "satin",
-  "engine": "Lumen",
   "domain": "satin.build",
   "repository": "https://github.com/satinhq/satin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "distTag": "latest",
   "createPackage": "create-satin",
   "profiles": {
     "scoped": {
       "kit": "@satinhq/kit",
+      "glass": "@satinhq/glass",
       "lint": "@satinhq/lint",
       "push": "@satinhq/push"
     },
     "unscoped": {
       "kit": "satinjs",
+      "glass": "satinjs-glass",
       "lint": "satinjs-lint",
       "push": "satinjs-push"
     }
@@ -24,6 +25,7 @@
   "workspaceScope": "@satinhq",
   "directories": {
     "kit": "kit",
+    "glass": "glass",
     "lint": "lint",
     "push": "push",
     "create": "create-satin"

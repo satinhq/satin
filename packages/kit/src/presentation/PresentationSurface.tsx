@@ -304,7 +304,10 @@ export function Surface({
                       ),
                     )
                   : dialogEntranceFrames(kind),
-                { duration: 700, easing: 'linear' },
+                // Before its start time the entrance shows its first frame. Recorded on Catalyst,
+                // the compositor drew a revealed sheet's first frame at its resting place, before
+                // the entrance's start time, and the sheet then jumped back below the screen.
+                { duration: 700, easing: 'linear', fill: 'backwards' },
               )
           : undefined
       const dimmer = node.querySelector<HTMLElement>('[data-satin-presentation-dimmer]')
@@ -329,6 +332,10 @@ export function Surface({
           kind === 'sheet' && panel && animation
             ? preparePresentationGlassMotion(panel, animation, { retain: true })
             : undefined
+      }
+      const startEntranceMotion = () => {
+        // A reflow since the source retired the prepared envelope: sample the settled box.
+        if (!glassMotion?.current()) prepareEntranceMotion()
         return (
           glassMotion?.start() ??
           Promise.resolve(Number(document.timeline.currentTime ?? performance.now()))
@@ -374,7 +381,11 @@ export function Surface({
               () => liquid.regions!.invalidate(),
               startEntranceSampling,
               () => canReveal && isPresentedRef.current,
-              { inert: true, revealStart: kind === 'sheet' ? prepareEntranceMotion : undefined },
+              {
+                inert: true,
+                prepareMotion: kind === 'sheet' ? prepareEntranceMotion : undefined,
+                revealStart: kind === 'sheet' ? startEntranceMotion : undefined,
+              },
             )
           : undefined
       node.dispatchEvent(new Event('satin:modal-open'))
@@ -619,10 +630,17 @@ export function Surface({
       document.removeEventListener('scroll', update, true)
     }
   }, [isPresented, wide, kind, anchor])
+  // The popover's frame and arrow follow its anchor, also when a scroll moves the anchor. Glass
+  // does not measure itself on scroll: name the move once the new frame is committed.
+  const anchorFrame = anchorRect
+    ? `${anchorRect.x} ${anchorRect.y} ${anchorRect.width} ${anchorRect.height}`
+    : undefined
+  useLayoutEffect(() => {
+    if (kind === 'confirmation' && anchorFrame) liquid?.regions?.invalidate()
+  }, [kind, anchorFrame, liquid?.regions])
   if (!present) return null
   const fillsScreen = placement?.kind === 'fill'
   const sheet = sheetFrame(geometry.layoutViewport.width, expansion, 0, placement)
-  const plainSurface = kind === 'cover' || fillsScreen
   const popover =
     kind === 'confirmation'
       ? confirmationPopoverFrame(anchorRect, anchorInBar, surfaceHeight, {
@@ -725,13 +743,15 @@ export function Surface({
             width,
             left,
             bottom,
+            // The CSS ceiling follows the viewport even before the geometry observer commits.
+            display: kind === 'sheet' ? 'flex' : undefined,
+            flexDirection: kind === 'sheet' ? 'column' : undefined,
+            maxHeight: kind === 'sheet' ? `calc(100% - ${sheet.bottom}px)` : undefined,
             top: popover ? popover.top : bottom === undefined ? center : undefined,
             transform: bottom === undefined && !popover ? 'translateY(-50%)' : undefined,
           }}
         >
-          {plainSurface ? (
-            // A cover (and a sheet filling the screen) is the opaque system background with no
-            // material of its own; nested glass still has its layer.
+          {kind === 'cover' ? (
             <div
               {...sheetGestureHandlers}
               className="satin-presentation-surface"
@@ -743,6 +763,7 @@ export function Surface({
           ) : (
             <GlassEffect
               {...sheetGestureHandlers}
+              unpainted={fillsScreen}
               glass={
                 kind === 'sheet'
                   ? opaque
@@ -770,7 +791,11 @@ export function Surface({
               inert={kind === 'alert' && !isPresented}
               style={
                 {
-                  '--satin-sheet-content-scale': kind === 'sheet' ? sheet.contentScale : 1,
+                  '--satin-sheet-content-scale': fillsScreen
+                    ? undefined
+                    : kind === 'sheet'
+                      ? sheet.contentScale
+                      : 1,
                   // Native grows the popover out of its arrow tip, or out of a toolbar button.
                   transformOrigin: popover?.origin
                     ? `${popover.origin.x}px ${popover.origin.y}px`
@@ -779,10 +804,11 @@ export function Surface({
                   '--satin-popover-arrow': popover?.arrow
                     ? `${popover.arrow.edge} ${popover.arrow.x}`
                     : undefined,
-                  height,
-                  maxHeight:
-                    (kind === 'sheet' ? geometry.layoutViewport.height : viewportHeight) -
-                    geometry.insets.top,
+                  height: fillsScreen ? (height ?? geometry.layoutViewport.height) : height,
+                  maxHeight: fillsScreen
+                    ? undefined
+                    : (kind === 'sheet' ? geometry.layoutViewport.height : viewportHeight) -
+                      geometry.insets.top,
                 } as CSSProperties
               }
             >

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GlassMaterialContext, type GlassMaterialContextValue } from '../glass/context.ts'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
-import { GlassRegionRegistry } from '../glass/regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { TabSidebarSurface } from './TabSidebarSurface.tsx'
 
 // GPU first-show acknowledgement is exercised by the presentation tests and device gate.

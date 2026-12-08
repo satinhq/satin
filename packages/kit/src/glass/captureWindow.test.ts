@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterCaptureNodes } from './captureWindow.ts'
+import { filterCaptureNodes } from '../../../glass/dist/captureWindow.js'
 
 describe('capture node filtering', () => {
   it('keeps intersecting paint nodes, including overflow margin, in paint order', () => {

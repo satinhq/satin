@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { glassAperture, glassApertureInFrame, setGlassShapeTrack } from './shapeTrackRegistry.ts'
-import { shapeTrackFrame } from './shapeTrack.ts'
+import { shapeTrackFrame } from '../../../glass/dist/shapeTrack.js'
 
 afterEach(() => {
   vi.restoreAllMocks()

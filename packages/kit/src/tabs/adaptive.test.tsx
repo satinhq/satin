@@ -28,6 +28,54 @@ vi.mock('../root/runtimeContext.ts', () => ({
     },
   }),
 }))
+it('carries TabView.tabBarMinimizeBehavior to the glass tab bar and follows changes', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  vi.stubGlobal('ScrollTimeline', class {})
+  vi.stubGlobal('navigator', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 })
+  layout.horizontal = 'compact'
+  const mount = document.createElement('div'),
+    chrome = document.createElement('div')
+  document.body.append(mount, chrome)
+  const root = createRoot(mount),
+    registerTabs = vi.fn()
+  const render = (behavior?: 'onScrollDown' | 'never') =>
+    act(() =>
+      root.render(
+        <GlassMaterialContext
+          value={{
+            chromeLayer: chrome,
+            registerRegion: vi.fn(() => () => {}),
+            diagnostics: {} as never,
+          }}
+        >
+          <MaterialEffectContext value={{ ready: false, registerTabs }}>
+            <TabView defaultSelection="a" tabBarMinimizeBehavior={behavior}>
+              <Tab id="a" label="A" icon={null}>
+                <span>A</span>
+              </Tab>
+              <Tab id="b" label="B" icon={null}>
+                <span>B</span>
+              </Tab>
+            </TabView>
+          </MaterialEffectContext>
+        </GlassMaterialContext>,
+      ),
+    )
+  try {
+    render()
+    expect(registerTabs.mock.calls.at(-1)?.[1]?.minimizeBehavior).toBe('automatic')
+    render('onScrollDown')
+    expect(registerTabs.mock.calls.at(-1)?.[1]?.minimizeBehavior).toBe('onScrollDown')
+    render('never')
+    expect(registerTabs.mock.calls.at(-1)?.[1]?.minimizeBehavior).toBe('never')
+  } finally {
+    act(() => root.unmount())
+    mount.remove()
+    chrome.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('maps the same retained panels to adaptive top tabs without changing selection or content', () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ScrollTimeline', class {})
@@ -83,7 +131,8 @@ it('maps the same retained panels to adaptive top tabs without changing selectio
   expect(chrome.querySelector('nav')).toBeNull()
   expect(registerTabs).toHaveBeenCalledWith(
     expect.any(String),
-    expect.objectContaining({ selected: 'b' }),
+    // A tab bar minimizes only when the app asks.
+    expect.objectContaining({ selected: 'b', minimizeBehavior: 'automatic' }),
   )
   layout.horizontal = 'regular'
   render()
@@ -190,68 +239,105 @@ it('owns the activated tab before its selection callback mounts content', () => 
   layout.horizontal = 'compact'
 })
 
-it('hugs three portrait tabs with a Search role and stretches only for an accessory', () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  vi.stubGlobal('navigator', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 })
-  const previousLayout = { ...layout }
-  Object.assign(layout, {
-    horizontal: 'compact',
+// Native iOS 27.2 TabView with three tabs (one Search role): without an accessory the bar hugs
+// its items; with one, the bar is the full width the accessory and the Search target share,
+// the safe width less 21 pt a side up to 640 pt, and minimized members are 44 pt circles on the
+// 44 pt landscape bar. The Duo unfolded in landscape reports an 84 pt right inset.
+it.each([
+  {
+    name: 'portrait 440',
     width: 440,
     height: 956,
-    screen: { width: 440, height: 956 },
-  })
-  const metrics = vi.spyOn(safeAreaMetrics, 'useSafeAreaMetrics').mockReturnValue({
-    insets: { top: 0, right: 0, bottom: 0, left: 0 },
-    physicalInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    physicalCoordinateSpace: 'layout-viewport',
-    layoutViewport: { width: 440, height: 956 },
-    visualViewport: { width: 440, height: 956, offsetTop: 0, offsetLeft: 0, scale: 1 },
-    screen: { width: 440, height: 956 },
-    safeFrame: { width: 440, height: 956 },
-    physicalSafeFrame: { width: 440, height: 956 },
-    coordinateSpacesReconcile: true,
-    standalone: true,
-  })
-  const mount = document.createElement('div')
-  const chrome = document.createElement('div')
-  document.body.append(mount, chrome)
-  const root = createRoot(mount)
-  const render = (accessory: boolean) =>
-    act(() =>
-      root.render(
-        <GlassMaterialContext
-          value={{ chromeLayer: chrome, registerRegion: () => () => {}, diagnostics: {} as never }}
-        >
-          <TabView bottomAccessory={accessory ? <span>Now Playing</span> : undefined}>
-            <Tab id="home" label="Home">
-              Home
-            </Tab>
-            <Tab id="library" label="Library">
-              Library
-            </Tab>
-            <Tab id="search" label="Search" role="search">
-              Search
-            </Tab>
-          </TabView>
-        </GlassMaterialContext>,
-      ),
-    )
-  try {
-    render(false)
-    expect(mount.querySelector<HTMLElement>('[data-satin-tab-inset]')!.style.width).toBe(
-      'max-content',
-    )
-    render(true)
-    expect(mount.querySelector<HTMLElement>('[data-satin-tab-inset]')!.style.width).toBe('398px')
-  } finally {
-    act(() => root.unmount())
-    mount.remove()
-    chrome.remove()
-    metrics.mockRestore()
-    Object.assign(layout, previousLayout)
-    vi.unstubAllGlobals()
-  }
-})
+    left: 0,
+    right: 0,
+    bar: '398px',
+    circle: '48px',
+  },
+  {
+    name: 'landscape 844',
+    width: 844,
+    height: 390,
+    left: 47,
+    right: 47,
+    bar: '640px',
+    circle: '44px',
+  },
+  {
+    name: 'Duo landscape',
+    width: 951,
+    height: 648,
+    left: 0,
+    right: 84,
+    bar: '640px',
+    circle: '44px',
+  },
+])(
+  'hugs three tabs with a Search role and shares the chrome width with an accessory: $name',
+  ({ width, height, left, right, bar, circle }) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 })
+    const previousLayout = { ...layout }
+    const insets = { top: 0, right, bottom: 0, left }
+    Object.assign(layout, { horizontal: 'compact', width, height, screen: { width, height } })
+    const metrics = vi.spyOn(safeAreaMetrics, 'useSafeAreaMetrics').mockReturnValue({
+      insets,
+      physicalInsets: insets,
+      physicalCoordinateSpace: 'layout-viewport',
+      layoutViewport: { width, height },
+      visualViewport: { width, height, offsetTop: 0, offsetLeft: 0, scale: 1 },
+      screen: { width, height },
+      safeFrame: { width, height },
+      physicalSafeFrame: { width, height },
+      coordinateSpacesReconcile: true,
+      standalone: true,
+    })
+    const mount = document.createElement('div')
+    const chrome = document.createElement('div')
+    document.body.append(mount, chrome)
+    const root = createRoot(mount)
+    const render = (accessory: boolean) =>
+      act(() =>
+        root.render(
+          <GlassMaterialContext
+            value={{
+              chromeLayer: chrome,
+              registerRegion: () => () => {},
+              diagnostics: {} as never,
+            }}
+          >
+            <TabView bottomAccessory={accessory ? <span>Now Playing</span> : undefined}>
+              <Tab id="home" label="Home">
+                Home
+              </Tab>
+              <Tab id="library" label="Library">
+                Library
+              </Tab>
+              <Tab id="search" label="Search" role="search">
+                Search
+              </Tab>
+            </TabView>
+          </GlassMaterialContext>,
+        ),
+      )
+    const inset = () => mount.querySelector<HTMLElement>('[data-satin-tab-inset]')!
+    const bottomChrome = () => mount.querySelector<HTMLElement>('[data-satin-tab-bottom-chrome]')!
+    try {
+      render(false)
+      expect(inset().style.width).toBe('max-content')
+      render(true)
+      expect(inset().style.width).toBe(bar)
+      expect(bottomChrome().style.width).toBe(bar)
+      expect(bottomChrome().style.getPropertyValue('--satin-tab-minimized-circle')).toBe(circle)
+    } finally {
+      act(() => root.unmount())
+      mount.remove()
+      chrome.remove()
+      metrics.mockRestore()
+      Object.assign(layout, previousLayout)
+      vi.unstubAllGlobals()
+    }
+  },
+)
 
 it.each([false, true])('presents search as the trailing iPad magnifier with liquid=%s', liquid => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

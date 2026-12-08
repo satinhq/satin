@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { WebGPURaster } from './raster.ts'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
 
 function fixture() {
   const uniforms: number[][] = []
@@ -33,7 +33,12 @@ function fixture() {
       device,
       setup: { width: width / 2, height: height / 2, resolution: 2, spec: { frameY: 873 } },
       targets: { result: { texture, width, height } },
-      passes: { uniform: (values: number[]) => values, submitted() {}, draws: 0, sampler: {} },
+      passes: {
+        uniform: (values: number[]) => ({ buffer: values }),
+        submitted() {},
+        draws: 0,
+        sampler: {},
+      },
       presentPipeline: { getBindGroupLayout: () => ({}) },
       encodeResult: () => true,
       clear: vi.fn(),

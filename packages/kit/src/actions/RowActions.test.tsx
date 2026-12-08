@@ -7,7 +7,7 @@ import { setFocusVisibleOptionSupportForTesting } from '../focus/programmaticFoc
 import { resetPointerClickSuppression } from '../press/activation.ts'
 import { ContextMenu } from './RowActions.tsx'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
-import { GlassRegionRegistry } from '../glass/regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { MenuStack } from '../glass/MenuStack.tsx'
 import { createMenuContact, SUBMENU_DWELL_MS } from '../menu/menuContact.ts'
 import type { Action } from './types.ts'
@@ -1508,5 +1508,94 @@ describe('destructive full swipe on the touch fallback', () => {
     const row = destructiveRow()
     row.drag(stroke(380, 100), 60)
     expect(row.remove).not.toHaveBeenCalled()
+  })
+})
+
+describe('row compositor dormancy scope', () => {
+  it('mounts rows dormant on pushed screens while keeping nested root screens and sidebars live', () => {
+    vi.stubGlobal('ScrollTimeline', class {})
+    vi.stubGlobal('CSS', { supports: () => true })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    try {
+      const actions = {
+        edge: 'trailing' as const,
+        actions: [{ id: 'delete', label: 'Delete', onPress() {} }],
+      }
+      render(
+        <div data-satin-screen-container="" data-satin-row-compositor-disabled="true">
+          <div id="pushed">
+            <Row label="Pushed row" swipeActions={actions} />
+          </div>
+          <div
+            id="nested-root"
+            data-satin-screen-container=""
+            data-satin-row-compositor-disabled="false"
+          >
+            <Row label="Nested root row" swipeActions={actions} />
+          </div>
+          <div id="sidebar" data-satin-pane="sidebar">
+            <Row label="Sidebar row" swipeActions={actions} />
+          </div>
+        </div>,
+      )
+      const pushed = node.querySelector<HTMLElement>('#pushed [data-satin-row-actions]')!
+      const nestedRoot = node.querySelector<HTMLElement>('#nested-root [data-satin-row-actions]')!
+      const sidebar = node.querySelector<HTMLElement>('#sidebar [data-satin-row-actions]')!
+      expect(pushed.dataset.satinRowSource).toBe('dormant')
+      expect(nestedRoot.dataset.satinRowSource).toBeUndefined()
+      expect(sidebar.dataset.satinRowSource).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('dynamically updates dormancy when a screen toggles compositor-disabled (e.g. iPad split view)', async () => {
+    vi.stubGlobal('ScrollTimeline', class {})
+    vi.stubGlobal('CSS', { supports: () => true })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    try {
+      const actions = {
+        edge: 'trailing' as const,
+        actions: [{ id: 'delete', label: 'Delete', onPress() {} }],
+      }
+      render(
+        <div id="screen" data-satin-screen-container="" data-satin-row-compositor-disabled="true">
+          <Row label="Adaptive row" swipeActions={actions} />
+        </div>,
+      )
+      const screen = node.querySelector<HTMLElement>('#screen')!
+      const row = node.querySelector<HTMLElement>('[data-satin-row-actions]')!
+      const scrub = row.querySelector<HTMLElement>('[data-satin-row-scrub]')!
+      Object.defineProperty(scrub, 'clientWidth', { value: 360, configurable: true })
+      scrub.scrollLeft = 0
+      expect(row.dataset.satinRowSource).toBe('dormant')
+
+      // Entering split view makes index 1 a detail root: attribute flips to 'false'.
+      screen.dataset.satinRowCompositorDisabled = 'false'
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(row.dataset.satinRowSource).toBeUndefined()
+      expect(scrub.scrollLeft).toBe(720)
+
+      // Leaving split view marks it pushed again: attribute flips back to 'true'.
+      screen.dataset.satinRowCompositorDisabled = 'true'
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(row.dataset.satinRowSource).toBe('dormant')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

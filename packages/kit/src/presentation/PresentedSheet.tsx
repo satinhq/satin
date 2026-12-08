@@ -248,7 +248,7 @@ export function PresentedSheet({
     const surface = grabberRef.current?.closest<HTMLElement>('.satin-presentation-surface')
     const layer = surface?.closest<HTMLElement>('[data-satin-glass-layer]')
     if (surface && layer) {
-      const { size, offset } = sheetTravel(height, live.smallest)
+      const { size, offset } = sheetTravel(Math.min(height, live.available), live.smallest)
       const expansion = sheetExpansion(size, live.medium, live.available)
       const frame = sheetFrame(live.geometry.layoutViewport.width, expansion, 0, live.placement)
       const shape = sheetCornerShape(
@@ -271,6 +271,7 @@ export function PresentedSheet({
       layer.style.width = `${frame.width}px`
       layer.style.left = `${frame.left}px`
       layer.style.bottom = `${frame.bottom}px`
+      layer.style.maxHeight = `calc(100% - ${frame.bottom}px)`
       if (offset !== writtenOffset.current) {
         writtenOffset.current = offset
         layer.style.transform = offset ? `translateY(${offset}px)` : ''
@@ -308,6 +309,7 @@ export function PresentedSheet({
       renderSettledFrame(value => value + 1)
   }
   const acceptedHeight = useRef(resting)
+  const acceptedViewport = useRef(viewport)
   const acceptedKeyboard = useRef(hasKeyboard)
   const detentRequested = useRef(false)
   const releaseRequest = useRef<{ from: number; velocity: number } | null>(null)
@@ -321,26 +323,32 @@ export function PresentedSheet({
     // selection here so release can detect and apply a deferred owner update.
     if (drag.current) return
     const previous = acceptedHeight.current
+    const oldViewport = acceptedViewport.current
+    const resized = oldViewport.width !== viewport.width || oldViewport.height !== viewport.height
+    acceptedViewport.current = viewport
     const keyboardChanging = hasKeyboard !== acceptedKeyboard.current
     acceptedKeyboard.current = hasKeyboard
     acceptedHeight.current = resting
-    if (previous === resting && !detentRequested.current) return
+    if (previous === resting && !detentRequested.current && !resized) return
     detentRequested.current = false
     const next = resting
     const release = releaseRequest.current
     releaseRequest.current = null
     cancelAnimationFrame(releaseFrame.current)
     releaseFrame.current = 0
-    const from = release?.from ?? dragHeight.current ?? previous
+    const from = Math.min(release?.from ?? dragHeight.current ?? previous, available)
     const grabber = grabberRef.current
     if (
       !grabber ||
       from === next ||
+      // Resizing reflows the existing detent. There is no release from the old viewport.
+      resized ||
       // A sheet still held for its first glass has painted no frame to move from: it opens at its
       // detent (a detent animation there also flagged motion and deferred the glass source).
       grabber.closest('[data-satin-glass-hold]') ||
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ) {
+      materialOverride.current = null
       setDragHeight(null)
       if (grabber) moving(grabber, false)
       return
@@ -458,7 +466,7 @@ export function PresentedSheet({
     }
     return pastTakeover
   }
-  const paintedSize = sheetTravel(dragHeight.current ?? resting, smallest).size
+  const paintedSize = sheetTravel(Math.min(dragHeight.current ?? resting, available), smallest).size
   return (
     <Surface
       {...props}

@@ -1,4 +1,4 @@
-import type { MenuGestureFrame } from '../../menu/menuGesture.ts'
+import type { MenuGestureFrame } from '../menuGestureFrame.ts'
 import { MENU_BUTTON, MENU_ENVELOPE, type MenuMotionFrame } from './menuMotion.ts'
 
 /** Deform the same glass shape that drives its aperture and shadow. */

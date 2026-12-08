@@ -6,7 +6,7 @@ import {
   animateContextPreview,
   animateContextPreviewDismissal,
 } from './contextMotion.ts'
-import { CONTEXT_DISMISSAL_MS } from '../glass/lens/menuContextPresentation.ts'
+import { CONTEXT_DISMISSAL_MS } from '../../../glass/dist/lens/menuContextPresentation.js'
 
 type Frame = { offset: number; transform?: string; opacity?: number }
 const recordAnimations = (...elements: HTMLElement[]) => {

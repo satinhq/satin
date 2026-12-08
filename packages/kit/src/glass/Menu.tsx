@@ -1,8 +1,9 @@
 import { bindMenuTriggerHold } from '../menu/menuTriggerHold.ts'
+import { afterPressFrame } from '../press/afterPressFrame.ts'
 import { useContext, useEffect, useRef } from 'react'
 import { ListContext } from '../list-form/listContext.ts'
 import { Row } from '../list-form/ListForm.tsx'
-import { Pressable } from '../press/Pressable.tsx'
+import { GlassButton } from './GlassEffect.tsx'
 import { useMenuPresenter, type MenuProps, type MenuTriggerProps } from './menuPresenter.tsx'
 export type { MenuProps, MenuTriggerProps } from './menuPresenter.tsx'
 
@@ -12,6 +13,12 @@ export function Menu({ label, actions, trigger, disabled = false }: MenuProps) {
   const presenter = useMenuPresenter({ label, actions, disabled })
   const latest = useRef(presenter)
   latest.current = presenter
+  const pendingPreparation = useRef<(() => void) | undefined>(undefined)
+  const cancelPendingPreparation = () => {
+    pendingPreparation.current?.()
+    pendingPreparation.current = undefined
+  }
+  useEffect(() => cancelPendingPreparation, [])
   useEffect(() => {
     if (!anchor.current || disabled) return
     const element = anchor.current
@@ -40,10 +47,23 @@ export function Menu({ label, actions, trigger, disabled = false }: MenuProps) {
             active.matches('input, textarea, [contenteditable="true"]')
           )
             event.preventDefault()
-          if (event.isPrimary && event.button === 0 && anchor.current)
-            presenter.prepare({ kind: 'trigger', element: anchor.current }, event.pointerId)
+          if (event.isPrimary && event.button === 0 && anchor.current) {
+            const element = anchor.current,
+              pointerId = event.pointerId
+            pendingPreparation.current?.()
+            // Behind the press's first frame (afterPressFrame.ts); a tap released sooner opens
+            // the menu unprepared, which prepares it then.
+            pendingPreparation.current = afterPressFrame(() => {
+              pendingPreparation.current = undefined
+              latest.current.prepare({ kind: 'trigger', element }, pointerId)
+            })
+          }
         }}
-        onPointerCancelCapture={event => presenter.cancelPreparation(event.pointerId)}
+        onPointerCancelCapture={event => {
+          cancelPendingPreparation()
+          presenter.cancelPreparation(event.pointerId)
+        }}
+        onPointerUpCapture={cancelPendingPreparation}
         onPointerUp={event => presenter.cancelPreparation(event.pointerId)}
       >
         {trigger ? (
@@ -57,9 +77,7 @@ export function Menu({ label, actions, trigger, disabled = false }: MenuProps) {
             className="satin-list-button"
           />
         ) : (
-          <Pressable {...props} data-satin-glass-button="glass">
-            {label}
-          </Pressable>
+          <GlassButton {...props}>{label}</GlassButton>
         )}
       </span>
       {presenter.presentation}

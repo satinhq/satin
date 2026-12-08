@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   deviceListeners: [] as ((device: unknown) => void)[],
   device: undefined as unknown,
 }))
-vi.mock('./layers.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/layers.js', () => ({
   LayerDevice: class {
     liveDevice = {
       createTexture: () => {
@@ -40,19 +40,19 @@ vi.mock('./layers.ts', () => ({
     async ready() {}
   },
 }))
-vi.mock('./errors.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/errors.js', async () => {
   const { gpuScopeMock } = await import('../../../test/workerMocks.ts')
   return gpuScopeMock()
 })
-vi.mock('./frameProbe.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/frameProbe.js', async () => {
   const { frameProbeMock } = await import('../../../test/workerMocks.ts')
   return frameProbeMock(state)
 })
-vi.mock('./backdrop.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/backdrop.js', async () => {
   const { backdropMock } = await import('../../../test/workerMocks.ts')
   return backdropMock()
 })
-vi.mock('./regionScene.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/regionScene.js', () => ({
   RegionScene: class {
     beginSourceChange() {}
     navigationRasters() {
@@ -85,7 +85,7 @@ vi.mock('./regionScene.ts', () => ({
     }
   },
 }))
-vi.mock('./raster.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
     navigationRoutes = 2
     spec = {}
@@ -113,7 +113,7 @@ vi.mock('./raster.ts', () => ({
   },
 }))
 
-let renderer: ReturnType<typeof import('./renderer.ts').createWebGPURenderer>
+let renderer: ReturnType<typeof import('../../../../glass/dist/webgpu/renderer.js').createWebGPURenderer>
 let posted: Reply[],
   id = 0
 const { send } = workerMessageQueue(
@@ -127,6 +127,8 @@ const images = (...entries: Record<string, unknown>[]) => ({
   images: entries,
 })
 beforeEach(async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   posted = []
   state.events = []
@@ -144,7 +146,7 @@ beforeEach(async () => {
   vi.stubGlobal('addEventListener', () => {})
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
-  const { createWebGPURenderer } = await import('./renderer.ts')
+  const { createWebGPURenderer } = await import('../../../../glass/dist/webgpu/renderer.js')
   renderer = createWebGPURenderer(value => posted.push(value as Reply))
   globalThis.onmessage = renderer.receive
 })

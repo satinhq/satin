@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { LayerDevice } from './layers.ts'
-import { glassFailureCode } from './errorCode.ts'
+import { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import { glassFailureCode } from '../../../../glass/dist/webgpu/errorCode.js'
 function fixture() {
   const devices: {
     destroy: ReturnType<typeof vi.fn>

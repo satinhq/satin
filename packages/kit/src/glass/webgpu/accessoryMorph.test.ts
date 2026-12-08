@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { AccessoryMorph, accessoryGlassMotion, accessoryInkReady } from './accessoryMorph.ts'
-import { accessoryOffset } from './accessoryTrack.ts'
+import { accessoryOffset } from '../../../../glass/dist/webgpu/accessoryTrack.js'
 import {
   ACCESSORY_PROFILES,
   sampleAccessory,
   RESTING_ACCESSORY_VELOCITY,
 } from '../lens/tabAccessoryMotion.ts'
+import { droppingKnots, largestDrift, sampleTimes, valuesAt } from '../../../test/sampledTracks.ts'
 
 afterEach(() => {
   document.body.replaceChildren()
@@ -71,7 +72,18 @@ it('shares the measured edge trajectory with a fixed glass envelope without scal
   })
   const motion = accessoryGlassMotion(material)!
   expect(motion.rect.width).toBeGreaterThanOrEqual(400)
-  expect(motion.widths).toHaveLength(frames.length)
+  // The accessory's own WAAPI track keeps only the samples its curve needs (sampledKeyframes.ts):
+  // each kept keyframe is one of the glass track's samples, and both ends are kept.
+  expect(frames.length).toBeLessThanOrEqual(motion.widths.length)
+  expect([frames[0]!.offset, frames.at(-1)!.offset]).toEqual([0, 1])
+  const sampleOf = (frame: Keyframe) => {
+    const sample = Number(frame.offset) * (motion.widths.length - 1)
+    expect(Math.abs(sample - Math.round(sample))).toBeLessThan(1e-9)
+    return Math.round(sample)
+  }
+  const translationX = (frame: Keyframe) =>
+    Number(String(frame.transform).match(/translate3d\(([-\d.e]+)px/)![1])
+  for (const frame of frames) sampleOf(frame)
   const spec = {
     from: { left: 0, right: 0, bottom: 56 },
     to: { left: 68, right: 7, bottom: 7 },
@@ -107,16 +119,37 @@ it('shares the measured edge trajectory with a fixed glass envelope without scal
     )
     expect(frame).not.toHaveProperty('clipPath')
     expect(frame).not.toHaveProperty('width')
-    const inset = -Number(
-      String(clipFrames[index]!.transform).match(/translate3d\(([-\d.e]+)px/)![1],
-    )
-    expect(motion.rect.width - inset).toBeCloseTo(400 - value.left - value.right, 8)
-    expect(motion.widths[index]).toBeCloseTo(motion.rect.width - inset, 8)
-    const counterTranslation = Number(
-      String(contentFrames[index]!.transform).match(/translate3d\(([-\d.e]+)px/)![1],
-    )
-    expect(counterTranslation).toBeCloseTo(inset, 8)
+    expect(motion.widths[sampleOf(frame)]).toBeCloseTo(400 - value.left - value.right, 8)
   }
+  // At each knot the clip slides in by the envelope's inset for that sample's width, and the
+  // content moves back by as much.
+  for (const frame of clipFrames)
+    expect(motion.rect.width + translationX(frame)).toBeCloseTo(motion.widths[sampleOf(frame)]!, 8)
+  for (const frame of contentFrames)
+    expect(motion.rect.width - translationX(frame)).toBeCloseTo(motion.widths[sampleOf(frame)]!, 8)
+  // Between knots too: the box, the clip inside it and the content inside that, composed, stay
+  // within a quarter device pixel of the full sampled track.
+  const count = motion.widths.length
+  const full = (values: (index: number) => number) =>
+    Array.from({ length: count }, (_, index) => ({
+      offset: index / (count - 1),
+      transform: `translate3d(${values(index)}px, 0px, 0)`,
+    }))
+  const fullTracks = [
+    full(index => motion.viewportTrack.offsets![index]!.x),
+    full(index => motion.widths[index]! - motion.rect.width),
+    full(index => motion.rect.width - motion.widths[index]!),
+  ]
+  const composed = (tracks: readonly Keyframe[][]) => (t: number) => {
+    const [box, clipX, contentX] = tracks.map(track => valuesAt(track, 'transform', t)[0]!)
+    return [box!, box! + clipX!, box! + clipX! + contentX!]
+  }
+  const times = sampleTimes(count)
+  const played = [frames, clipFrames, contentFrames]
+  expect(largestDrift(times, composed(fullTracks), composed(played))).toBeLessThanOrEqual(1 / 12)
+  expect(
+    largestDrift(times, composed(fullTracks), composed(droppingKnots(played))),
+  ).toBeGreaterThan(1 / 12)
   done()
   await animation.finished
   await Promise.resolve()

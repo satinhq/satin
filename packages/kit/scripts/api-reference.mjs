@@ -14,6 +14,7 @@ import {
 } from './api-behaviors.mjs'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const glassDeclarationPrefix = '../../../glass/dist/'
 const cell = value => value.replaceAll('|', '\\|').replaceAll('\n', ' ')
 const identity = (module, name) => `${module}:${name}`
 
@@ -34,9 +35,10 @@ function leadingDocumentation(declaration) {
 async function sourceFingerprint(root) {
   const hash = createHash('sha256')
   const sourceRoot = resolve(root, 'src')
+  const glassSourceRoot = resolve(root, '../glass/src')
   async function visit(directory) {
     const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
-      if (error.code === 'ENOENT' && directory === sourceRoot) return []
+      if (error.code === 'ENOENT' && [sourceRoot, glassSourceRoot].includes(directory)) return []
       throw error
     })
     entries.sort((left, right) => left.name.localeCompare(right.name))
@@ -52,6 +54,7 @@ async function sourceFingerprint(root) {
     }
   }
   await visit(sourceRoot)
+  await visit(glassSourceRoot)
   return hash.digest('hex')
 }
 

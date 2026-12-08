@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+export { useNamespace, defineNamespace, type NamespaceID } from '../glass/namespace.ts'
+import type { NamespaceID } from '../glass/namespace.ts'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { animateElement } from './animate.ts'
 import { Animation } from './animationValue.ts'
@@ -27,11 +29,6 @@ import {
  * throughout the spring-driven cross-fade. Measurement provenance lives in the measured reference.
  */
 
-const namespaceBrand: unique symbol = Symbol('satin.namespace')
-
-/** A scope for matched-geometry ids. Two views match only if they share an id and a namespace. */
-export type NamespaceID = Readonly<{ [namespaceBrand]: true }>
-
 type Entry = {
   namespace: NamespaceID
   id: string
@@ -40,25 +37,6 @@ type Entry = {
 }
 
 const entries = new Set<Entry>()
-
-/** Returns a namespace that stays the same for the life of the component. Pass it to
- * `MatchedGeometryEffect` and `MatchedTransitionSource`. */
-export function useNamespace(): NamespaceID {
-  const [namespace] = useState<NamespaceID>(defineNamespace)
-  return namespace
-}
-
-/**
- * A namespace declared once at module scope, for views that share no parent component: a
- * `MatchedTransitionSource` in one route and the screen it zooms into in another. Inside one
- * component, use `useNamespace()`.
- * @example
- * export const albumZoom = defineNamespace()
- * @experimental Shared by the zoom navigation transition.
- */
-export function defineNamespace(): NamespaceID {
-  return Object.freeze({ [namespaceBrand]: true as const })
-}
 
 /** The effect's id and namespace, whether it is the source, and the one element it wraps. */
 export type MatchedGeometryEffectProps = Readonly<{

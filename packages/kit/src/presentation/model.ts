@@ -81,7 +81,7 @@ export function sheetCornerShape(
   screen: { width: number; height: number },
   display: DisplayCornerMetrics,
 ) {
-  const cornerRadius = placement?.kind === 'form' ? 34 : 38
+  const cornerRadius = placement?.kind === 'fill' ? 0 : placement?.kind === 'form' ? 34 : 38
   const atDisplayEdge =
     placement?.kind === 'edge' &&
     display.source !== 'fallback' &&

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import {
   access,
@@ -25,6 +26,9 @@ const evidence = resolve(
 const artifacts = resolve(workspace, 'fixtures/consumer/.artifacts')
 const expectedFramework = JSON.parse(
   await readFile(resolve(workspace, 'packages/kit/package.json'), 'utf8'),
+)
+const expectedGlass = JSON.parse(
+  await readFile(resolve(workspace, 'packages/glass/package.json'), 'utf8'),
 )
 const scratch = process.env.SATIN_SCRATCH_ROOT
 if (!scratch) throw new Error('Set SATIN_SCRATCH_ROOT to a directory outside the workspace.')
@@ -64,7 +68,16 @@ function run(command, args, cwd, options = {}) {
   return result.stdout
 }
 
-async function verifyPackage(app, rejectWarnings = true) {
+async function verifyInstalledArchive(project, name, archive) {
+  const lock = JSON.parse(await readFile(resolve(project, 'package-lock.json'), 'utf8'))
+  const entry = lock.packages[`node_modules/${name}`]
+  const digest = createHash('sha512')
+    .update(await readFile(archive))
+    .digest('base64')
+  assert.equal(entry?.integrity, `sha512-${digest}`, `${name} must come from the tested archive`)
+}
+
+async function verifyPackage(app, packs, rejectWarnings = true) {
   const installed = resolve(app, 'node_modules/@satinhq/kit')
   for (const path of [
     'dist/index.js',
@@ -84,6 +97,13 @@ async function verifyPackage(app, rejectWarnings = true) {
     'Must resolve the installed tarball, not workspace source',
   )
   const pkg = JSON.parse(await readFile(resolve(installed, 'package.json'), 'utf8'))
+  const glass = JSON.parse(
+    await readFile(resolve(app, 'node_modules/@satinhq/glass/package.json'), 'utf8'),
+  )
+  assert.equal(glass.version, expectedGlass.version)
+  assert.equal(pkg.dependencies[glass.name], glass.version)
+  await verifyInstalledArchive(app, pkg.name, packs[pkg.name])
+  await verifyInstalledArchive(app, glass.name, packs[glass.name])
   assertPublicDoc(await readFile(resolve(installed, 'README.md'), 'utf8'), 'installed satin README')
   assert.equal(pkg.version, expectedFramework.version)
   assert.equal(pkg.private, undefined)
@@ -147,6 +167,7 @@ async function verifyPackage(app, rejectWarnings = true) {
 try {
   const packs = {}
   for (const [name, directory] of [
+    ['@satinhq/glass', 'glass'],
     ['@satinhq/kit', 'kit'],
     ['@satinhq/lint', 'lint'],
     ['create-satin', 'create-satin'],
@@ -158,13 +179,20 @@ try {
       resolve(evidence, `${name.replaceAll('/', '-')}-pack-dry-run.json`),
       `${JSON.stringify(listing, null, 2)}\n`,
     )
-    const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', artifacts], cwd))
-    packs[name] = resolve(artifacts, packed[0].filename)
+    const packed = JSON.parse(
+      run(
+        'pnpm',
+        ['--config.ignore-scripts=true', 'pack', '--json', '--pack-destination', artifacts],
+        cwd,
+      ),
+    )
+    packs[name] = resolve(artifacts, packed.filename ?? packed[0]?.filename)
   }
   const runner = resolve(runRoot, 'runner')
   await mkdir(runner)
   await writeFile(resolve(runner, 'package.json'), '{"private":true}\n')
   run('npm', ['install', '--no-audit', '--no-fund', packs['create-satin']], runner)
+  await verifyInstalledArchive(runner, 'create-satin', packs['create-satin'])
   const app = resolve(runRoot, 'my-app')
   run(
     'npm',
@@ -215,6 +243,7 @@ try {
   const consumerPackagePath = resolve(app, 'package.json')
   const consumerPackage = JSON.parse(await readFile(consumerPackagePath, 'utf8'))
   consumerPackage.devDependencies['@satinhq/lint'] = packs['@satinhq/lint']
+  consumerPackage.dependencies['@satinhq/glass'] = packs['@satinhq/glass']
   await writeFile(consumerPackagePath, JSON.stringify(consumerPackage, null, 2) + '\n')
   run('npm', ['install', '--no-audit', '--no-fund'], app)
   const compiler = JSON.parse(
@@ -222,7 +251,8 @@ try {
   )
   assert.match(compiler.version, /^7\./, 'Generated apps must use the TypeScript 7 compiler')
   console.log(`Consumer compiler: TypeScript ${compiler.version}`)
-  await verifyPackage(app)
+  await verifyInstalledArchive(app, '@satinhq/lint', packs['@satinhq/lint'])
+  await verifyPackage(app, packs)
   await access(resolve(app, 'dist/sw.js'))
   const precacheName = (await readdir(resolve(app, 'dist'))).find(name =>
     name.startsWith('precache-manifest.'),
@@ -265,7 +295,7 @@ try {
     (await readFile(configPath, 'utf8')).replace('defineConfig({', "defineConfig({ base: '/ios/',"),
   )
   run('npm', ['install', '--no-audit', '--no-fund'], subpathApp)
-  await verifyPackage(subpathApp)
+  await verifyPackage(subpathApp, packs)
   const subpathDist = resolve(subpathApp, 'dist')
   const subpathManifestName = (await readdir(subpathDist)).find(name =>
     name.startsWith('precache-manifest.'),
@@ -387,9 +417,10 @@ try {
   })
   const fixturePkg = JSON.parse(await readFile(resolve(fixture, 'package.json'), 'utf8'))
   fixturePkg.dependencies['@satinhq/kit'] = packs['@satinhq/kit']
+  fixturePkg.dependencies['@satinhq/glass'] = packs['@satinhq/glass']
   await writeFile(resolve(fixture, 'package.json'), `${JSON.stringify(fixturePkg, null, 2)}\n`)
   run('npm', ['install', '--no-audit', '--no-fund'], fixture)
-  await verifyPackage(fixture, false)
+  await verifyPackage(fixture, packs, false)
   await writeFile(
     resolve(evidence, 'consumer-result.json'),
     `${JSON.stringify({ app, subpathApp, fixture, runner, packs, precacheName, node: process.version, verifiedAt: new Date().toISOString() }, null, 2)}\n`,

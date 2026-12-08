@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ProductionGlassRuntime } from './production.ts'
 import { prepareSources } from './productionPrepare.ts'
-import { SourcePixels } from './sourcePixels.ts'
+import { SourcePixels } from '../../../../glass/dist/webgpu/sourcePixels.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -65,6 +65,8 @@ it('the bounded retry of a failed preparation replaces a failed upload worker, a
     prepareAgain: false,
     sourcePixels: failed,
     schedulePrepare() {},
+    flushSourceDamage() {},
+    releasePendingContentSwitch() {},
     fail(stage: string, error: unknown) {
       reported.push([stage, String(error)])
     },

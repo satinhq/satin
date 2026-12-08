@@ -1,6 +1,8 @@
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
+import { readLayoutViewport } from '../app/viewport.ts'
 import { readKeyboardLayoutHeight } from '../keyboard/adapter.ts'
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 
 /** Insets in CSS pixels, by physical edge. */
 export type EdgeInsets = {
@@ -169,9 +171,10 @@ function fittedPadHomeIndicator(layoutViewport: Size, screen: Size) {
 
 function calculateSafeAreaMetrics(insets: EdgeInsets): SafeAreaMetrics {
   const viewport = window.visualViewport
+  const live = readLayoutViewport()
   const layoutViewport = {
-    width: window.innerWidth,
-    height: readKeyboardLayoutHeight(window.innerWidth, window.innerHeight),
+    width: live.width,
+    height: readKeyboardLayoutHeight(live.width, live.height),
   }
   const screen = {
     width: window.screen.width,
@@ -192,8 +195,10 @@ function calculateSafeAreaMetrics(insets: EdgeInsets): SafeAreaMetrics {
     physicalCoordinateSpace,
     layoutViewport,
     visualViewport: {
-      width: viewport?.width ?? window.innerWidth,
-      height: viewport?.height ?? window.innerHeight,
+      // iOS 27.2 WebKit on iPhone Duo can emit visualViewport.height === 0 after an unfold->fold
+      // viewport-fit=cover->auto transition while layoutViewport remains valid; guard <= 0.
+      width: viewport && viewport.width > 0 ? viewport.width : layoutViewport.width,
+      height: viewport && viewport.height > 0 ? viewport.height : layoutViewport.height,
       offsetTop: viewport?.offsetTop ?? 0,
       offsetLeft: viewport?.offsetLeft ?? 0,
       scale: viewport?.scale ?? 1,
@@ -266,6 +271,7 @@ const metricsListeners = new Set<() => void>()
 let observationOwners = 0
 let sharedMetrics: SafeAreaMetrics | undefined
 let stopMetricsObservation: (() => void) | undefined
+let cancelPendingMetricsFrame: (() => void) | undefined
 
 /** Refresh once at an interaction boundary, before an inactive reader opens. */
 export function refreshSafeAreaMetrics() {
@@ -275,10 +281,30 @@ export function refreshSafeAreaMetrics() {
   for (const listener of metricsListeners) listener()
 }
 
+/** Synchronously commit live safe-area metrics before paint on a layout-viewport resize
+ * (such as iPhone Duo fold/unfold) so content width and chrome width stay atomic. */
+export function flushSafeAreaMetrics() {
+  if (observationOwners === 0 || !sensor?.isConnected) return
+  cancelPendingMetricsFrame?.()
+  const next = readSafeAreaMetricsFromSensor(sensor)
+  if (sharedMetrics && safeAreaMetricsEqual(sharedMetrics, next)) return
+  sharedMetrics = next
+  if (metricsListeners.size === 0) return
+  flushSync(() => {
+    for (const listener of metricsListeners) listener()
+  })
+}
+
 function startMetricsObservation() {
   const activeSensor = acquireSensor()
   const visualViewport = window.visualViewport
   let frame = 0
+  const cancelFrame = () => {
+    if (!frame) return
+    cancelAnimationFrame(frame)
+    frame = 0
+  }
+  cancelPendingMetricsFrame = cancelFrame
   const commitMetrics = () => {
     frame = 0
     const nextMetrics = readSafeAreaMetricsFromSensor(activeSensor)
@@ -301,7 +327,8 @@ function startMetricsObservation() {
   visualViewport?.addEventListener('scroll', update, { passive: true })
   commitMetrics()
   return () => {
-    cancelAnimationFrame(frame)
+    cancelFrame()
+    if (cancelPendingMetricsFrame === cancelFrame) cancelPendingMetricsFrame = undefined
     observer.disconnect()
     window.removeEventListener('pageshow', update)
     document.removeEventListener('visibilitychange', update)

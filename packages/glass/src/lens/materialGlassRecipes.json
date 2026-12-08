@@ -37,7 +37,7 @@
       1
     ],
     "aberration": [
-      0.5914317541492994,
+      0,
       8,
       0,
       0
@@ -188,7 +188,7 @@
       0.48063949889014357
     ],
     "captureScale": 0.5,
-    "calibrationSource": "Default-setting regular material: registered flat-room, photograph and two-axis stripe forward fit; see the implementation contract"
+    "calibrationSource": "Default-setting regular light material; the fitted chromatic aberration (0.5914) is set to 0 to match high-contrast iOS Simulator captures (dark bar over a light article; stripe backgrounds at 0, 45 and 90 degrees); physical iPhone confirmation pending"
   },
   "light-menu": {
     "units": [
@@ -228,7 +228,7 @@
       1.0
     ],
     "aberration": [
-      0.5008775143995488,
+      0,
       8,
       0,
       0
@@ -382,9 +382,9 @@
       250,
       188
     ],
-    "nativeRecipeSource": "reference-recipes-pass3-fresh/decoded.json; three agreeing flat controls per appearance",
+    "nativeRecipeSource": "three agreeing flat controls per appearance",
     "captureScale": 0.25,
-    "calibrationSource": "reference calibration"
+    "calibrationSource": "Light menu fit; the fitted chromatic aberration (0.5009) is set to 0 to match a high-contrast iOS Simulator capture (dark menu over a light article); physical iPhone confirmation pending"
   },
   "dark-bar": {
     "units": [
@@ -424,7 +424,7 @@
       1
     ],
     "aberration": [
-      8.379390976417974e-07,
+      0,
       8,
       0,
       0
@@ -571,11 +571,11 @@
     "blurFill": [
       8,
       0,
-      0.7047274555046543,
-      0.5217465795776747
+      0.9,
+      0.5
     ],
     "captureScale": 0.5,
-    "calibrationSource": "Default-setting regular material: registered flat-room, photograph and two-axis stripe forward fit; see the implementation contract"
+    "calibrationSource": "Default-setting regular dark material, with blurFill [8, 0, 0.9, 0.5] restored to match the dark menu and the white-text contrast of a dark tab bar measured on an iPhone 16e running iOS 27 (+15..16 levels)"
   },
   "dark-menu": {
     "units": [
@@ -615,7 +615,7 @@
       1.0
     ],
     "aberration": [
-      1.8961847048597545e-08,
+      0,
       8,
       0,
       0
@@ -769,8 +769,8 @@
       250,
       188
     ],
-    "nativeRecipeSource": "reference-recipes-pass3-fresh/decoded.json; three agreeing flat controls per appearance",
+    "nativeRecipeSource": "three agreeing flat controls per appearance",
     "captureScale": 0.25,
-    "calibrationSource": "reference calibration"
+    "calibrationSource": "Dark menu fit"
   }
 }

@@ -15,12 +15,12 @@ import { toolbarMaterialOwner } from './toolbarMaterialContext.ts'
 import { installKeyboardAdapter } from '../keyboard/adapter.ts'
 import { GlassButton, ToolbarGroup } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { menuTriggerSource } from './menuTriggerGeometry.ts'
 import { setGlassShapeTrack } from './shapeTrackRegistry.ts'
-import { shapeTrackFrame } from './shapeTrack.ts'
+import { shapeTrackFrame } from '../../../glass/dist/shapeTrack.js'
 import type { MenuEntry } from './menuTypes.ts'
-import { menuFieldFrame } from './lens/menuField.ts'
+import { menuFieldFrame } from '../../../glass/dist/lens/menuField.js'
 import { cancelPointerPressForOwnedGesture } from '../press/gestureArbitration.ts'
 import { installScrollPressOwnership } from '../scroll/pressOwnership.ts'
 import { Pressable } from '../press/Pressable.tsx'
@@ -693,6 +693,16 @@ it('keeps a menu open through a height-only viewport resize but dismisses on rot
     viewport.dispatchEvent(new Event('resize'))
   })
   expect(menu.trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(menu.trigger)
+  expect(menu.panel()).toBeNull()
+  menu.press()
+  await menu.present()
+  menu.dismiss()
+  act(() => {
+    Object.assign(viewport, { width: 440 })
+    viewport.dispatchEvent(new Event('resize'))
+  })
+  expect(menu.panel()).toBeNull()
 })
 
 it('a pointer-opened menu preserves an editing field through presentation and dismissal', async () => {
@@ -852,6 +862,10 @@ it('reveals a plain drop when its held source is ready, before releasing the ope
   expect(menu.emerge()!.descriptor.emerge?.ready).toBe(true)
 })
 
+/** A Menu prepares behind the press's first frame (afterPressFrame.ts): one frame, then its task. */
+const PRESS_FRAME_MS = 20
+const pressFrame = () => act(() => vi.advanceTimersByTime(PRESS_FRAME_MS))
+
 it('prepares a hidden plain menu on contact and discards it when the contact is cancelled', () => {
   const menu = mount('plain')
   act(() =>
@@ -868,6 +882,8 @@ it('prepares a hidden plain menu on contact and discards it when the contact is 
       }),
     ),
   )
+  expect(menu.panel()).toBeNull()
+  pressFrame()
   expect(menu.trigger.getAttribute('aria-expanded')).toBe('false')
   expect(menu.panel()).not.toBeNull()
   expect(menu.emerge()?.descriptor.emerge?.ready).toBe(false)
@@ -901,6 +917,7 @@ it.each(['pointerup', 'pointercancel', 'lostpointercapture'])(
         }),
       ),
     )
+    pressFrame()
     expect(menu.panel()).not.toBeNull()
     act(() => document.dispatchEvent(new PointerEvent(type, { pointerId: 99 })))
     act(() => vi.advanceTimersByTime(1))
@@ -930,6 +947,7 @@ it('reuses prepared glass on release and keeps rows inside the glass until settl
       ),
     )
   contact('pointerdown')
+  pressFrame()
   const canvas = menu.panel()!.querySelector('canvas')
   await menu.present()
   expect(menu.trigger.getAttribute('aria-expanded')).toBe('false')
@@ -958,7 +976,95 @@ function preparationContact(target: EventTarget, type: string, pointerId = 41, x
       }),
     ),
   )
+  if (type === 'pointerdown' && pointerId === 41) pressFrame()
 }
+it('prepares only after the press has had its first frame', () => {
+  const menu = mount('plain')
+  act(() =>
+    menu.trigger.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 41,
+        pointerType: 'touch',
+        isPrimary: true,
+        button: 0,
+        clientX: 200,
+        clientY: 180,
+      }),
+    ),
+  )
+  expect(menu.panel()).toBeNull()
+  expect(menu.regions.values().some(entry => entry.descriptor.emerge)).toBe(false)
+  pressFrame()
+  expect(menu.panel()).not.toBeNull()
+  expect(menu.emerge()?.descriptor.emerge?.ready).toBe(false)
+})
+it('opens a tap released before its press frame, and never prepares it again late', () => {
+  const menu = mount('plain')
+  const contact = (type: string) =>
+    act(() =>
+      menu.trigger.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 41,
+          pointerType: 'touch',
+          isPrimary: true,
+          button: 0,
+          clientX: 200,
+          clientY: 180,
+        }),
+      ),
+    )
+  contact('pointerdown')
+  expect(menu.panel()).toBeNull()
+  contact('pointerup')
+  // Opening prepared it on the spot, as an unprepared open always did.
+  expect(menu.trigger.getAttribute('aria-expanded')).toBe('true')
+  const panel = menu.panel()
+  expect(panel).not.toBeNull()
+  pressFrame()
+  expect(menu.trigger.getAttribute('aria-expanded')).toBe('true')
+  expect(menu.panel()).toBe(panel)
+  expect([...menu.regions.values()].filter(entry => entry.descriptor.emerge)).toHaveLength(1)
+})
+it.each(['pointercancel', 'unmount'] as const)(
+  'never prepares a touch that ends by %s before its press frame',
+  end => {
+    const menu = mount('plain')
+    const contact = (type: string) =>
+      act(() =>
+        menu.trigger.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 41,
+            pointerType: 'touch',
+            isPrimary: true,
+            button: 0,
+            clientX: 200,
+            clientY: 180,
+          }),
+        ),
+      )
+    const prepare = vi.spyOn(menu.regions, 'register')
+    contact('pointerdown')
+    if (end === 'pointercancel') contact('pointercancel')
+    else {
+      mounted.splice(0).forEach(dispose => dispose())
+      // Nothing of the menu is left waiting for the frame.
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    pressFrame()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(menu.regions.values().some(entry => entry.descriptor.emerge)).toBe(false)
+    if (end === 'pointercancel') {
+      expect(menu.panel()).toBeNull()
+      expect(menu.trigger.getAttribute('aria-expanded')).toBe('false')
+    }
+  },
+)
 it.each(['arbitration', 'scroll-pan'] as const)(
   'retires preparation during %s before lift',
   path => {

@@ -5,12 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GlassBackground } from '../glass/GlassEffect.tsx'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
-import { GlassRegionRegistry } from '../glass/regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { RegionBridge } from '../glass/webgpu/regionBridge.ts'
 import type { WebGPUClient } from '../glass/webgpu/client.ts'
-import type { GlassRendererOperation } from '../glass/rendererContract.ts'
+import type { GlassRendererOperation } from '../../../glass/dist/rendererContract.js'
 
-vi.mock('../glass/webgpu/foreground.ts', () => ({
+vi.mock('../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 import { ScreenToolbar } from '../public/chrome.tsx'

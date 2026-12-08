@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest'
 import * as presentationFrame from '../presentationFrame.ts'
 import { demandBands, regionSampleRect } from './captureDemand.ts'
-import { uncoveredRows } from './captureBands.ts'
+import { uncoveredRows } from '../../../../glass/dist/webgpu/captureBands.js'
 
 it('captures nested toolbar rows in the same resting frame as a travelling sheet plane', () => {
   const element = document.createElement('button')

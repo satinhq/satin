@@ -4,7 +4,7 @@ import {
   SEARCH_FIELD_RECIPE,
   materialUniformMix,
   materialUniformValues,
-} from './materialUniforms.ts'
+} from '../../../../glass/dist/lens/materialUniforms.js'
 
 describe('bar-to-menu recipe interpolation', () => {
   for (const appearance of ['light', 'dark'] as const) {

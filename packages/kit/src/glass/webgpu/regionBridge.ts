@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../../app/viewport.ts'
 import { popoverArrow } from '../popoverArrow.ts'
 import type { KeyboardTranslation } from '../../keyboard/translation.ts'
 import {
@@ -194,6 +195,28 @@ const INK_CAPTURES_RETAINED = 4
 const INK_PADDING = 2
 /** Field presenters grow their retained envelope in these steps (points). */
 const FIELD_ENVELOPE_STEP = 16
+/** Why a full region refresh (measure every region, rebuild and send the scene) runs. Each cause
+ * is counted in the glass profile as `region-refresh:<cause>`. */
+type RefreshCause =
+  | 'bind'
+  | 'registry'
+  | 'resize'
+  | 'accessory-motion'
+  | 'presentation-motion'
+  | 'presentation-gate'
+  | 'shape-track'
+  | 'field-settled'
+  | 'layout-animation-ended'
+  | 'retirement'
+  | 'coverage'
+  | 'superseded-image'
+  | 'document-scroll'
+  | 'row-scrub'
+  | 'field-member-scroll'
+  | 'toolbar-minimization'
+  | 'scroll-settled'
+/** Every scroll of an element is followed by one full refresh, this long after scrolling stops. */
+const SCROLL_SETTLE_MS = 150
 /** DOM measurements and transport only. No drawing loop or GPU device here. */
 export class RegionBridge {
   private unionWarnings = new Set<string>()
@@ -241,25 +264,42 @@ export class RegionBridge {
         this.readiness.delete(canvas)
       }
     }
-    for (const entry of entries) {
-      const show = entry.canvas.dataset.satinGlassShow
-      const rect = accessoryGlassMotion(entry.element)
-        ? DOMRect.fromRect(accessoryGlassMotion(entry.element)!.rect)
-        : entry.element.getBoundingClientRect()
-      const visible =
-        entry.element.isConnected &&
+    // A region in an unselected tab, under a covering route or in a held presentation is not
+    // visible whatever its box: it is decided without a layout read.
+    const viewport = readLayoutViewport()
+    const onScreen = (element: HTMLElement) => {
+      const motion = accessoryGlassMotion(element)
+      const rect = motion ? DOMRect.fromRect(motion.rect) : element.getBoundingClientRect()
+      return (
         rect.width > 0 &&
         rect.height > 0 &&
         rect.right > 0 &&
         rect.bottom > 0 &&
-        rect.left < innerWidth &&
-        rect.top < innerHeight &&
+        rect.left < viewport.width &&
+        rect.top < viewport.height
+      )
+    }
+    for (const entry of entries) {
+      const show = entry.canvas.dataset.satinGlassShow
+      const previous = this.readiness.get(entry.canvas)
+      // Once a region has presented for this show its readiness deadline is cancelled; skip
+      // layout/style reads until presentation is lost or a new show starts.
+      if (
+        previous?.entry.id === entry.id &&
+        previous.show === show &&
+        entry.canvas.dataset.satinGlassPresented === 'true'
+      ) {
+        previous.entry = entry
+        continue
+      }
+      const visible =
+        entry.element.isConnected &&
         // A presentation held for its first glass shows nothing yet (presentationFrame.ts).
         !entry.element.closest(
           `${INACTIVE_TAB}, [data-satin-covered="true"], [data-satin-glass-hold]`,
         ) &&
+        onScreen(entry.element) &&
         getComputedStyle(entry.element).visibility !== 'hidden'
-      const previous = this.readiness.get(entry.canvas)
       if (previous?.entry.id === entry.id && previous.show === show) {
         // React can replace a descriptor in one commit without replacing its glass owner.
         // Keep both the elapsed budget and the history of an already-revealed show.
@@ -474,7 +514,7 @@ export class RegionBridge {
         }
         this.resolveRetirements()
         if ([...this.retired.values()].some(retired => retired.status === 'pending'))
-          this.invalidate()
+          this.invalidate('retirement')
       }, 250)
     }
   }
@@ -488,6 +528,7 @@ export class RegionBridge {
   private async detachPresenter(id: string, canvas: HTMLCanvasElement, owned: boolean) {
     this.viewportObservers.get(canvas)?.dispose()
     this.viewportObservers.delete(canvas)
+    this.clearScrollTargetCache()
     this.clearPresenterSamples(id)
     this.retired.delete(id)
     canvas.hidden = true
@@ -517,7 +558,7 @@ export class RegionBridge {
         if (hasLayoutAnimation(layoutScope)) return
         unsubscribe()
         this.deferredForegrounds.delete(entry.id)
-        this.invalidate()
+        this.invalidate('layout-animation-ended')
       })
       this.deferredForegrounds.set(entry.id, unsubscribe)
     }
@@ -552,8 +593,18 @@ export class RegionBridge {
       .filter(entry => entry.element.isConnected && !!entry.element.closest(INACTIVE_TAB))
       .map(entry => entry.id)
   }
+  /** Holds region scene refreshes while a tab switch prepares its incoming backdrop, so
+   * incoming regions are never drawn over the outgoing tab and no wasted bind-refresh runs
+   * mid-spring. Cleared atomically by `releaseHeldRegions()` at source commit. */
+  private contentHold = false
+  /** Releases only the tab-switch scene hold (used when source preparation fails so regions
+   * outside inactive tabs resume refreshing without exposing un-captured inactive tab regions). */
+  releaseContentHold() {
+    this.contentHold = false
+  }
   /** The selected tab's own backdrop is installed in the worker: its regions stop being held. */
   releaseHeldRegions() {
+    this.contentHold = false
     for (const entry of this.registry?.values() ?? [])
       if (!entry.element.closest(INACTIVE_TAB)) this.heldForTab.delete(entry.element)
   }
@@ -564,14 +615,19 @@ export class RegionBridge {
   }
   /** A source preparation posted its batch (`installed` is the worker's reply to it). Only once
    * the worker has acknowledged it are the selected tab's regions released and their scene sent.
-   * If the worker rejects the batch, nothing was installed and nothing was resumed there: the
-   * holds stay, so those regions keep the frames they have (the rejection reaches the caller). */
+   * If the worker rejects the batch, inactive-tab holds stay, while the global tab-switch scene
+   * hold clears so regions outside the tabs remain live (the rejection reaches the caller). */
   async sourceInstalled(installed: Promise<unknown>, appearance: 'light' | 'dark') {
     const epoch = this.epoch
-    await installed
-    if (epoch !== this.epoch) return
+    try {
+      await installed
+    } catch (error) {
+      if (epoch === this.epoch) this.contentHold = false
+      throw error
+    }
+    if (epoch !== this.epoch) return false
     this.releaseHeldRegions()
-    await this.sourceChanged(appearance)
+    return this.sourceChanged(appearance)
   }
   private layerFor(entry: GlassRegionRegistration) {
     const requested = entry.descriptor.layer
@@ -639,13 +695,22 @@ export class RegionBridge {
     return receipt
   }
 
-  bind(registry: GlassRegionRegistry | undefined, source: HTMLElement) {
+  private foregroundRegistry?: GlassRegionRegistry
+  bind(
+    registry: GlassRegionRegistry | undefined,
+    source: HTMLElement,
+    options?: { deferRefresh?: boolean; preserveForegrounds?: boolean },
+  ) {
     this.unbind()
     this.presentationAllowed = true
-    this.foregrounds = new WeakMap()
+    if (!options?.preserveForegrounds || registry !== this.foregroundRegistry) {
+      this.foregrounds = new WeakMap()
+    }
+    this.foregroundRegistry = registry
+    this.contentHold = !!options?.deferRefresh
     this.registry = registry
     this.source = source
-    this.unsubscribe = registry?.subscribe(this.invalidate)
+    this.unsubscribe = registry?.subscribe(this.registryChanged)
     this.unsubscribeContent = registry?.subscribeContent(element => {
       this.foregrounds.delete(element)
       this.dirtyForegrounds.add(element)
@@ -658,7 +723,14 @@ export class RegionBridge {
       const motion = entry && accessoryGlassMotion(entry.element)
       if (motion && entry) this.foregrounds.delete(entry.element)
       const dirty = entry && this.dirtyForegrounds.has(entry.element)
+      const traced = lagTraceEnabled() && interaction.phase !== 'dragging'
       if (!motion && !dirty && !pending && !this.deferredForegrounds.has(id)) {
+        if (traced)
+          lagMark({
+            stage: 'press-post',
+            at: glassNow(),
+            values: { phase: interaction.phase, epoch: interaction.epoch, held: false },
+          })
         void this.send({ type: 'interaction', interaction }).catch(this.fail)
         return
       }
@@ -668,6 +740,19 @@ export class RegionBridge {
       const next = (pending ?? Promise.resolve()).then(async () => {
         if (epoch !== this.epoch) return
         if (motion || dirty || this.deferredForegrounds.has(id)) await this.refresh()
+        if (traced)
+          lagMark({
+            stage: 'press-post',
+            at: glassNow(),
+            values: {
+              phase: interaction.phase,
+              epoch: interaction.epoch,
+              held: true,
+              motion: !!motion,
+              dirty: !!dirty,
+              pending: !!pending,
+            },
+          })
         if (epoch === this.epoch) await this.send({ type: 'interaction', interaction })
       })
       this.foregroundInputs.set(id, next)
@@ -678,14 +763,14 @@ export class RegionBridge {
     this.unsubscribeEvents = this.client.onEvent(event => {
       if (event.type === 'presentation-gate') {
         this.presentationAllowed = event.allowed
-        if (event.allowed) this.invalidate()
+        if (event.allowed) this.invalidate('presentation-gate')
         else {
-          this.syncReadiness()
-          for (const [canvas, pending] of this.readiness) {
+          for (const canvas of this.readiness.keys()) {
             delete canvas.dataset.satinGlassPresented
             delete canvas.dataset.satinGlassPresentedShow
-            this.waitForRegion(pending)
           }
+          this.syncReadiness()
+          for (const pending of this.readiness.values()) this.waitForRegion(pending)
         }
       } else if (event.type === 'accessory-ink') {
         const entry = registry?.values().find(entry => entry.id === event.regionId)
@@ -714,22 +799,47 @@ export class RegionBridge {
         )
           return
         envelopes?.delete(key)
-        this.invalidate()
+        this.invalidate('field-settled')
       } else registry?.emergeInk(event)
     })
     document.addEventListener('visibilitychange', this.retirementVisibility)
     document.addEventListener('scroll', this.scrollInvalidated, true)
+    document.addEventListener('satin:toolbar-minimization', this.toolbarMinimized)
     document.addEventListener('touchstart', this.rowContact, { capture: true, passive: true })
-    window.addEventListener('resize', this.invalidate)
-    window.addEventListener('satin-accessory-motion', this.invalidate)
+    window.addEventListener('resize', this.resized)
+    window.addEventListener('satin-accessory-motion', this.accessoryMoved)
     window.addEventListener(GLASS_SHAPE_TRACK_EVENT, this.sendShapeTrack)
-    window.addEventListener('satin-presentation-motion', this.invalidate)
+    window.addEventListener('satin-presentation-motion', this.presentationMoved)
     window.addEventListener(PRESENTATION_TRACK_EVENT, this.sendPresentationTrack)
-    this.invalidate()
+    if (!options?.deferRefresh) this.invalidate('bind')
   }
+  private registryChanged = () => {
+    this.clearScrollTargetCache()
+    this.invalidate('registry')
+  }
+  private resized = () => this.invalidate('resize')
+  private accessoryMoved = () => this.invalidate('accessory-motion')
+  /** A sheet's glass clock or envelope changed (glassMotion.ts). Its scene goes now: waiting for
+   * the next frame put a whole frame between the clock and the sheet's first moving frame. */
+  private presentationMoved = () => {
+    glassTiming('region-refresh:presentation-motion')
+    this.invalidatePresentation()
+  }
+  /** A bar that minimizes on scroll changes the chrome around it. */
+  private toolbarMinimized = () => this.invalidate('toolbar-minimization')
   // Cache at contact start, before scrolling. A row's horizontal scroll changes neither
   // distant glass geometry nor its backdrop. Never measure those boxes on each move.
   private rowScrollImpact = new WeakMap<Element, boolean>()
+  private rowScrollImpactDirty = false
+  // Cached per-scroller classification (cleared on registry change / invalidate / detach)
+  // so steady scrolling does O(1) WeakMap lookup instead of walking DOM containment trees.
+  private scrollTargetCache = new WeakMap<
+    Element,
+    { fieldMember: boolean; canvases: readonly HTMLCanvasElement[] }
+  >()
+  private clearScrollTargetCache() {
+    this.scrollTargetCache = new WeakMap()
+  }
   private rowContact = (event: Event) => {
     const source =
       event.target instanceof Element ? event.target.closest('[data-satin-row-scrub]') : null
@@ -748,12 +858,117 @@ export class RegionBridge {
       )
     })
     this.rowScrollImpact.set(source, affectsGlass)
+    this.rowScrollImpactDirty = true
   }
+  /** A scroll moves only the glass inside the scrolled element. Glass over it (bars, docks,
+   * the mini player) keeps its geometry: the renderer follows its backdrop from the scroller's
+   * own message (`source-scroll`, `backdrop-scroll`), so its region, scene and presenters are
+   * not measured, rebuilt or reinstalled for the scroll.
+   *
+   * Glass inside the scrolled element (a sticky header, a button in a row, the search field in
+   * the list's drawer) moves with it on the compositor. Its scene does not change: the renderer
+   * places its shape within its own canvas, and a frame and its presenter's origin translate
+   * together. Only where each of those canvases now looks changes, so they are sampled
+   * (`presenter-viewport`) in the next frame, after every scroll listener of this one has
+   * written its styles.
+   *
+   * Kit code that moves or reshapes glass in answer to a scroll names it as its own cause:
+   * a bar that minimizes (`satin:toolbar-minimization`), the accessory (`satin-accessory-motion`)
+   * and anchored popovers (their registry invalidation when their frame changes). Anything else
+   * an app does from a scroll handler is caught when the scroll settles. */
   private scrollInvalidated = (event: Event) => {
-    if (event.target instanceof Element && event.target.matches('[data-satin-row-scrub]')) {
-      if (this.rowScrollImpact.get(event.target) === false) return
-    } else this.rowScrollImpact = new WeakMap()
-    this.invalidate()
+    const target = event.target
+    if (target instanceof Element && target.hasAttribute('data-satin-row-scrub')) {
+      if (this.rowScrollImpact.get(target) === false) return
+      this.invalidate('row-scrub')
+      return
+    }
+    if (this.rowScrollImpactDirty) {
+      this.rowScrollImpact = new WeakMap()
+      this.rowScrollImpactDirty = false
+    }
+    if (
+      !(target instanceof Element) ||
+      target === document.documentElement ||
+      target === document.body
+    ) {
+      // The document itself scrolled (the keyboard can do that): every box may have moved.
+      this.invalidate('document-scroll')
+      return
+    }
+    let cached = this.scrollTargetCache.get(target)
+    if (!cached) {
+      const canvases: HTMLCanvasElement[] = []
+      for (const canvas of this.viewportObservers.keys())
+        if (target.contains(canvas)) canvases.push(canvas)
+      cached = { fieldMember: this.scrollMovesFieldMember(target), canvases }
+      this.scrollTargetCache.set(target, cached)
+    }
+    if (cached.fieldMember) {
+      this.invalidate('field-member-scroll')
+      return
+    }
+    this.scrollSettle()
+    if (this.readiness.size > 0 && this.awaitingFirstFrame()) this.queueReadiness()
+    if (cached.canvases.length > 0) {
+      for (const canvas of cached.canvases) this.scrolledCanvases.add(canvas)
+      if (!this.scrollFrame && !document.hidden)
+        this.scrollFrame = requestAnimationFrame(this.followScroll)
+    }
+  }
+  /** Whether a scroll of `target` moves a member of a glass container whose own element stays
+   * put: a container wrapped around a pager or a list. The container's canvas does not move, so
+   * its members move within it, and only a new scene places them. */
+  private scrollMovesFieldMember(target: Element) {
+    const registry = this.registry
+    if (!registry) return false
+    return registry.values().some(entry => {
+      const token = entry.descriptor.container?.id
+      const container = token === undefined ? undefined : registry.containers.get(token)
+      return !!container && target.contains(entry.element) && !target.contains(container.element)
+    })
+  }
+  /** Whether a region that a scroll can bring into or out of view is still waiting for its first
+   * frame: its readiness budget counts only visible time. One in an unselected tab, under a
+   * covering route or in a held presentation stays out of view whatever scrolls. */
+  private awaitingFirstFrame() {
+    for (const [canvas, pending] of this.readiness)
+      if (
+        canvas.dataset.satinGlassPresented !== 'true' &&
+        !pending.entry.element.closest(
+          `${INACTIVE_TAB}, [data-satin-covered="true"], [data-satin-glass-hold]`,
+        )
+      )
+        return true
+    return false
+  }
+  /** Presenter canvases that moved with a scroll since the last frame. */
+  private scrolledCanvases = new Set<HTMLCanvasElement>()
+  private scrollFrame = 0
+  private followScroll = () => {
+    this.scrollFrame = 0
+    const canvases = [...this.scrolledCanvases]
+    this.scrolledCanvases.clear()
+    // Sampled even when a full refresh is queued: that refresh can wait (a navigation hold, a
+    // capture) or be superseded before it samples anything.
+    for (const canvas of canvases) this.viewportObservers.get(canvas)?.sample()
+  }
+  private lastScrollAt = -Infinity
+  private scrollSettleTimer?: ReturnType<typeof setTimeout>
+  /** One refresh once scrolling has stopped for SCROLL_SETTLE_MS (one timer, re-armed when it fires). */
+  private scrollSettle() {
+    this.lastScrollAt = performance.now()
+    if (this.scrollSettleTimer !== undefined) return
+    const check = () => {
+      const remaining = this.lastScrollAt + SCROLL_SETTLE_MS - performance.now()
+      if (remaining > 0) {
+        this.scrollSettleTimer = setTimeout(check, remaining)
+        return
+      }
+      this.scrollSettleTimer = undefined
+      this.invalidate('scroll-settled')
+    }
+    this.scrollSettleTimer = setTimeout(check, SCROLL_SETTLE_MS)
   }
   private unsubscribeEvents?: () => void
   private viewportObservers = new Map<
@@ -783,8 +998,8 @@ export class RegionBridge {
     rect: SampleRect,
     keyboard?: KeyboardTranslation,
   ) {
-    if (this.retired.has(id) || ![...this.canvases.values()].some(presenter => presenter.id === id))
-      return
+    const presenter = [...this.canvases.values()].find(presenter => presenter.id === id)
+    if (this.retired.has(id) || !presenter) return
     this.viewportPending.set(id, { viewport, rect, keyboard })
     if (this.viewportSending.has(id)) return
     this.viewportSending.add(id)
@@ -796,7 +1011,12 @@ export class RegionBridge {
         // Compositor-only movement bypasses scene refresh. Demand its actual scaled canvas
         // envelope before this request, which can draw immediately in the renderer.
         const covering = this.coverage?.(() => this.sampleRects())
-        if (covering) await covering
+        if (covering) {
+          await covering
+          // Layout may have moved the canvas again while the new backdrop was built,
+          // even if the canvas itself kept its size through the resize.
+          this.viewportObservers.get(presenter.canvas)?.sample()
+        }
         if (epoch !== this.epoch || this.retired.has(id)) return
         if (this.viewportPending.get(id) !== next) continue
         // This request can reach the worker even if a tab rebinds before its reply.
@@ -848,24 +1068,34 @@ export class RegionBridge {
     // only when detach-presenter retires them, or a newer viewport replaces it.
     cancelAnimationFrame(this.frame)
     this.frame = 0
+    cancelAnimationFrame(this.scrollFrame)
+    this.scrollFrame = 0
+    this.scrolledCanvases.clear()
+    clearTimeout(this.scrollSettleTimer)
+    this.scrollSettleTimer = undefined
     document.removeEventListener('visibilitychange', this.retirementVisibility)
     document.removeEventListener('scroll', this.scrollInvalidated, true)
     document.removeEventListener('touchstart', this.rowContact, true)
-    window.removeEventListener('resize', this.invalidate)
-    window.removeEventListener('satin-accessory-motion', this.invalidate)
+    document.removeEventListener('satin:toolbar-minimization', this.toolbarMinimized)
+    window.removeEventListener('resize', this.resized)
+    window.removeEventListener('satin-accessory-motion', this.accessoryMoved)
     window.removeEventListener(GLASS_SHAPE_TRACK_EVENT, this.sendShapeTrack)
-    window.removeEventListener('satin-presentation-motion', this.invalidate)
+    window.removeEventListener('satin-presentation-motion', this.presentationMoved)
     window.removeEventListener(PRESENTATION_TRACK_EVENT, this.sendPresentationTrack)
     this.registry = undefined
+    this.contentHold = false
     this.navigationHold?.release()
     this.navigationHold = undefined
     for (const pending of this.readiness.values()) pending.deadline.cancel()
     this.readiness.clear()
     this.rowScrollImpact = new WeakMap()
+    this.rowScrollImpactDirty = false
+    this.clearScrollTargetCache()
   }
   invalidateSources() {
     this.epoch++
     this.foregrounds = new WeakMap()
+    this.foregroundRegistry = undefined
     cancelAnimationFrame(this.frame)
     this.frame = 0
   }
@@ -893,7 +1123,7 @@ export class RegionBridge {
     if (!entry) return
     const track = glassShapeTrack(element)
     void this.send({ type: 'region-shape-track', regionId: entry.id, track }).catch(this.fail)
-    this.invalidate()
+    this.invalidate('shape-track')
   }
   private sendPresentationTrack = (event: Event) => {
     const element = (event as CustomEvent<Element>).detail
@@ -907,13 +1137,21 @@ export class RegionBridge {
       track: motion.track,
     }).catch(this.fail)
   }
-  invalidate = () => {
+  /** Causes of the refresh queued for the next frame. */
+  private refreshCauses = new Set<RefreshCause>()
+  invalidate = (cause: RefreshCause) => {
     this.queueReadiness()
     this.rowScrollImpact = new WeakMap()
-    if (this.frame || !this.registry || document.hidden) return
+    this.rowScrollImpactDirty = false
+    this.clearScrollTargetCache()
+    if (!this.registry || document.hidden) return
+    this.refreshCauses.add(cause)
+    if (this.frame) return
     const requested = lagTraceEnabled() ? glassNow() : 0
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
+      for (const queued of this.refreshCauses) glassTiming(`region-refresh:${queued}`)
+      this.refreshCauses.clear()
       if (lagTraceEnabled())
         lagMark({ stage: 'region-frame-wait', at: requested, ms: glassNow() - requested })
       void this.refresh().catch(this.fail)
@@ -1074,11 +1312,11 @@ export class RegionBridge {
       })
       .catch(error => reportGlassError(glassFailureCode('appearance', error), error, 'appearance'))
   }
-  sourceChanged(appearance: 'light' | 'dark') {
+  sourceChanged(appearance: 'light' | 'dark'): Promise<boolean> {
     this.appearance = appearance
     const epoch = this.epoch
     return this.enqueue(async () => {
-      if (epoch !== this.epoch) return
+      if (epoch !== this.epoch) return false
       const registry = this.registry
       const snapshotVersion = registry?.snapshotVersion
       const sourceRevision = this.sourceRevision
@@ -1089,6 +1327,7 @@ export class RegionBridge {
         presented: [] as ((receipt: unknown) => void)[],
       })
       let committed = false
+      let postedTransaction = false
       try {
         // The source preparation that sent this refresh holds the capture queue: waiting for
         // another capture here would wait for itself.
@@ -1100,13 +1339,15 @@ export class RegionBridge {
           sourceRevision !== this.sourceRevision ||
           navigationEpoch !== this.navigationEpoch
         )
-          return
+          return false
         this.batch = undefined
-        const receipt = batch.requests.length
+        postedTransaction = batch.requests.length > 0
+        const receipt = postedTransaction
           ? await this.send({ type: 'transaction', requests: batch.requests }, batch.transfer)
           : undefined
         committed = true
         if (epoch === this.epoch) for (const acknowledge of batch.presented) acknowledge(receipt)
+        return postedTransaction
       } finally {
         // A cancelled refresh has not transferred its bitmaps; recapture them next time.
         if (!committed) {
@@ -1121,9 +1362,13 @@ export class RegionBridge {
       }
     })
   }
-  private enqueue(work: () => Promise<void>) {
-    this.serial = this.serial.then(work, work)
-    return this.serial
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.serial.then(work, work)
+    this.serial = next.then(
+      () => {},
+      () => {},
+    )
+    return next
   }
   private navigationEpoch = 0
   private navigationHold?: { promise: Promise<void>; release: () => void }
@@ -1465,7 +1710,7 @@ export class RegionBridge {
       // A displayed image retired while foreground ink was being prepared.
       // Keep the accepted scene and retry the current DOM, just like the backdrop.
       this.navigationRetry = true
-      this.invalidate()
+      this.invalidate('superseded-image')
     } finally {
       glassTiming('region-refresh', started)
     }
@@ -1480,7 +1725,7 @@ export class RegionBridge {
       this.navigationEpoch === navigationEpoch &&
       this.navigationHold === navigationHold &&
       this.navigationReceipt === navigationReceipt
-    if (navigationHold && !navigationReceipt) return
+    if ((navigationHold && !navigationReceipt) || this.contentHold) return
     // Glass that samples rows no capture holds yet waits for one: it is never drawn from a
     // backdrop that does not cover it.
     const covering = this.coverage?.(() => this.sampleRects())
@@ -1490,7 +1735,7 @@ export class RegionBridge {
         throw Error(`Navigation ${this.navigationReceipt} has uncovered source rows`)
       }
       // A capture that covers it is scheduled; a refresh of its own waits for that one.
-      void covering.then(this.invalidate, this.fail)
+      void covering.then(() => this.invalidate('coverage'), this.fail)
       return
     }
     if (covering) {
@@ -1651,9 +1896,15 @@ export class RegionBridge {
           !Array.isArray(receipt.presented) ||
           !receipt.presented.includes(entry.id)
         ) {
+          const wasPresented = entry.canvas.dataset.satinGlassPresented === 'true'
           delete entry.canvas.dataset.satinGlassPresented
           delete entry.canvas.dataset.satinGlassPresentedShow
-          if (readiness) this.waitForRegion(readiness)
+          // A presented region skipped visibility reads in syncReadiness; re-measure live
+          // visibility before restarting its readiness deadline on revoke (REVIEW-18 S1).
+          if (readiness) {
+            if (wasPresented) this.queueReadiness()
+            else this.waitForRegion(readiness)
+          }
           return
         }
         if (entry.element.isConnected && entry.canvas.dataset.satinGlassShow === generation) {
@@ -1898,6 +2149,7 @@ export class RegionBridge {
               void this.updateViewport(id, viewport, sampleRect, keyboard).catch(this.fail)
             }),
           )
+          this.clearScrollTargetCache()
         } else this.viewportObservers.get(canvas)!.sample()
       }
       if (group) continue
@@ -2008,7 +2260,7 @@ export class RegionBridge {
     // within them, and refreshes that never yielded (scroll-driven scenes), cost nothing here.
     const uncovered = yielded ? this.coverage?.(() => this.sampleRects()) : undefined
     if (uncovered) {
-      void uncovered.then(this.invalidate, this.fail)
+      void uncovered.then(() => this.invalidate('coverage'), this.fail)
       return
     }
     for (const [canvas, known] of this.canvases) {

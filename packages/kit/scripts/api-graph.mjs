@@ -1,9 +1,13 @@
 import { SymbolFlags } from 'typescript/unstable/sync'
 import { isIdentifier } from 'typescript/unstable/ast'
 import { printDeclaration } from './native-api.mjs'
-import { relative, dirname } from 'node:path'
+import { relative, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const glassDeclarations = fileURLToPath(new URL('../../glass/dist/', import.meta.url))
+const isGlassDeclaration = file => !relative(glassDeclarations, file).startsWith('..')
+
 /** Conservative closure over signature declarations, including heritage and utility-type arguments.
- * Dependency packages and TypeScript's libs are referenced by name, not vendored into the report.
+ * The shared glass package is part of this contract. Other dependencies and TypeScript's libraries remain references.
  */
 export function publicDeclarationGraph({ program, checker, emitter }, entryPath) {
   const entry = program.getSourceFile(entryPath)
@@ -22,13 +26,13 @@ export function publicDeclarationGraph({ program, checker, emitter }, entryPath)
       if (
         !file.isDeclarationFile ||
         program.isSourceFileDefaultLibrary(file) ||
-        program.isSourceFileFromExternalLibrary(file)
+        (program.isSourceFileFromExternalLibrary(file) && !isGlassDeclaration(file.fileName))
       )
         continue
       // Declaration names lead back here; type references lead to their definitions.
-      const key = `${relative(dirname(entryPath), file.fileName).replaceAll('\\', '/')}#${node.pos}:${node.end}`
+      const key = `${relative(dirname(entryPath), resolve(file.fileName)).replaceAll('\\', '/')}#${node.pos}:${node.end}`
       declarations.set(key, {
-        path: relative(dirname(entryPath), file.fileName).replaceAll('\\', '/'),
+        path: relative(dirname(entryPath), resolve(file.fileName)).replaceAll('\\', '/'),
         name: symbol.name,
         text: printDeclaration(emitter, node),
       })

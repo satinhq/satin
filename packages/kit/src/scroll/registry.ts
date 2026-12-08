@@ -1,3 +1,4 @@
+import { markProgrammaticScroll } from './nativeScroll.ts'
 import { readingPositionActive, SCROLL_POSITION_IDLE } from './readingPosition.ts'
 import type {
   ReadingAnchor,
@@ -155,6 +156,7 @@ export function createScrollSurfaceRegistry(
       )
     }
 
+    if (!matches) markProgrammaticScroll(registration.element)
     registration.element.scrollTo({
       behavior: 'auto',
       left: snapshotOffset.x,
@@ -427,6 +429,7 @@ export function createScrollSurfaceRegistry(
       pendingWarnOnMismatch = false
       for (const registration of registrations.values()) {
         const initial = registration.initialOffset?.() ?? { x: 0, y: 0 }
+        markProgrammaticScroll(registration.element)
         registration.element.scrollTo({ behavior: 'auto', left: initial.x, top: initial.y })
         registration.onRestore?.()
       }

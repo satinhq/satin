@@ -13,6 +13,7 @@
  * zoomGeometry.ts and the measured values in zoomMotion.ts.
  */
 
+import { readLayoutViewport } from '../app/viewport.ts'
 import { announceAnimation } from '../motion/animate.ts'
 import type { NamespaceID } from '../motion/matchedGeometry.tsx'
 import { sampleChannel } from '../motion/springPath.ts'
@@ -159,11 +160,12 @@ export function visibleZoomSource(entryKey: string, rear: HTMLElement, excluded?
 function isOnScreen(view: HTMLElement) {
   const bounds = view.getBoundingClientRect()
   if (!(bounds.width > 0 && bounds.height > 0)) return false
+  const viewport = readLayoutViewport()
   return (
     bounds.bottom > 0 &&
     bounds.right > 0 &&
-    bounds.top < window.innerHeight &&
-    bounds.left < window.innerWidth
+    bounds.top < viewport.height &&
+    bounds.left < viewport.width
   )
 }
 

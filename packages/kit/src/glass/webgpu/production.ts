@@ -1,19 +1,28 @@
+import type { ViewportMaterial } from './viewportMaterial.ts'
+import { invalidateLayoutViewportCache, readLayoutViewport } from '../../app/viewport.ts'
 import { PhotoRecovery } from './photoRecovery.ts'
 import { PadSearchBarMotion } from '../../search/padSearchBarMotion.ts'
 import { toolbarMaterialOwner } from '../toolbarMaterialContext.ts'
 import { SCROLL_INSERTION_MOTION } from '../../scroll/insertionMotion.ts'
 import { KEYBOARD_CARRIER_MOTION } from '../../safe-area/keyboardCarrierGeometry.ts'
 import { keyboardBackdrop } from './keyboardBackdrop.ts'
-import { observeNativeScroll, type NativeScrollSnapshot } from '../../scroll/nativeScroll.ts'
+import {
+  setProgrammaticScrollTop,
+  observeNativeScroll,
+  type NativeScrollSnapshot,
+} from '../../scroll/nativeScroll.ts'
 import { GLASS_READINESS_BUDGET_MS, VisibleDeadline } from '../visibleDeadline.ts'
 import { searchBackdropScroll } from '../../search/searchBackdrop.ts'
 import { SupersededImage } from '../../image/resource.ts'
-import { atRest, presentationTravel } from '../presentationFrame.ts'
+import { atRest, presentationsAwaitingSource, presentationTravel } from '../presentationFrame.ts'
+import { glassSamplesDialog, heldContentSampled, menuClosing, menuMorphing } from './heldContent.ts'
 import { watchPresentationBackdrop } from './presentationBackdrop.ts'
 import { backdropExclusions } from './backdropLayers.ts'
 import { GLASS_SOURCE_DAMAGE_EVENT } from '../sourceDamage.ts'
 import { watchRegionBackdrop } from './regionBackdrop.ts'
 import { SourcePixels } from './sourcePixels.ts'
+import { releaseCaptureCanvas } from './captureRelease.ts'
+import { peekSourcePixels, takeSourceBands } from './preparedSourcePixels.ts'
 import {
   LENS_REACH_POINTS,
   captureWindowExhausted,
@@ -21,6 +30,7 @@ import {
   windowCoversScrollport,
   type CaptureWindow,
 } from '../captureWindow.ts'
+import { waitForLoadingFonts } from '@satinhq/glass/internal'
 import { glassNow, glassTiming, glassProfile } from './profile.ts'
 import { lagMark, lagMarks, lagTraceEnabled, lagTraceRequested, setLagTrace } from './lagTrace.ts'
 import type { RegionTrack } from './productionTracks.ts'
@@ -54,24 +64,46 @@ import {
 import { WorkerMinimize } from './minimize.ts'
 import { resumeDebugEnabled, showResumeOverlay, type ResumeReadout } from './resumeOverlay.ts'
 import type { RestorePath } from '../lens/tabRestoreMotion.ts'
-import { TabMinimizeIntent } from '../lens/tabMinimizeMotion.ts'
+import { TabBarMinimization, type TabBarMinimizeBehavior } from '../../tabs/tabMinimization.ts'
 import type { WebGPURequest as Request } from '../worker/protocol.ts'
 import { MenuSurfaceGuard, type MenuSurfaceStage } from './menuSurfaceGuard.ts'
 import {
   TRIGGER_CONTEXT_X,
   TRIGGER_CONTEXT_Y,
+  flushMaterialRowTiming,
+  releaseCpuMaterialComposition,
   type MaterialContext,
+  type PlaneCanvasEntry,
   type PlaneEntry,
   type PlaneWindowHint,
 } from './productionPlanes.ts'
 import { prepareSources } from './productionPrepare.ts'
+import { PREPARE_POLICY, mergePrepareReason, type PrepareReason } from './preparePolicy.ts'
 import { uncoveredSourceRows } from './captureBands.ts'
-import { beneathPresentation, type SampleRect } from './captureDemand.ts'
+import { beneathPresentation, enteringPresentation, type SampleRect } from './captureDemand.ts'
 import { prepareNavigation } from './productionNavigation.ts'
 import { placeCanvas, type CanvasViewport } from './productionViewport.ts'
 
 /** Last scroll anywhere in the document (capture listener, installed once). */
 const SCROLL_IDLE_MS = 150
+/** How long a capture a scroll asked for waits at most for the renderer to draw one offset. */
+const SCROLL_DRAWN_LIMIT_MS = 50
+/** Offsets a capture a scroll asked for tries to start at before it starts at a moving one. */
+const SCROLL_DRAWN_ROUNDS = 2
+
+/** Resolves in a task after the current one (after a frame the current task scheduled). */
+function afterThisTask() {
+  return new Promise<void>(resolve => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      resolve()
+    }
+    channel.port2.postMessage(null)
+  })
+}
+/** Frames after a menu item's tap that carry the menu's own row handoff (schedulePrepare). */
+const MENU_HANDOFF_FRAMES = 2
 /** Visible time a held menu run may wait for its surface to be installed and acknowledged before the missing glass is an error. */
 const MENU_SURFACE_BUDGET_MS = 10000
 /** A navigator transition (any layout, including split panes), a presentation in motion
@@ -80,31 +112,42 @@ const MENU_SURFACE_BUDGET_MS = 10000
  * moving scene is stale by the time it uploads, and it would run on the main thread in the
  * frames that start the motion. Presented menu morphs use the same policy; a pending
  * menu still needs its initial capture. Glass over motion samples the installed planes. */
-const sceneInMotion = (host?: HTMLElement) =>
+const sceneInMotion = (host?: HTMLElement, heldPresentationCapture = false) =>
   !!document.querySelector(
     '[data-satin-transition-active="true"],[data-satin-presentation-moving],[data-satin-keyboard-moving],' +
-      '[data-satin-row-swipe-moving],' +
-      '[data-satin-menu-phase="closing"],' +
-      '[data-satin-menu-phase="open"][data-satin-menu-rows="glass"]',
-  ) || !!host?.hasAttribute('data-satin-search-moving')
+      '[data-satin-row-swipe-moving]',
+  ) ||
+  !!host?.hasAttribute('data-satin-search-moving') ||
+  // A menu morphs glass over a still page. A presentation it opened (a menu item's sheet) waits
+  // for this capture behind its hold, unless the runtime says the capture may run under the
+  // morph (heldPresentationCapture): deferring it held the sheet behind the whole close morph,
+  // about 1,050 ms from tap to motion on Catalyst.
+  (menuMorphing() && !heldPresentationCapture)
+/** A presentation held for its first glass whose own content has not been captured for this
+ * show yet (holdPresentationForGlass). */
+const presentationAwaitingSource = () =>
+  presentationsAwaitingSource().some(
+    node => !!node.querySelector('[data-satin-presentation-content]'),
+  )
 /** Resident bytes for covered routes' and unselected tabs' captures (image + texture each) and
- * cached material context readbacks. Sized so that a phone keeps the planes of a tab bar's other
- * tabs when one of them is a long list: a grown capture window (1320 x 8192 px, 43 MB, 86 MB
- * resident) and three single-viewport planes (15 MB, 30 MB resident each). With the 80 MB this
- * replaced, a long list's plane was dropped whenever its tab was left, and entering that tab
- * again showed its content 1.8 times later than any other tab's (100 ms against 56 ms in the
- * Catalyst host; 59 ms with everything resident). Those planes are 148 MB (149 MB with a list
- * at the canvas ceiling); the rest is for the material contexts they made (2 to 5 MB each, a few
- * per tab): at 160 MB they fitted with 0.4 MB to spare, and once a context was a little larger
- * every return from the list tab recomposed one that had just been evicted. It is a ceiling, not
- * an allocation: an app whose tabs are single viewports keeps about 30 MB per tab. See
- * ResidentPlanes. */
+ * worker-mode cached material context readbacks (document-owned mode uses per-area row-lazy CPU
+ * contexts and does not store contexts in `ResidentPlanes`). Sized so that a phone keeps the
+ * planes of a tab bar's other tabs when one of them is a long list: a grown capture window
+ * (1320 x 8192 px, 43 MB, 86 MB resident) and three single-viewport planes (15 MB, 30 MB resident
+ * each), totalling 148 MB (149 MB at the canvas ceiling), plus headroom for worker-mode cached
+ * contexts (2 to 5 MB each). It is a ceiling, not an allocation: an app whose tabs are single
+ * viewports keeps about 30 MB per tab. See ResidentPlanes. */
 export const RESIDENT_BYTES = 176e6
 /** An entry window grows once the scene has been idle this long after its capture: late enough
  * for the tab bar's selection travel (about 520 ms) to have ended. */
 const WINDOW_GROW_IDLE_MS = 700
 /** A scroll speed older than this is no longer a speed (the scroll has stopped). */
 const SCROLL_SPEED_STALE_MS = 120
+/** A scroll's speed is its travel over the last 100 ms of scroll events. One event's distance over
+ * its own interval swings with when the event is handled: after a long task the next event looks
+ * several times faster than the scroll, and the window lead that speed asks for
+ * (captureWindowExhausted) made every window look exhausted at every event of a fast scroll. */
+const SCROLL_SPEED_SPAN_MS = 100
 /** Longest a region refresh waits for a capture of rows its glass newly samples. Past it the scene
  * is sent anyway and the renderer reports the uncovered sample as a GlassError. */
 /** Pointers that are down, and since when: a touch may start a scroll, so an entry window does
@@ -129,6 +172,18 @@ const pointerHeld = () => {
   }
   return false
 }
+/** A style change on out-of-flow glass (a lens the finger drags by its `left`/`top`) moves only
+ * that glass. Glass is never part of the backdrop capture, and its geometry reaches the renderer
+ * through its own observers (presenter viewport, resize). Counted as source damage, every move
+ * re-measured the scene and re-sent it with a second draw of the glass: about 34 preparations a
+ * second while the playground lens was dragged. In-flow glass can reflow its neighbours and still
+ * counts. */
+const movesOwnGlass = (record: MutationRecord, target: Element) =>
+  record.type === 'attributes' &&
+  record.attributeName === 'style' &&
+  target === record.target &&
+  target.hasAttribute('data-satin-glass-region-id') &&
+  /^(absolute|fixed)$/.test(getComputedStyle(target).position)
 /** App-lifetime worker. Reuses the semantic controls and measured geometry.
  *
  * Source preparation (productionPrepare.ts) and navigation glass (productionNavigation.ts) are
@@ -166,6 +221,8 @@ export class ProductionGlassRuntime {
   attached = true
   private damageFrame = 0
   private pendingDamage = new Map<Node, boolean>()
+  /** Queued damage whose pixels no DOM node describes (an image decoded, a source-damage event). */
+  private pendingUnseenDamage = new Set<Node>()
   private observer?: MutationObserver
   /** Scroll-edge strength/visibility changes (scroll-driven styles, excluded from damage). */
   private edgeObserver?: MutationObserver
@@ -179,16 +236,29 @@ export class ProductionGlassRuntime {
   navigationFrame = 0
   navigationRevision = 0
   appearanceInstall?: { revision: number; value: Appearance }
-  /** Holds the outgoing painted frame until the new tab's complete source/scene is installed. */
+  /** Holds the outgoing painted frame during the atomic GPU commit of a tab switch. */
   contentInstall?: number
+  /** A tab switch is preparing its incoming source; the outgoing tab remains live and painted
+   * until the atomic commit point so the tab bar's spring thumb animates uninterrupted at 60 fps. */
+  contentSwitchPending = false
+  /** Monotonic generation incremented on every tab retarget so a failing older prepare cannot
+   * clear a newer switch's pending flag or region hold. */
+  contentSwitchGeneration = 0
   private prepareFrame = 0
+  /** True while `initialize()` is awaiting launch content/fonts before its first `prepare()`. */
+  private initialPreparePending = false
+  /** Last document `pointerdown`, sharing `SCROLL_IDLE_MS` with `lastScrollAt` so optional
+   * background captures stay clear of the first 150 ms of a touch without ever remaining stale
+   * longer than `SCROLL_IDLE_MS` under a resting finger. */
+  private lastContactAt = -Infinity
+  private unsubscribeContact?: () => void
   private menuPointer?: number
   pointer = false
   private pointerX = 0
   private pointerStart = 0
   private pointerIndex = 0
   private padSearch?: PadSearchBarMotion
-  private minimize = new TabMinimizeIntent()
+  private minimize = new TabBarMinimization()
   minimizeDom?: WorkerMinimize
   navigationRoutes: NavigationGlassState['routes'] = []
   navigationActive = false
@@ -209,8 +279,9 @@ export class ProductionGlassRuntime {
   }
   regionIds = new Map<string, string>()
   // Source pipeline state. Canvases are reused across revisions: every capture is
-  // copied into its ImageBitmap at creation, so reuse never aliases a sent image.
+  // rasterized tile-by-tile through `scratchCanvas` (<= 1152 device rows).
   private sourceCanvas = document.createElement('canvas')
+  scratchCanvas = document.createElement('canvas')
   glyphCanvases = new Map<string, HTMLCanvasElement>()
   atlasCanvas: HTMLCanvasElement | OffscreenCanvas = document.createElement('canvas')
   atlasGlyphs = document.createElement('canvas')
@@ -218,10 +289,19 @@ export class ProductionGlassRuntime {
   installedSource?: { signature: string; key: string; revision: number }
   /** Installed backdrop planes by id: capture signature and worker image key. */
   planes = new Map<string, PlaneEntry>()
+  /** Layout viewport used to measure the installed backdrop. */
+  sourceViewport?: { width: number; height: number }
+  get sourceViewportChanged() {
+    const viewport = this.sourceViewport
+    if (!viewport) return false
+    const live = readLayoutViewport()
+    return viewport.width !== live.width || viewport.height !== live.height
+  }
   planeIds = new WeakMap<HTMLElement, string>()
   private nextPlane = 0
-  /** Each plane's main-thread capture canvas and the signature it currently holds. */
-  planeCanvases = new Map<string, { canvas: HTMLCanvasElement; signature?: string }>()
+  /** Each plane's retained capture backing (full-res `SourceBand`s in document-owned mode for CPU
+   * material-context downsampling; full-res destination canvas in worker mode) and signature. */
+  planeCanvases = new Map<string, PlaneCanvasEntry>()
   /** Planes that left the set (a route covered by a push) but stay resident in the worker, so a
    * pop back composes from them: no raster, bitmap, transfer or upload at the end of the pop. */
   resident = new ResidentPlanes<MaterialContext>(RESIDENT_BYTES)
@@ -229,6 +309,14 @@ export class ProductionGlassRuntime {
   /** Installed planes with DOM damage since their capture (a pending, possibly deferred, preparation):
    * a navigation atlas never copies them from the GPU. */
   damaged = new Set<string>()
+  /** Damaged planes whose damage includes pixels no measured node describes: an image that
+   * decoded, a source-damage event, a photo that drew blank. Such a plane is drawn again. A plane
+   * with DOM damage alone keeps its installed capture when its measurement draws exactly what is
+   * installed (prepareRevision). */
+  unseenDamage = new Set<string>()
+  /** Dialogs whose content the last preparation left out (heldContent.ts): none of their planes
+   * is installed. Glass that samples one of them waits for a capture (uncoveredPlane). */
+  deferredContent = new Set<Element>()
   /** The material context is composed here (its read areas are kept by the context). */
   contextCanvas = document.createElement('canvas')
   /** Sample rectangles of every glass surface and region, read once per preparation when first
@@ -280,12 +368,13 @@ export class ProductionGlassRuntime {
       ...this.preparingPlaneHosts.keys(),
       ...this.pinnedTops.keys(),
     ])
-    for (const id of ids) this.markPlaneDamaged(id)
+    // Glyphs change without a node changing: these planes are drawn again.
+    for (const id of ids) this.markPlaneDamaged(id, true)
     this.dropRetained()
     // Ink kept from before the fonts loaded was drawn with the fallback font.
     this.keptGlyphs.reset()
     this.invalidatePinnedTops([...ids])
-    this.schedulePrepare()
+    this.schedulePrepare('font-loaded')
   }
   /** Forget every retained plane (and cached context) here and in the worker. */
   dropRetained() {
@@ -320,14 +409,58 @@ export class ProductionGlassRuntime {
   /** Everything the last committed preparation sent; equal means nothing to send. */
   preparedSignature = ''
   contextGeometry = ''
-  photoRecovery = new PhotoRecovery(() => this.schedulePrepare())
+  photoRecovery = new PhotoRecovery(() => this.schedulePrepare('photo-recovery'))
   private menuTracks = new Map<string, RegionTrack>()
   preparing?: Promise<void>
   prepareAgain = false
+  pendingPrepareReason?: PrepareReason
+  private deferredPrepareReason?: PrepareReason
   resumePending = false
   lifecycleHidden = false
   resumeAt = 0
   private resumeFrame = 0
+  private initialViewport = readLayoutViewport()
+  private layoutWidth = this.initialViewport.width
+  private layoutHeight = this.initialViewport.height
+  private ViewportMaterial!: typeof ViewportMaterial
+  private viewportMaterial?: ViewportMaterial
+
+  private viewportResized = () => this.handleViewportResize()
+
+  handleViewportResize() {
+    const live = readLayoutViewport()
+    if (this.layoutWidth === live.width && this.layoutHeight === live.height) return
+    this.layoutWidth = live.width
+    this.layoutHeight = live.height
+    // Invalidate even a portrait -> landscape -> portrait round trip during one upload.
+    this.revision++
+    this.preparedSignature = ''
+    this.dropRetained()
+    this.viewportMaterial?.dispose()
+    this.viewportMaterial = new this.ViewportMaterial(this.options, [
+      this.canvas,
+      this.menuCanvas,
+      this.liftCanvas,
+      this.menuLiftCanvas,
+    ])
+    this.viewportMaterial.update(
+      this.options,
+      this.currentSpecs().find(spec => spec.id === 'dock'),
+    )
+    this.schedulePrepare('viewport-resize')
+  }
+
+  viewportPresented(viewport: { width: number; height: number }) {
+    const live = readLayoutViewport()
+    if (viewport.width !== live.width || viewport.height !== live.height) return
+    const material = this.viewportMaterial
+    if (material)
+      void material.reveal(() => {
+        material.dispose()
+        if (this.viewportMaterial === material) this.viewportMaterial = undefined
+      })
+  }
+
   private constructor(options: RuntimeOptions) {
     this.client.deferResume = true
     this.appRegions = new RegionBridge(this.client, options.appearance)
@@ -352,7 +485,7 @@ export class ProductionGlassRuntime {
         return this.create(options)
       }
       runtime.rebind(options)
-      await runtime.prepare()
+      await runtime.prepare('attach')
       return runtime
     }
     this.shared = (async () => {
@@ -384,18 +517,24 @@ export class ProductionGlassRuntime {
     void this.send(request).catch(error => this.fail(request.type, error))
   }
   private async initialize() {
-    await this.client.init(
-      this.canvas,
-      devicePixelRatio,
-      true,
-      true,
-      () => this.options.currentAppearance?.() ?? this.options.appearance,
-      // Renderer placement is independent of retained accessory ink. OffscreenCanvas
-      // presentation has a separate WebKit cost and must be measured on its own.
-      document.documentElement.hasAttribute('data-satin-experimental-glass-worker')
-        ? 'worker'
-        : 'document',
-    )
+    // Load the resize material with the renderer. Its outline code does not
+    // belong in the startup bundle, and it must be available on the first resize.
+    const [material] = await Promise.all([
+      import('./viewportMaterial.ts'),
+      this.client.init(
+        this.canvas,
+        devicePixelRatio,
+        true,
+        true,
+        () => this.options.currentAppearance?.() ?? this.options.appearance,
+        // Renderer placement is independent of retained accessory ink. OffscreenCanvas
+        // presentation has a separate WebKit cost and must be measured on its own.
+        document.documentElement.hasAttribute('data-satin-experimental-glass-worker')
+          ? 'worker'
+          : 'document',
+      ),
+    ])
+    this.ViewportMaterial = material.ViewportMaterial
     markGlassWebGPUCapable()
     if (lagTraceRequested()) {
       setLagTrace(true)
@@ -418,9 +557,18 @@ export class ProductionGlassRuntime {
       attachment: { kind: 'fixed' },
     })
     this.liftAttached = true
+    this.initialPreparePending = true
     this.bind()
-    await document.fonts.ready
-    await this.prepare()
+    await Promise.all([waitForLoadingFonts(), this.options.launchContentReady?.catch(() => {})])
+    this.initialPreparePending = false
+    if (!this.attached) return
+    cancelAnimationFrame(this.damageFrame)
+    this.damageFrame = 0
+    this.pendingDamage.clear()
+    this.pendingUnseenDamage.clear()
+    this.damaged.clear()
+    this.unseenDamage.clear()
+    await this.prepare('attach')
   }
   private mount() {
     const { band } = this.options.elements
@@ -607,13 +755,15 @@ export class ProductionGlassRuntime {
         },
         track => this.track('dock', track.specs, track.duration, track.at),
       )
-    this.options.elements.scroller.addEventListener('pointerdown', this.begin, { passive: true })
-    document.addEventListener('pointerup', this.endContact, true)
+    this.minimize.bind(this.options.elements.scroller)
   }
-  private bind(retained?: WorkerMinimize) {
+  private bind(
+    retained?: WorkerMinimize,
+    regionOptions?: { deferRefresh?: boolean; preserveForegrounds?: boolean },
+  ) {
     this.bindAppearance()
     if (!this.options.recovery) this.bindInput(retained)
-    this.appRegions.bind(this.options.regions, this.options.elements.contentHost)
+    this.appRegions.bind(this.options.regions, this.options.elements.contentHost, regionOptions)
     window.addEventListener(KEYBOARD_CARRIER_MOTION, this.keyboardGeometry)
     window.addEventListener(SCROLL_INSERTION_MOTION, this.keyboardGeometry)
     this.unsubscribeRegionBackdrop =
@@ -621,14 +771,27 @@ export class ProductionGlassRuntime {
       watchRegionBackdrop(this.options.regions, () => {
         // A held first show is preparation, not motion. Normal scheduling
         // still defers if another screen or presentation is actually moving.
-        this.schedulePrepare()
+        this.schedulePrepare('region-backdrop')
       })
+    const contactDown = () => {
+      this.lastContactAt = performance.now()
+    }
+    const contactEnd = () => {
+      this.lastContactAt = -Infinity
+    }
+    document.addEventListener('pointerdown', contactDown, { capture: true, passive: true })
+    document.addEventListener('pointerup', contactEnd, { capture: true, passive: true })
+    document.addEventListener('pointercancel', contactEnd, { capture: true, passive: true })
+    this.unsubscribeContact = () => {
+      document.removeEventListener('pointerdown', contactDown, true)
+      document.removeEventListener('pointerup', contactEnd, true)
+      document.removeEventListener('pointercancel', contactEnd, true)
+    }
     const host = this.options.elements.scroller
     this.unsubscribeNativeScroll = observeNativeScroll(host, snapshot =>
       this.scroll(snapshot.event, snapshot),
     )
     host.addEventListener('satin:search-geometry', this.searchGeometry)
-    host.addEventListener('scrollend', this.endScrollGesture, { passive: true })
     document.addEventListener('visibilitychange', this.visibility, true)
     window.addEventListener('pagehide', this.visibility, true)
     window.addEventListener('pageshow', this.visibility)
@@ -648,23 +811,36 @@ export class ProductionGlassRuntime {
       this.options.elements.contentHost.closest<HTMLElement>('[data-satin-scene-paint-layer]') ??
       this.options.elements.contentHost
     this.unsubscribePresentationBackdrop = watchPresentationBackdrop(document.body, () =>
-      this.schedulePrepare(),
+      this.schedulePrepare('presentation-backdrop'),
     )
     const presentation =
-      'canvas,[data-satin-navigation-chrome],[data-satin-navigation-edge-host],[data-satin-tab-bar],[data-satin-search],[data-satin-role="chrome"]:not([data-satin-root])'
+      'canvas,[data-satin-navigation-chrome],[data-satin-navigation-edge-host],[data-satin-tab-bar],[data-satin-tab-bottom-accessory],[data-satin-search],[data-satin-scroll-indicator-track],[data-satin-scroll-indicator-thumb],[data-satin-role="chrome"]:not([data-satin-root])'
     const damage = (record: MutationRecord) => {
       const target = record.target instanceof Element ? record.target : record.target.parentElement
-      return !!target && !target.closest(presentation)
+      return !!target && !target.closest(presentation) && !movesOwnGlass(record, target)
     }
+    // The launch reveal changes which planes are visible (hidden panes count as visible under a hidden root).
+    const root = scene.closest('[data-satin-root]')
     this.observer = new MutationObserver(records => {
+      let launchChanged = false
       for (const record of records) {
+        if (
+          record.type === 'attributes' &&
+          record.attributeName === 'data-satin-launch' &&
+          record.target === root
+        ) {
+          // Revealing the launch root can narrow which panes are visible without repainting
+          // already-captured plane content: re-run plane discovery via schedulePrepare instead
+          // of damaging every plane under root (eliminates the duplicate full recapture at reveal+2 ms).
+          launchChanged = true
+          continue
+        }
         if (!damage(record)) continue
         // A removed node has no current box. Conservatively damage its former plane.
         this.queueMutationDamage(record)
       }
+      if (launchChanged) this.schedulePrepare('launch-reveal')
     })
-    // The launch reveal changes which planes are visible (hidden panes count as visible under a hidden root).
-    const root = scene.closest('[data-satin-root]')
     // The keyboard's motion flag is the root's: a preparation deferred during it runs as it ends.
     if (root)
       this.observer.observe(root, {
@@ -678,11 +854,14 @@ export class ProductionGlassRuntime {
       subtree: true,
       characterData: true,
       attributes: true,
+      attributeOldValue: true,
       attributeFilter: [
         'class',
         'style',
         'src',
         'hidden',
+        // Measured: a concealed Image paints no artwork until this attribute goes (paintedImage).
+        'data-satin-image-concealed',
         'data-satin-covered',
         'data-satin-sidebar-hidden',
         'data-satin-transition-active',
@@ -698,7 +877,7 @@ export class ProductionGlassRuntime {
           record =>
             (record.target instanceof Element &&
               record.target.matches(
-                '[data-satin-scroll-edge],[data-satin-navigation-edge-host]',
+                "[data-satin-scroll-edge],[data-satin-navigation-edge-host],[data-satin-section-header='true']",
               )) ||
             record.type === 'childList',
         )
@@ -713,12 +892,40 @@ export class ProductionGlassRuntime {
         'style',
         'data-satin-scroll-edge-visible',
         'data-satin-scroll-edge-yielded',
+        'data-satin-section-header-pinned',
       ],
     })
     this.unsubscribeScrollJump = onScrollJump((element, top) =>
       top <= 0 ? this.prepareScrollToTop(element as HTMLElement) : undefined,
     )
-    this.resize = new ResizeObserver(() => this.schedulePrepare())
+    window.addEventListener('resize', this.viewportResized)
+    const initialRect = host.getBoundingClientRect()
+    let lastBorderWidth = initialRect.width
+    let lastBorderHeight = initialRect.height
+    let lastContentWidth: number | undefined
+    let lastContentHeight: number | undefined
+    this.resize = new ResizeObserver(entries => {
+      invalidateLayoutViewportCache()
+      this.viewportResized()
+      const entry = entries[entries.length - 1]
+      const border = entry?.borderBoxSize?.[0]
+      const rect = border ? undefined : host.getBoundingClientRect()
+      const borderWidth = border?.inlineSize ?? rect!.width
+      const borderHeight = border?.blockSize ?? rect!.height
+      const content = entry?.contentRect
+      const borderChanged = borderWidth !== lastBorderWidth || borderHeight !== lastBorderHeight
+      const contentChanged =
+        content !== undefined &&
+        lastContentWidth !== undefined &&
+        (content.width !== lastContentWidth || content.height !== lastContentHeight)
+      lastBorderWidth = borderWidth
+      lastBorderHeight = borderHeight
+      if (content !== undefined) {
+        lastContentWidth = content.width
+        lastContentHeight = content.height
+      }
+      if (borderChanged || contentChanged) this.schedulePrepare('host-resize')
+    })
     this.resize.observe(host)
     // Scroll-idle hold: only scrolling inside this scene (its planes, its scroller) defers captures.
     this.scrollScopes = [...new Set([scene, this.options.elements.scroller])]
@@ -807,15 +1014,24 @@ export class ProductionGlassRuntime {
   private searchGeometryWaiting = false
   searchGeometry = (event?: Event) => {
     if (this.searchGeometryWaiting) return
-    const sendCurrent = () => {
-      if (!this.attached) return
+    /** The drawer's backdrop offset, when the scroller's own scroll does not already carry it. */
+    const drawerOffset = () => {
       const id = this.scrollerPlane
       const entry = id ? this.planes.get(id) : undefined
-      if (!id || !entry?.searchAnchor) return
+      if (!id || !entry?.searchAnchor) return undefined
       const y = searchBackdropScroll(entry.host, entry.searchAnchor)
-      if (!event && y === entry.host.scrollTop) return
-      this.fire({ type: 'backdrop-scroll', id, x: entry.host.scrollLeft, y })
+      if (!event && y === entry.host.scrollTop) return undefined
+      return { id, x: entry.host.scrollLeft, y }
     }
+    const sendCurrent = () => {
+      if (!this.attached) return
+      const offset = drawerOffset()
+      if (offset) this.fire({ type: 'backdrop-scroll', ...offset })
+    }
+    // Called for every scroll: with no drawer offset to send, there is no coverage to check
+    // (that check measures every region). Glass that moves with a scroll checks its own
+    // coverage before its new viewport is sent (RegionBridge.updateViewport).
+    if (!event && !drawerOffset()) return
     // The drawer moves captured content without a DOM scroll. That changes the rows
     // every stationary glass region samples just as a presenter move does.
     const covering = this.coverFor(() => this.appRegions.sampleRects())
@@ -831,44 +1047,22 @@ export class ProductionGlassRuntime {
         this.fail('search backdrop coverage', error)
       })
   }
-  private minimizePointer?: number
-  private begin = (event: PointerEvent) => {
-    this.minimizePointer = event.pointerId
-    this.minimize.beginGesture(this.options.elements.scroller.scrollTop)
-  }
-  private endContact = (event: PointerEvent) => {
-    if (event.pointerId !== this.minimizePointer) return
-    this.minimizePointer = undefined
-    this.minimize.endContact(this.options.elements.scroller.scrollTop)
-  }
-  private endScrollGesture = () => {
-    this.minimizePointer = undefined
-    this.minimize.endGesture()
-  }
   /** Lag trace: numbers this scroller's scroll events (the worker reports which one each frame used). */
   private scrollSequence = 0
+  /** The scroller's offset in the last source-scroll message. */
+  private postedScroll = { top: NaN, left: NaN }
   private scroll = (event?: Event, snapshot?: NativeScrollSnapshot) => {
     const traced = lagTraceEnabled()
     const started = traced ? glassNow() : 0
     const host = this.options.elements.scroller
     const top = snapshot?.top ?? host.scrollTop
     const left = snapshot?.left ?? host.scrollLeft
-    const scrollRange = snapshot
-      ? snapshot.contentHeight - snapshot.height
-      : host.scrollHeight - host.clientHeight
     if (this.scrollerPlane) this.followWindow(this.scrollerPlane, host)
-    const trigger = this.triggerValues(top)
+    this.postScroll(top, left)
     const triggerDone = traced ? glassNow() : 0
-    this.fire({
-      type: 'source-scroll',
-      y: top,
-      trigger,
-      layer: this.scrollerPlane,
-      x: left,
-      ...(traced ? { sequence: ++this.scrollSequence } : {}),
-    })
     this.searchGeometry()
-    const direction = this.minimize.observe(top, scrollRange, this.options.geometry.tabBarPlacement)
+    const direction =
+      snapshot && this.minimize.observe(host, snapshot, this.options.geometry.tabBarPlacement)
     if (direction) this.minimizeTrack(direction)
     if (traced)
       lagMark({
@@ -884,19 +1078,41 @@ export class ProductionGlassRuntime {
         },
       })
   }
-  /** Each plane host's last scroll offset, when it was read and the speed between the last two. */
-  private scrollSpeeds = new WeakMap<HTMLElement, { top: number; at: number; velocity: number }>()
+  /** Give the renderer the scroller's offset (and the trigger's ink at it). */
+  private postScroll(top: number, left: number) {
+    // While a tab switch prepares in the background, the outgoing tab's planes are still live
+    // on the renderer; a layout/restoration scroll on the hidden incoming scroller must not
+    // move the outgoing backdrop. The incoming offset is sent atomically in prepareRevision.
+    if (this.contentSwitchPending) return
+    this.postedScroll = { top, left }
+    this.fire({
+      type: 'source-scroll',
+      y: top,
+      trigger: this.triggerValues(top),
+      layer: this.scrollerPlane,
+      x: left,
+      ...(lagTraceEnabled() ? { sequence: ++this.scrollSequence } : {}),
+    })
+  }
+  /** Each plane host's last scroll offset, when it was read, its speed, and the scroll events of
+   * the last SCROLL_SPEED_SPAN_MS it is measured over. */
+  private scrollSpeeds = new WeakMap<
+    HTMLElement,
+    { top: number; at: number; velocity: number; samples: { top: number; at: number }[] }
+  >()
   /** Record a scroll of `host`; returns its speed in points per second (signed, 0 when stale). */
   private scrollSpeed(host: HTMLElement) {
     const at = performance.now()
     const top = host.scrollTop
     const last = this.scrollSpeeds.get(host)
-    const elapsed = last ? at - last.at : Infinity
-    const velocity =
-      last && elapsed > 0 && elapsed < SCROLL_SPEED_STALE_MS
-        ? ((top - last.top) / elapsed) * 1000
-        : 0
-    this.scrollSpeeds.set(host, { top, at, velocity })
+    const fresh = !!last && at - last.at < SCROLL_SPEED_STALE_MS
+    const samples = fresh ? last.samples : []
+    while (samples.length > 1 && at - samples[1].at >= SCROLL_SPEED_SPAN_MS) samples.shift()
+    const oldest = samples[0]
+    const elapsed = oldest ? at - oldest.at : 0
+    const velocity = elapsed > 0 ? ((top - oldest.top) / elapsed) * 1000 : 0
+    samples.push({ top, at })
+    this.scrollSpeeds.set(host, { top, at, velocity, samples })
     return velocity
   }
   /** Planes whose entry window may grow at the next preparation (the scene has been idle). */
@@ -922,11 +1138,22 @@ export class ProductionGlassRuntime {
     const last = this.scrollSpeeds.get(host)
     const moving = last && performance.now() - last.at < SCROLL_SPEED_STALE_MS
     const captureDemand = this.captureDemand
+    // Tiles are kept from the installed capture's staged bands (document-owned) or canvas (worker).
+    const drawable =
+      !!installed?.tiles &&
+      this.planeCanvases.get(id)?.signature === installed.signature &&
+      (!this.client?.documentOwned || this.planeImages.has(id)) &&
+      !installed.signature.startsWith('pending:')
     return {
       current: held ? (held.window ?? 'full') : undefined,
       bands: held?.bands,
       grow: this.growPlanes.has(id),
       velocity: moving ? last.velocity : 0,
+      ...(drawable ? { tiles: installed.tiles } : {}),
+      damaged: this.damaged.has(id),
+      fonts: this.fontGeneration,
+      text,
+      unavailable: this.photoRecovery.unavailable(id),
       // A plane that does not scroll is captured for the rows its glass samples.
       ...(host.scrollHeight <= host.clientHeight + 0.5 &&
       !host.closest('[data-satin-keyboard-carrier]')
@@ -937,7 +1164,7 @@ export class ProductionGlassRuntime {
               get rects() {
                 return captureDemand?.() ?? []
               },
-              covered: beneathPresentation(host),
+              covered: beneathPresentation(host) || enteringPresentation(host),
               damaged: !held || this.damaged.has(id),
             },
           }
@@ -949,7 +1176,13 @@ export class ProductionGlassRuntime {
    * within the shared visible readiness budget, without authorizing an uncovered draw). */
   coverFor(sampled: () => readonly SampleRect[]) {
     // A whole settled capture may still be replaced by a cropped navigation atlas.
-    if (!this.navigationCoverage && ![...this.planes.values()].some(entry => entry.bands)) return
+    if (
+      !this.sourceViewportChanged &&
+      !this.navigationCoverage &&
+      !this.deferredContent?.size &&
+      ![...this.planes.values()].some(entry => entry.bands)
+    )
+      return
     const missing = this.uncoveredPlane(sampled())
     if (!missing) return
     const started = performance.now()
@@ -986,7 +1219,7 @@ export class ProductionGlassRuntime {
   }
   private prepareCoverage() {
     if (!this.navigationActive || !this.navigationState) {
-      this.schedulePrepare(false, true)
+      this.schedulePrepare('coverage-demand')
       return
     }
     // A settled-source capture cannot enlarge the active atlas. Serialize a new
@@ -1014,6 +1247,13 @@ export class ProductionGlassRuntime {
   }
   /** The first installed plane whose bands do not hold every row `rects` sample there. */
   private uncoveredPlane(rects: readonly SampleRect[]) {
+    // Existing rows can cover the sample numerically while holding artwork laid out at
+    // another size. Keep the last presented material until its replacement is ready.
+    if (this.sourceViewportChanged && !this.navigationActive) return 'resized backdrop'
+    // Content left out of the last capture is installed nowhere: glass that samples it waits.
+    for (const dialog of this.deferredContent ?? [])
+      if (dialog.isConnected && glassSamplesDialog(dialog, this.options.regions))
+        return 'deferred presentation content'
     for (const [id, entry] of this.planes) {
       const navigation = id === this.contentPlane ? this.navigationCoverage : undefined
       if ((!entry.bands && !navigation) || !entry.host.isConnected) continue
@@ -1065,7 +1305,7 @@ export class ProductionGlassRuntime {
     if (captureWindowExhausted(window, scrollTop, host.scrollHeight, velocity, viewport)) {
       if (!this.pendingRecentre) this.captureWindows.recentres++
       this.pendingRecentre = true
-      this.schedulePrepare(true, true)
+      this.schedulePrepare('window-recentre')
     }
   }
   private noteOutrun(
@@ -1128,7 +1368,7 @@ export class ProductionGlassRuntime {
     const id = this.planeIds.get(element)
     const entry = id ? this.planes.get(id) : undefined
     if (id && entry && this.attached && this.needsPinnedTop(id, entry))
-      this.schedulePrepare(true, true)
+      this.schedulePrepare('scroll-to-top')
     return undefined
   }
   private invalidatePinnedTops(ids: string[]) {
@@ -1146,6 +1386,25 @@ export class ProductionGlassRuntime {
     })
   }
   private queueMutationDamage(record: MutationRecord) {
+    if (
+      record.type === 'attributes' &&
+      record.attributeName === 'style' &&
+      record.target instanceof HTMLElement &&
+      record.target.matches("[data-satin-section-header='true']")
+    ) {
+      const stripReach = (style: string) =>
+        style
+          .replace(/(?:^|;)\s*--satin-pinned-header-reach\s*:[^;]*/gi, '')
+          .replace(/;+/g, ';')
+          .replace(/^;|;$/g, '')
+          .replace(/\s/g, '')
+      // Pinned plain-list section header reach is scroll-edge presentation rendered on the GPU
+      // (scrollEdgeBackdrop.ts), not backdrop page content; skip full-plane damage when only it changes.
+      if (
+        stripReach(record.oldValue ?? '') === stripReach(record.target.getAttribute('style') ?? '')
+      )
+        return
+    }
     // textContent replaces text children inside a live element. Its box is still available;
     // treating those records as detached elements defeats spatial damage filtering.
     const replacesText =
@@ -1162,31 +1421,45 @@ export class ProductionGlassRuntime {
     }
   }
   /** Coalesce mutation records and image loads before reading layout, once per target per frame. */
-  private queueSourceDamage(target: Node, removed = false) {
+  private queueSourceDamage(target: Node, removed = false, unseen = false) {
     const element = target instanceof Element ? target : target.parentElement
     const key = element ?? target
     this.pendingDamage.set(key, removed || this.pendingDamage.get(key) === true)
+    if (unseen) (this.pendingUnseenDamage ??= new Set()).add(key)
     if (this.damageFrame) return
     this.damageFrame = requestAnimationFrame(() => {
       this.damageFrame = 0
-      const damageStarted = glassNow()
-      const pending = this.pendingDamage
-      this.pendingDamage = new Map()
-      const boxes = new Map<Element, DOMRect>()
-      const styles = new Map<Element, CSSStyleDeclaration>()
-      const pins = new Set<string>()
-      let damaged = false
-      for (const [node, removed] of pending) {
-        damaged = this.damageSource(node, removed, boxes, styles, pins) || damaged
-      }
-      if (pins.size) this.invalidatePinnedTops([...pins])
-      glassTiming(
-        'source-damage',
-        damageStarted,
-        () => `targets=${pending.size}, pins=${pins.size}`,
-      )
-      if (damaged) this.schedulePrepare()
+      if (this.applySourceDamage()) this.schedulePrepare('dom-damage')
     })
+  }
+  /** A presentation waiting for its first capture finishes its layout just before it (its
+   * measured insets and title heights). Applied after that capture, the same damage marked the
+   * planes it had just taken, and they were captured again before the presentation could move.
+   * Other preparations keep the damage for the next frame: folded in, it put a capture before a
+   * confirmation dialog's reveal that otherwise follows it (Chats, 45 ms to 97 ms). */
+  flushSourceDamage() {
+    if (!this.damageFrame || !presentationAwaitingSource()) return
+    cancelAnimationFrame(this.damageFrame)
+    this.damageFrame = 0
+    this.applySourceDamage()
+  }
+  /** Mark the planes the queued damage changes. Returns whether any plane was damaged. */
+  private applySourceDamage() {
+    const damageStarted = glassNow()
+    const pending = this.pendingDamage
+    const unseen = this.pendingUnseenDamage ?? new Set<Node>()
+    this.pendingDamage = new Map()
+    this.pendingUnseenDamage = new Set()
+    const boxes = new Map<Element, DOMRect>()
+    const styles = new Map<Element, CSSStyleDeclaration>()
+    const pins = new Set<string>()
+    let damaged = false
+    for (const [node, removed] of pending) {
+      damaged = this.damageSource(node, removed, boxes, styles, pins, unseen.has(node)) || damaged
+    }
+    if (pins.size) this.invalidatePinnedTops([...pins])
+    glassTiming('source-damage', damageStarted, () => `targets=${pending.size}, pins=${pins.size}`)
+    return damaged
   }
   /** Skip only proven downstream damage. Above-window reflow can change every captured row. */
   damageSource(
@@ -1195,6 +1468,7 @@ export class ProductionGlassRuntime {
     boxes = new Map<Element, DOMRect>(),
     styles = new Map<Element, CSSStyleDeclaration>(),
     pendingPins?: Set<string>,
+    unseen = false,
   ) {
     this.resident.damage(target)
     const element = target instanceof Element ? target : target.parentElement
@@ -1327,14 +1601,15 @@ export class ProductionGlassRuntime {
     }
     for (const id of affected) {
       this.photoRecovery.damage(id, target)
-      this.markPlaneDamaged(id)
+      this.markPlaneDamaged(id, unseen)
     }
     // The frame batch detaches each affected pin once, including provisional pins.
     if (!pendingPins && pins.size) this.invalidatePinnedTops([...pins])
     return affected.size > 0
   }
-  private markPlaneDamaged(id: string) {
+  private markPlaneDamaged(id: string, unseen = false) {
     this.damaged.add(id)
+    if (unseen) (this.unseenDamage ??= new Set()).add(id)
     this.damageGenerations.set(id, (this.damageGenerations.get(id) ?? 0) + 1)
   }
   /** Release both committed pins and slots left behind by an interrupted preparation. */
@@ -1382,11 +1657,11 @@ export class ProductionGlassRuntime {
       if (this.windowCanGrow(entry) || this.needsPinnedTop(id, entry)) this.growPlanes.add(id)
     if (!this.growPlanes.size) return
     this.captureWindows.grows++
-    this.schedulePrepare()
+    this.schedulePrepare('window-grow')
   }
   private loadTarget?: HTMLElement
   private sourceLoaded = (event: Event) => {
-    if (event.target instanceof Node) this.queueSourceDamage(event.target)
+    if (event.target instanceof Node) this.queueSourceDamage(event.target, false, true)
   }
   /** Post the bars' scroll edges when their strength or visibility changes (one message per frame at most). */
   scheduleEdges(
@@ -1440,6 +1715,21 @@ export class ProductionGlassRuntime {
     if (this.lifecycleHidden) {
       clearTimeout(this.growTimer)
       this.growTimer = 0
+      clearTimeout(this.scrollIdle)
+      this.scrollIdle = 0
+      if (this.deferredPrepareReason) {
+        if (PREPARE_POLICY[this.deferredPrepareReason].urgency === 'urgent') {
+          this.pendingPrepareReason = mergePrepareReason(
+            this.pendingPrepareReason,
+            this.deferredPrepareReason,
+          )
+        }
+        this.deferredPrepareReason = undefined
+      }
+      // A capture waiting for the end of a frame would be throttled while hidden and keep the
+      // resumed page from scheduling its own.
+      clearTimeout(this.prepareAfterFrame)
+      this.prepareAfterFrame = undefined
       this.lifecycleCounts.hidden++
       // Nothing moves across a suspension: the tab bar's minimize transaction and the bottom
       // accessory's run end at their committed layout now (the renderer settles its tracks
@@ -1476,7 +1766,7 @@ export class ProductionGlassRuntime {
     this.resumeFrame = requestAnimationFrame(() => {
       this.resumeFrame = requestAnimationFrame(() => {
         this.resumeFrame = 0
-        this.schedulePrepare()
+        this.schedulePrepare('visibility-resume')
       })
     })
   }
@@ -1509,10 +1799,11 @@ export class ProductionGlassRuntime {
   }
   /** A source change during tab-bar minimize/restore is applied when the motion finishes
    * (its track schedules a preparation): reinstalling every surface mid-motion stalled worker frames. */
-  schedulePrepare(afterMinimize = false, windowRecentre = false) {
-    if (!afterMinimize && (this.minimizeDom?.active || this.padSearch?.active)) return
+  schedulePrepare(reason: PrepareReason) {
+    if (this.initialPreparePending) return
+    const { bypassMinimize, bypassScrollHold } = PREPARE_POLICY[reason]
+    if (!bypassMinimize && (this.minimizeDom?.active || this.padSearch?.active)) return
     if (
-      this.prepareFrame ||
       this.resumeFrame ||
       !this.attached ||
       document.hidden ||
@@ -1520,34 +1811,233 @@ export class ProductionGlassRuntime {
       this.navigationActive
     )
       return
-    if (!windowRecentre && sceneInMotion(this.options.elements?.scroller)) {
+    if (this.prepareFrame || this.prepareAfterFrame !== undefined) {
+      this.pendingPrepareReason = mergePrepareReason(this.pendingPrepareReason, reason)
+      return
+    }
+    if (this.installAfterMorph) {
+      if (menuClosing()) return glassTiming('prepare-deferred-motion')
+      this.installAfterMorph = false
+    }
+    if (
+      !bypassScrollHold &&
+      sceneInMotion(this.options.elements?.scroller, this.heldPresentationCapture())
+    ) {
       glassTiming('prepare-deferred-motion')
       return
     }
-    // Scrolling: a capture (tens of ms of raster, readback and upload) would land in the scroll's
-    // frames. Planes follow scroll on the GPU; damage from the gesture (a row's press highlight,
-    // a scroll-driven style) is captured once scrolling has been idle for SCROLL_IDLE_MS.
-    const sinceScroll = performance.now() - this.lastScrollAt
+    const prepare = () =>
+      this.prepare(reason).catch(error => this.fail('source preparation', error))
+    // The resized page is already laying out its regions against new artwork. A scroll
+    // acknowledgement or another frame at the previous size cannot cover that demand.
+    if (this.sourceViewportChanged && !bypassScrollHold && !presentationAwaitingSource()) {
+      clearTimeout(this.scrollIdle)
+      this.scrollIdle = 0
+      if (this.deferredPrepareReason) {
+        if (PREPARE_POLICY[this.deferredPrepareReason].urgency === 'urgent') {
+          this.pendingPrepareReason = mergePrepareReason(
+            this.pendingPrepareReason,
+            this.deferredPrepareReason,
+          )
+        }
+        this.deferredPrepareReason = undefined
+      }
+      this.pendingPrepareReason = mergePrepareReason(this.pendingPrepareReason, reason)
+      void prepare()
+      return
+    }
+    // Scrolling and fresh touch contact share SCROLL_IDLE_MS: planes follow scroll on the GPU,
+    // and optional background captures stay out of the first 150 ms of a touch while never
+    // remaining stale past SCROLL_IDLE_MS under a resting finger. Held presentations are exempt
+    // from touch contact so a sheet opening on press never waits 150 ms.
+    const now = performance.now()
+    const sinceScroll = now - this.lastScrollAt
+    const sinceContact = presentationAwaitingSource() ? Infinity : now - this.lastContactAt
+    const sinceActivity = Math.min(sinceScroll, sinceContact)
     // The pending tab still shows its outgoing frame. Its layout/scroll restoration
     // cannot defer the source that admits the destination by another idle interval.
-    if (!windowRecentre && this.contentInstall === undefined && sinceScroll < SCROLL_IDLE_MS) {
+    if (
+      !bypassScrollHold &&
+      this.contentInstall === undefined &&
+      !this.contentSwitchPending &&
+      sinceActivity < SCROLL_IDLE_MS
+    ) {
       clearTimeout(this.scrollIdle)
+      this.deferredPrepareReason = mergePrepareReason(this.deferredPrepareReason, reason)
       this.scrollIdle = setTimeout(
-        () => this.schedulePrepare(afterMinimize),
-        SCROLL_IDLE_MS - sinceScroll + 5,
+        () => this.schedulePrepare(reason),
+        SCROLL_IDLE_MS - sinceActivity + 5,
       ) as unknown as number
       glassTiming('prepare-deferred-scroll')
       return
     }
+    // Clear any superseded idle retry; if prepareFrame later drops for sceneInMotion, the
+    // motion-end attribute observer reschedules preparation as before.
+    clearTimeout(this.scrollIdle)
+    this.scrollIdle = 0
+    if (this.deferredPrepareReason) {
+      this.pendingPrepareReason = mergePrepareReason(
+        this.pendingPrepareReason,
+        this.deferredPrepareReason,
+      )
+      this.deferredPrepareReason = undefined
+    }
+    this.pendingPrepareReason = mergePrepareReason(this.pendingPrepareReason, reason)
     const requested = lagTraceEnabled() ? glassNow() : 0
+    const run = () => {
+      if (lagTraceEnabled()) glassTiming('prepare-frame-wait', requested)
+      void prepare()
+    }
+    const clearStaleBackground = () => {
+      if (
+        this.pendingPrepareReason &&
+        PREPARE_POLICY[this.pendingPrepareReason].urgency === 'background'
+      )
+        this.pendingPrepareReason = undefined
+    }
     this.prepareFrame = requestAnimationFrame(() => {
       this.prepareFrame = 0
       // A menu can start after damage queued this frame. Keep its morph clear of
       // optional captures, while still admitting a capture required for coverage.
-      if (!windowRecentre && sceneInMotion(this.options.elements?.scroller)) return
-      if (lagTraceEnabled()) glassTiming('prepare-frame-wait', requested)
-      void this.prepare().catch(error => this.fail('source preparation', error))
+      if (
+        !bypassScrollHold &&
+        sceneInMotion(this.options.elements?.scroller, this.heldPresentationCapture())
+      ) {
+        clearStaleBackground()
+        return
+      }
+      // A presentation finishes its first layout in this frame's ResizeObserver callbacks: its
+      // content measured itself before the dialog was shown (row separator insets, a title's
+      // height) and corrects that now. Captured here, before those callbacks, it was captured a
+      // second time for that damage, and its motion waited for both (Lab sheet, 40 ms on Catalyst).
+      // A capture for coverage or a list's window waits for it too: it confirms the hold, and the
+      // presentation would show at its uncorrected layout.
+      const held = presentationAwaitingSource()
+      if (!held) this.menuHandoffFrames = 0
+      if (bypassScrollHold && !held && !this.contentSwitchPending) {
+        if (lagTraceEnabled()) glassTiming('prepare-frame-wait', requested)
+        // One capture waits for a drawn offset at a time; the window it plans is the latest.
+        if (!this.scrollWaiting) void this.whenScrollDrawn(prepare)
+        return
+      }
+      if (!held) return run()
+      // A menu item's presentation: the menu hands its rows to glass in the frames after the tap
+      // (their ink is captured and uploaded; 24-28 ms frames in Music on Catalyst). This capture
+      // in the first of them made it 32-34 ms. It starts once those frames have passed.
+      const waited = this.menuHandoffFrames ?? 0
+      if (menuMorphing() && waited < MENU_HANDOFF_FRAMES) {
+        this.menuHandoffFrames = waited + 1
+        this.prepareAfterFrame = setTimeout(() => {
+          this.prepareAfterFrame = undefined
+          this.schedulePrepare(reason)
+        }) as unknown as number
+        return
+      }
+      this.menuHandoffFrames = 0
+      const scrolledAt = this.lastScrollAt
+      this.prepareAfterFrame = setTimeout(() => {
+        this.prepareAfterFrame = undefined
+        // The task can run a frame or more later (React's own tasks come first). What was true
+        // when the frame was requested is checked again: a scroll or a motion that started since
+        // defers this capture as it would have deferred the request.
+        // A scroll that moved the list's window meanwhile asked for a capture and was turned away
+        // by this timer; its request (`pendingRecentre`) is made again here.
+        if (this.lastScrollAt !== scrolledAt) {
+          const retryReason: PrepareReason = this.pendingRecentre
+            ? 'window-recentre'
+            : bypassMinimize
+              ? 'post-minimize'
+              : 'coalesced-followup'
+          return this.schedulePrepare(retryReason)
+        }
+        if (
+          !bypassScrollHold &&
+          sceneInMotion(this.options.elements?.scroller, this.heldPresentationCapture())
+        ) {
+          clearStaleBackground()
+          return
+        }
+        run()
+      }) as unknown as number
     })
+  }
+  /** Frames a held presentation's capture has waited for a menu's row handoff (schedulePrepare). */
+  private menuHandoffFrames = 0
+  /** A preparation was dropped because it would have installed planes under a menu morph
+   * (productionPrepare.ts, installsUnderMorph): every preparation waits for the close to end, and
+   * the first one after it does that work. */
+  installAfterMorph = false
+  /** A preparation waiting for the end of the current frame (schedulePrepare). */
+  private prepareAfterFrame?: number
+  /** Whether a preparation reinstalls chrome surfaces: the tab bar or the chrome menu (currentSpecs). */
+  chromeSurfaces() {
+    return this.options.geometry?.tabBarSelectedIndex !== undefined || !!this.options.menuEnabled
+  }
+  /** A capture that a scroll asked for (a window that moved) starts only at an offset the
+   * renderer has drawn. Its measure and paint are synchronous (tens of ms): started at an offset
+   * the renderer had not drawn, glass kept that older offset over content the compositor had
+   * already moved, until the capture landed. Each round gives the renderer the list's current
+   * offset (a scroll event fires only at the next rendering update), waits until a submitted frame
+   * has drawn it (`frame-drawn`), and then, after that frame, starts the capture in the same task
+   * in which it finds the list still at that offset. A list that moved during the wait is still
+   * moving: it is captured at once (traced as unpaired), since glass is a frame behind a moving
+   * list in any case and the window cannot wait for it to stop. An offset the renderer could not
+   * draw is asked for again, SCROLL_DRAWN_ROUNDS times in all. */
+  private scrollWaiting = false
+  private async whenScrollDrawn(start: () => unknown) {
+    this.scrollWaiting = true
+    try {
+      await this.untilScrollDrawn()
+    } finally {
+      this.scrollWaiting = false
+    }
+    start()
+  }
+  private async untilScrollDrawn() {
+    const requested = glassNow()
+    const scroller = this.options.elements?.scroller
+    for (let round = 1; scroller && round <= SCROLL_DRAWN_ROUNDS; round++) {
+      const top = scroller.scrollTop
+      const left = scroller.scrollLeft
+      if (top !== this.postedScroll.top || left !== this.postedScroll.left) {
+        this.postScroll(top, left)
+        this.searchGeometry()
+      }
+      const drawn = await this.scrollDrawn(top)
+      await afterThisTask()
+      const moved = scroller.scrollTop !== top || scroller.scrollLeft !== left
+      if (drawn && !moved) {
+        if (lagTraceEnabled()) glassTiming('prepare-scroll-drawn', requested, `round ${round}`)
+        return
+      }
+      // Still moving: its glass is a frame behind it whenever the capture starts.
+      if (moved) break
+    }
+    glassTiming('prepare-scroll-unpaired', requested)
+  }
+  /** Whether the renderer has submitted a frame that drew the content scroller at `top`. A renderer
+   * that does not answer in time has not. */
+  private async scrollDrawn(top: number) {
+    let timer = 0
+    const reply = await Promise.race([
+      this.send({ type: 'frame-drawn', y: top }).catch(() => undefined),
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(resolve, SCROLL_DRAWN_LIMIT_MS) as unknown as number
+      }),
+    ])
+    clearTimeout(timer)
+    return (reply as { drawn?: boolean } | undefined)?.drawn === true
+  }
+  /** Whether the capture that releases a held presentation may run while a menu morphs.
+   * Without chrome surfaces it may: the capture fits beside the morph (Chats' About sheet). With
+   * them (a tab bar) it may when it installs no new plane: the presentation's content is left out
+   * when no glass samples it (heldContent.ts). Content that glass does sample would install a plane
+   * set mid-morph, which reinstalls the tab bar and parks the morph's regions until their scene
+   * follows (Music: the close took 1,585 ms instead of 906 and its trigger had no glass meanwhile):
+   * that capture still waits for the morph to end. */
+  private heldPresentationCapture() {
+    if (!presentationAwaitingSource()) return false
+    return !this.chromeSurfaces() || !heldContentSampled(this.options.regions)
   }
   currentSpecs() {
     return this.restMenu(
@@ -1626,30 +2116,63 @@ export class ProductionGlassRuntime {
     return ++this.transportRevision
   }
   /** One preparation at a time (productionPrepare.ts). */
-  private prepare() {
-    return prepareSources(this)
+  private prepare(reason: PrepareReason = 'attach') {
+    return prepareSources(this, reason)
   }
   /** Diagnostic: the installed capture's extent and its colour at viewport row `y` (CSS px, x centre). */
   private sourceProbe(y: number) {
-    const canvas = this.planeCanvases.get(this.contentPlane ?? '')?.canvas ?? this.sourceCanvas
+    const planeId = this.contentPlane ?? ''
     const resolution = devicePixelRatio
     const top = this.options.elements.contentHost.getBoundingClientRect().top
     const row = Math.round((y + this.options.elements.scroller.scrollTop) * resolution)
+    const image = this.planeImages.get(planeId)
+    if (image) {
+      const x = Math.floor(image.width / 2)
+      let pixel: number[] | null = null
+      if (row >= 0 && row < image.height) {
+        const bands = takeSourceBands(image)
+        if (bands) {
+          const band = bands.find(entry => row >= entry.row && row < entry.row + entry.rows)
+          if (band) {
+            const at = ((row - band.row) * image.width + x) * 4
+            pixel = [...band.bytes.subarray(at, at + 4)]
+          }
+        } else {
+          const bytes = peekSourcePixels(image)
+          if (bytes) {
+            const at = (row * image.width + x) * 4
+            pixel = [...bytes.subarray(at, at + 4)]
+          }
+        }
+      }
+      return {
+        installed: this.installedSource?.key,
+        hostTop: top,
+        width: image.width / resolution,
+        height: image.height / resolution,
+        row,
+        pixel,
+      }
+    }
+    const entry = this.planeCanvases.get(planeId)
+    const canvas = entry?.canvas ?? this.sourceCanvas
+    const scale = entry?.scale ?? resolution
+    const scaledRow = Math.round((y + this.options.elements.scroller.scrollTop) * scale)
     const ctx = canvas.getContext('2d')
     const pixel =
-      ctx && row >= 0 && row < canvas.height
-        ? [...ctx.getImageData(Math.floor(canvas.width / 2), row, 1, 1).data]
+      ctx && scaledRow >= 0 && scaledRow < canvas.height
+        ? [...ctx.getImageData(Math.floor(canvas.width / 2), scaledRow, 1, 1).data]
         : null
     return {
       installed: this.installedSource?.key,
       hostTop: top,
-      width: canvas.width / resolution,
-      height: canvas.height / resolution,
-      row,
+      width: canvas.width / scale,
+      height: canvas.height / scale,
+      row: scaledRow,
       pixel,
     }
   }
-  triggerValues(scroll: number) {
+  triggerValues(scroll: number, cause = 'scroll-trigger') {
     const spec = this.currentSpecs().find(candidate => candidate.id === 'right')
     if (!spec || !this.context) return
     const context = this.context.sample(
@@ -1659,6 +2182,7 @@ export class ProductionGlassRuntime {
       scroll,
       scroll + this.options.geometry.height,
     )
+    flushMaterialRowTiming(this.context, cause)
     if (!context) return
     const appearance = this.options.appearance
     const regime = regularTriggerRegime(context.luminance, appearance)
@@ -1732,7 +2256,7 @@ export class ProductionGlassRuntime {
       duration,
       specs,
     })
-    this.schedulePrepare()
+    this.schedulePrepare('menu-surface')
     return false
   }
   menuTrackSince(id: 'right' | 'region:bar-trigger', since: number) {
@@ -1740,6 +2264,8 @@ export class ProductionGlassRuntime {
     return track && track.epoch + track.duration >= since ? track : undefined
   }
   tabInput(event: 'down' | 'move' | 'up' | 'select' | 'reset', index: number, cancelled = false) {
+    if (lagTraceEnabled() && event !== 'move')
+      lagMark({ stage: 'tab-input', at: glassNow(), values: { event, index, cancelled } })
     this.fire({
       type: 'tab-input',
       event,
@@ -1819,14 +2345,17 @@ export class ProductionGlassRuntime {
     const track = this.minimizeDom.start(direction, spec, path)
     this.track('dock', track.specs, track.duration, track.at)
     void track.finished.then(() => {
-      if (performance.now() >= track.at + track.duration - 50) this.schedulePrepare(true)
+      if (performance.now() >= track.at + track.duration - 50) this.schedulePrepare('post-minimize')
     })
   }
   restoreMinimizingTabBar(path: RestorePath = 'tap') {
-    if (!this.minimize.compact) return false
-    this.minimize.restore(this.options.elements.scroller.scrollTop)
+    if (!this.minimize.restore()) return false
     this.minimizeTrack('restore', path)
     return true
+  }
+  setTabBarMinimizeBehavior(behavior: TabBarMinimizeBehavior | undefined) {
+    const direction = this.minimize.setBehavior(behavior)
+    if (direction) this.minimizeTrack(direction)
   }
   private navigation(state: NavigationGlassState) {
     this.navigationState = state
@@ -1857,14 +2386,16 @@ export class ProductionGlassRuntime {
           if (region) this.fire({ type: 'region-spec', id: region, spec })
         }
         void track.finished.then(() => {
-          if (!this.padSearch?.active) this.schedulePrepare(true)
+          if (!this.padSearch?.active) this.schedulePrepare('post-pad-search')
         })
         return
       }
     }
     if (previous.tabBarPlacement !== this.options.geometry.tabBarPlacement) {
-      this.minimize.rebase(this.options.elements.scroller.scrollTop)
-      if (this.options.geometry.tabBarPlacement === 'top') this.restoreMinimizingTabBar()
+      const direction = this.minimize.setPlacement(
+        this.options.geometry.tabBarPlacement ?? 'bottom',
+      )
+      if (direction) this.minimizeTrack(direction)
     }
     if (
       JSON.stringify({ ...previous, tabBarSelectedIndex: 0 }) !==
@@ -1872,11 +2403,29 @@ export class ProductionGlassRuntime {
     ) {
       this.revision++
       this.mount()
-      this.schedulePrepare()
+      this.viewportResized()
+      this.viewportMaterial?.update(
+        this.options,
+        this.currentSpecs().find(spec => spec.id === 'dock'),
+      )
+      this.schedulePrepare('geometry-change')
     } else if (previous.tabBarSelectedIndex !== this.options.geometry.tabBarSelectedIndex) {
       // Async initialization can finish after tab restoration, without changing any dimensions.
       // Synchronize the worker's pill too, while retaining its in-flight selection motion.
       this.setTabSelection(this.options.geometry.tabBarSelectedIndex)
+    }
+  }
+  /** Clears a pending tab-switch deferral after an unrecoverable prepare failure so scroll
+   * tracking and non-tab region refreshes resume immediately. Guarded by switch generation so
+   * a failing older prepare cannot clear a newer tab switch's flags. */
+  releasePendingContentSwitch(generation?: number) {
+    if (generation !== undefined && generation !== this.contentSwitchGeneration) return
+    const wasPending = this.contentSwitchPending
+    this.contentSwitchPending = false
+    this.appRegions?.releaseContentHold?.()
+    if (wasPending) {
+      const scroller = this.options.elements?.scroller
+      if (scroller) this.postScroll(scroller.scrollTop, scroller.scrollLeft)
     }
   }
   retargetContent(scroller: HTMLDivElement, contentHost: HTMLDivElement) {
@@ -1885,13 +2434,13 @@ export class ProductionGlassRuntime {
       contentHost === this.options.elements.contentHost
     )
       return
-    if (
+    const switchingTab =
       scroller.closest('[data-satin-tab-panel]') !==
       this.options.elements.scroller.closest('[data-satin-tab-panel]')
-    ) {
-      this.contentInstall = this.nextTransport()
-      this.fire({ type: 'content-begin', revision: this.contentInstall })
-    }
+    if (switchingTab) this.contentSwitchGeneration++
+    // Preserve any still-pending switch across teardown(); defer `content-begin` until
+    // prepareRevision reaches its atomic GPU commit so the tab bar thumb holds 60 fps.
+    const deferContent = switchingTab || this.contentSwitchPending
     // Only the content changed: the tab bar keeps its minimize state and running motion. Disposing
     // the DOM minimize here cancelled the tab ink's keyframes while the worker's capsule track ran
     // on (glass collapsed, icons left floating at their expanded positions).
@@ -1899,15 +2448,18 @@ export class ProductionGlassRuntime {
     const minimizeDom = this.minimizeDom
     this.minimizeDom = undefined
     this.teardown()
+    this.contentSwitchPending = deferContent
     this.minimize = minimize
-    minimize.rebase(scroller.scrollTop)
     this.options = {
       ...this.options,
       elements: { ...this.options.elements, scroller, contentHost },
     }
     this.attached = true
-    this.bind(minimizeDom)
-    this.schedulePrepare()
+    this.bind(minimizeDom, {
+      deferRefresh: this.contentSwitchPending,
+      preserveForegrounds: true,
+    })
+    this.schedulePrepare('content-retarget')
     glassTiming(
       'retarget',
       glassNow(),
@@ -1930,18 +2482,18 @@ export class ProductionGlassRuntime {
       this.appRegions.setAppearance(appearance)
     }
     this.dropRetained()
-    this.schedulePrepare()
+    this.schedulePrepare('appearance-change')
   }
   commitAppearance(appearance: Appearance) {
     this.setAppearance(appearance)
   }
   setScroll(offset: number) {
-    this.options.elements.scroller.scrollTop = offset
+    setProgrammaticScrollTop(this.options.elements.scroller, offset)
     this.scroll()
   }
   setScreen(screen: ScreenId) {
     this.options = { ...this.options, screen }
-    this.schedulePrepare()
+    this.schedulePrepare('screen-change')
   }
   setMenuEnabled(enabled: boolean, _resetOwner = false) {
     this.options = { ...this.options, menuEnabled: enabled }
@@ -1956,7 +2508,7 @@ export class ProductionGlassRuntime {
         this.menuTracks.delete('region:bar-trigger')
       }
     }
-    this.schedulePrepare()
+    this.schedulePrepare('menu-surface')
   }
   regionDiagnostics() {
     return undefined
@@ -2029,6 +2581,7 @@ export class ProductionGlassRuntime {
     this.resumeFrame = 0
     this.preparedSignature = ''
     this.photoRecovery.dispose()
+    if (this.scratchCanvas) releaseCaptureCanvas(this.scratchCanvas)
     this.revision++
     this.navigationRevision++
     this.menuCancel()
@@ -2041,23 +2594,37 @@ export class ProductionGlassRuntime {
     this.unsubscribePresentationBackdrop = undefined
     this.unsubscribeRegionBackdrop?.()
     this.unsubscribeRegionBackdrop = undefined
+    this.unsubscribeContact?.()
+    this.unsubscribeContact = undefined
+    this.lastContactAt = -Infinity
     window.removeEventListener(KEYBOARD_CARRIER_MOTION, this.keyboardGeometry)
     window.removeEventListener(SCROLL_INSERTION_MOTION, this.keyboardGeometry)
     this.appRegions.unbind()
-    this.minimize = new TabMinimizeIntent()
+    this.contentSwitchPending = false
+    this.minimize.unbind()
+    // A rebind starts expanded but keeps the app's TabView option.
+    this.minimize = new TabBarMinimization(this.minimize.behavior)
     this.minimizeDom?.dispose()
     this.minimizeDom = undefined
     this.navigationActive = false
     this.attached = false
+    this.initialPreparePending = false
+    this.pendingPrepareReason = undefined
+    this.deferredPrepareReason = undefined
     this.coverageInstalled()
     cancelAnimationFrame(this.prepareFrame)
     this.prepareFrame = 0
+    clearTimeout(this.prepareAfterFrame)
+    this.prepareAfterFrame = undefined
+    clearTimeout(this.scrollIdle)
+    this.scrollIdle = 0
     clearTimeout(this.growTimer)
     this.growTimer = 0
     this.observer?.disconnect()
     cancelAnimationFrame(this.damageFrame)
     this.damageFrame = 0
     this.pendingDamage?.clear()
+    this.pendingUnseenDamage?.clear()
     this.edgeObserver?.disconnect()
     cancelAnimationFrame(this.edgeFrame)
     this.edgeFrame = 0
@@ -2068,6 +2635,9 @@ export class ProductionGlassRuntime {
     this.navigationFrame = 0
     if (this.navigationInput) document.removeEventListener('scroll', this.navigationInput, true)
     this.navigationInput = undefined
+    window.removeEventListener('resize', this.viewportResized)
+    this.viewportMaterial?.dispose()
+    this.viewportMaterial = undefined
     this.resize?.disconnect()
     this.unsubscribe?.()
     this.unsubscribeScrollJump?.()
@@ -2079,10 +2649,6 @@ export class ProductionGlassRuntime {
     this.unsubscribeNativeScroll?.()
     this.unsubscribeNativeScroll = undefined
     this.options.elements.scroller.removeEventListener('satin:search-geometry', this.searchGeometry)
-    this.options.elements.scroller.removeEventListener('pointerdown', this.begin)
-    document.removeEventListener('pointerup', this.endContact, true)
-    this.minimizePointer = undefined
-    this.options.elements.scroller.removeEventListener('scrollend', this.endScrollGesture)
     document.removeEventListener('visibilitychange', this.visibility, true)
     window.removeEventListener('pagehide', this.visibility, true)
     window.removeEventListener('pageshow', this.visibility)
@@ -2092,6 +2658,8 @@ export class ProductionGlassRuntime {
     this.menuSurface.cancel()
     this.menuReady = false
     this.menuGeneration++
+    releaseCpuMaterialComposition(this.contextCanvas)
+    this.context = undefined
   }
   dispose(owner?: RuntimeOptions) {
     if (owner && owner !== this.owner) return

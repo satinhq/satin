@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useSafeAreaInsets } from '../public/environment.tsx'
 import {
+  flushSafeAreaMetrics,
   readSafeAreaMetrics,
   useSafeAreaMetrics,
   useSafeAreaLayoutMetrics,
@@ -268,4 +269,40 @@ it('restores the home-indicator boundary across fitted Face ID portrait geometri
   vi.stubGlobal('innerWidth', 956)
   vi.stubGlobal('innerHeight', 440)
   expect(readSafeAreaMetrics().insets.bottom).toBe(0)
+})
+
+it('falls back to layoutViewport when Duo WebKit reports visualViewport.height === 0 after fold', () => {
+  vi.stubGlobal('innerWidth', 382)
+  vi.stubGlobal('innerHeight', 678)
+  vi.stubGlobal('visualViewport', {
+    width: 382,
+    height: 0,
+    offsetTop: 0,
+    offsetLeft: 0,
+    scale: 1,
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  const m = readSafeAreaMetrics()
+  expect(m.visualViewport.width).toBe(382)
+  expect(m.visualViewport.height).toBe(678)
+})
+
+it('flushes layout viewport changes synchronously before paint and cancels pending rAF', () => {
+  setup()
+  vi.stubGlobal('innerWidth', 466)
+  vi.stubGlobal('innerHeight', 657)
+  mount()
+  expect(samples.get(0)?.layoutViewport).toEqual({ width: 466, height: 657 })
+
+  // Queue a deferred rAF from a resize event, then synchronously flush as installViewportPolicy does.
+  vi.stubGlobal('innerWidth', 952)
+  vi.stubGlobal('innerHeight', 648)
+  window.dispatchEvent(new Event('resize'))
+  expect(frames.size).toBe(1)
+
+  act(() => flushSafeAreaMetrics())
+  // Consumers commit synchronously without waiting for rAF, and the redundant rAF is cancelled.
+  expect(frames.size).toBe(0)
+  expect([...samples.values()].every(s => s.layoutViewport.width === 952 && s.layoutViewport.height === 648)).toBe(true)
 })

@@ -1,6 +1,6 @@
 import { workerMessageQueue, type WorkerReply as Reply } from '../../../test/workerMocks.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { GLASS_RENDERER_PROTOCOL } from '../rendererContract.ts'
+import { GLASS_RENDERER_PROTOCOL } from '../../../../glass/dist/rendererContract.js'
 
 // Exercise the real serialized message queue and frame loop. GPU and scene drawing are
 // boundaries; request ordering, frame completion, and pose ownership stay in the worker.
@@ -15,11 +15,15 @@ const state = vi.hoisted(() => ({
   poses: [] as { frontX: number; rearX: number }[],
   sampleTimes: [] as number[],
 }))
-vi.mock('./passes.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('./passes.ts')>()),
+vi.mock('../../../../glass/dist/webgpu/passes.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../../glass/dist/webgpu/passes.js')>()),
   prewarmKernels: async () => {},
 }))
-vi.mock('./layers.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/edgePass.js', () => ({ prewarmScrollEdges: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/rasterShaders.js', () => ({ prewarmRasterPipelines: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/areaMips.js', () => ({ prewarmAreaMips: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/pipelineWarmup.js', () => ({ realizePipelines: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/layers.js', () => ({
   LayerDevice: class {
     liveDevice = {
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
@@ -42,20 +46,20 @@ vi.mock('./layers.ts', () => ({
     async ready() {}
   },
 }))
-vi.mock('./errors.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/errors.js', async () => {
   const { gpuScopeMock } = await import('../../../test/workerMocks.ts')
   return gpuScopeMock()
 })
-vi.mock('./frameProbe.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/frameProbe.js', async () => {
   const { frameProbeMock } = await import('../../../test/workerMocks.ts')
   return frameProbeMock(state)
 })
-vi.mock('./backdrop.ts', async () => {
+vi.mock('../../../../glass/dist/webgpu/backdrop.js', async () => {
   const { backdropMock } = await import('../../../test/workerMocks.ts')
   return backdropMock()
 })
-vi.mock('./regionScene.ts', async importOriginal => {
-  const { RegionScene } = await importOriginal<typeof import('./regionScene.ts')>()
+vi.mock('../../../../glass/dist/webgpu/regionScene.js', async importOriginal => {
+  const { RegionScene } = await importOriginal<typeof import('../../../../glass/dist/webgpu/regionScene.js')>()
   return {
     RegionScene: class {
       private receipts: InstanceType<typeof RegionScene>
@@ -99,7 +103,7 @@ vi.mock('./regionScene.ts', async importOriginal => {
     },
   }
 })
-vi.mock('./raster.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
     navigationRoutes = 2
     spec = {}
@@ -129,7 +133,7 @@ vi.mock('./raster.ts', () => ({
   },
 }))
 
-let renderer: ReturnType<typeof import('./renderer.ts').createWebGPURenderer>
+let renderer: ReturnType<typeof import('../../../../glass/dist/webgpu/renderer.js').createWebGPURenderer>
 let posted: Reply[],
   frame: ((at?: number) => void) | undefined,
   id = 0
@@ -165,6 +169,8 @@ async function atlas(key = 'navigation:1') {
   })
 }
 beforeEach(async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   posted = []
   frame = undefined
@@ -193,7 +199,7 @@ beforeEach(async () => {
   vi.stubGlobal('cancelAnimationFrame', () => {
     frame = undefined
   })
-  const { createWebGPURenderer } = await import('./renderer.ts')
+  const { createWebGPURenderer } = await import('../../../../glass/dist/webgpu/renderer.js')
   renderer = createWebGPURenderer(value => posted.push(value as Reply))
   globalThis.onmessage = renderer.receive
   await atlas()

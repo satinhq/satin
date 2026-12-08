@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { sampleMenuMotion, MENU_MOTION_DURATIONS } from './menuMotion.ts'
-import { projectToolbarMenu } from './menuPlacement.ts'
-import { createRenderSpecs, type RuntimeGeometry } from '../renderSpecs.ts'
+import { sampleMenuMotion, MENU_MOTION_DURATIONS } from '../../../../glass/dist/lens/menuMotion.js'
+import { projectToolbarMenu } from '../../../../glass/dist/lens/menuPlacement.js'
+import { createRenderSpecs, type RuntimeGeometry } from '../../../../glass/dist/renderSpecs.js'
 
 describe('toolbar menu placement', () => {
   for (const appearance of ['light', 'dark'] as const) {

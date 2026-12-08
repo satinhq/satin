@@ -52,6 +52,14 @@ export function heldPresentations(document: Document = globalThis.document) {
   )
 }
 
+/** Held presentations whose content has not been captured for their current show yet: a source
+ * preparation has not confirmed them (confirmHeldSources). */
+export function presentationsAwaitingSource(document: Document = globalThis.document) {
+  return heldPresentations(document)
+    .filter(([node, generation]) => node.getAttribute(SOURCE_ATTRIBUTE) !== generation)
+    .map(([node]) => node)
+}
+
 /** The renderer holds a backdrop measured during these holds: each still-current hold may now
  * wait for its glass to be drawn over it (holdPresentationForGlass). */
 export function confirmHeldSources(held: ReturnType<typeof heldPresentations>) {

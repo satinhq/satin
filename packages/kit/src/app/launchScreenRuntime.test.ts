@@ -5,6 +5,8 @@ import { installLaunchWatchdog } from './launchWatchdog.ts'
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   localStorage.clear()
   sessionStorage.clear()

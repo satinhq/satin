@@ -1,4 +1,4 @@
-import { generateReference, referenceInventory } from './api-reference.mjs'
+import { generateReference, glassDeclarationPrefix, referenceInventory } from './api-reference.mjs'
 import { apiBehaviors, frameworkExtensions } from './api-behaviors.mjs'
 import { publicDeclarationGraph } from './api-graph.mjs'
 import { SymbolFlags, NodeBuilderFlags } from 'typescript/unstable/sync'
@@ -109,7 +109,9 @@ try {
       entry => entry.module === '@satinhq/kit' && entry.name === name,
     )
     if (!entry) throw new Error(`Consumer guidance names an unavailable export: ${name}`)
-    const declaration = entry.declaration.replace(/^\.\.\//, 'node_modules/@satinhq/kit/dist/')
+    const declaration = entry.declaration.startsWith(glassDeclarationPrefix)
+      ? 'node_modules/@satinhq/kit/dist/docs/glass/' + entry.declaration.slice(glassDeclarationPrefix.length)
+      : entry.declaration.replace(/^\.\.\//, 'node_modules/@satinhq/kit/dist/')
     return `[\`${name}\`](${declaration})`
   }
   const table = [

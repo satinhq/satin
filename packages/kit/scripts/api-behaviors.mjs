@@ -483,7 +483,13 @@ export const apiBehaviors = [
     'Tab bar accessory',
     'TabView',
     'Show bottomAccessory content in the TabView bottom slot. TabView draws capsule glass behind it; set bottomAccessoryMaterial="custom" when the app draws its own.',
-    'There is no minimize behavior or placement hook yet, and the collapse into the tab bar is incomplete.',
+    'There is no accessory placement hook yet, and the accessory does not yet collapse into a minimized tab bar.',
+  ),
+  mapped(
+    'Tab bar minimization',
+    'TabBarMinimizeBehavior',
+    'Opt in with tabBarMinimizeBehavior="onScrollDown" on TabView: the bottom tab bar shrinks to the selected tab after 64 pt of downward travel in one touch scroll, and tapping that tab brings the full bar back. The default, automatic, uses the platform\'s default: the bar stays expanded. never keeps it expanded too.',
+    'Only the bottom tab bar minimizes; the iPad top tab bar and the sidebar never do. Scrolling back up does not restore a minimized bar; tapping it does.',
   ),
   unavailable(
     'custom title sizing',
@@ -548,7 +554,6 @@ export const unavailableExports = [
 export const unavailableProperties = {
   TextFieldProps: ['fieldStyle'],
   ScreenProps: ['navigationSubtitle'],
-  TabViewProps: ['minimizeBehavior'],
 }
 
 // Satin utilities outside the core controls.

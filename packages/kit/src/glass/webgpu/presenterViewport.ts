@@ -173,9 +173,31 @@ export function observePresenterViewport(
     }
   })
   resize.observe(canvas)
+  // Strictly paint-only properties (and Satin's non-geometric paint custom properties) that
+  // cannot move or resize a descendant presenter or create a fixed-position containing block.
+  const withoutNonGeometricStyle = (style: string) =>
+    style
+      .replace(
+        /(?:^|;)\s*(?:opacity|color|background-color|box-shadow|text-shadow|pointer-events|cursor|caret-color|accent-color|fill|stroke|z-index|--satin-scroll-edge-strength|--tab-selected-icon|--tab-selected-label|--satin-sheet-opaque-mix)\s*:[^;]*/gi,
+        '',
+      )
+      .replace(/;+/g, ';')
+      .replace(/^;|;$/g, '')
+      .replace(/\s/g, '')
   const withoutKeyboardProperties = (style: string) =>
-    style.replace(/--satin-keyboard-[\w-]+\s*:[^;]*(?:;|$)/g, '').replace(/\s/g, '')
+    withoutNonGeometricStyle(style).replace(/--satin-keyboard-[\w-]+\s*:[^;]*(?:;|$)/g, '')
   const observer = new MutationObserver(records => {
+    // Paint-only ancestor style writes (scroll-edge strength, opacity, tab ink) cannot change a
+    // presenter's viewport rect; skip microtask sampling and layout reads altogether.
+    if (
+      records.every(
+        record =>
+          record.attributeName === 'style' &&
+          withoutNonGeometricStyle(record.oldValue ?? '') ===
+            withoutNonGeometricStyle((record.target as HTMLElement).getAttribute('style') ?? ''),
+      )
+    )
+      return
     // Reuse only keyboard-owned writes. A concurrent gesture or class change still measures
     // its new transform in this same frame, even while a keyboard carry is running.
     if (
@@ -183,7 +205,7 @@ export function observePresenterViewport(
         record =>
           record.attributeName !== 'style' ||
           withoutKeyboardProperties(record.oldValue ?? '') !==
-            withoutKeyboardProperties((record.target as HTMLElement).style.cssText),
+            withoutKeyboardProperties((record.target as HTMLElement).getAttribute('style') ?? ''),
       )
     )
       stable = undefined

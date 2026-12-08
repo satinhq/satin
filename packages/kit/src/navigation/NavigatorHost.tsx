@@ -709,6 +709,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
           )
         }
         data-satin-pane={split ? (index === 0 ? 'sidebar' : 'detail') : 'stack'}
+        data-satin-row-compositor-disabled={index > (split ? 1 : 0) ? 'true' : 'false'}
         isCovered={split && index === 0 ? false : isEntryCovered(state.entries, index)}
         prepareMotion={compositedScreens.has(index)}
         renderSuspended={!split && !paintedScreens.has(index)}

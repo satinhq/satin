@@ -162,59 +162,112 @@ export function NavigationChrome({
     host.addEventListener('satin:primary-scroll', changed)
     return () => host.removeEventListener('satin:primary-scroll', changed)
   }, [])
+  const edgeRef = useRef<HTMLDivElement>(null)
+  const edgeMoving = transitionParticipants(entries).length > 0
+  const screenContainers = (host: Element | null | undefined) => {
+    if (!host) return []
+    return [
+      ...host.querySelectorAll<HTMLElement>(
+        `[data-satin-screen-container][data-satin-pane="${pane}"]`,
+      ),
+    ].filter(screen => screen.closest('[data-satin-navigator-host]') === host)
+  }
+  const topScreen = (host: Element | null | undefined) => {
+    const screens = screenContainers(host).filter(screen => screen.dataset.satinCovered === 'false')
+    return (
+      (topEntry
+        ? screens.find(screen => screen.dataset.satinScreenKey === topEntry.key)
+        : undefined) ??
+      screens.at(-1) ??
+      null
+    )
+  }
+  const activeTitleEntries = entries
+    .map((entry, index) => ({
+      key: entry.key,
+      covered:
+        isEntryCovered(entries, index) ||
+        (pane === 'stack' && index > 0 && hiddenByMultiPop(entries, index)),
+      display: screenNavigation(
+        navigator.registry.resolve(entry.screenId)?.navigation,
+        chrome?.get(entry.key),
+        entry.params,
+        index,
+      )?.display,
+    }))
+    .filter(entry => !entry.covered)
+  const titleBindKey = activeTitleEntries
+    .map(entry => `${entry.key}:${entry.display ?? ''}`)
+    .join(',')
   useLayoutEffect(() => {
     const host = headerRef.current?.parentElement
     if (!host) return
     const update = () => {
-      const screen = [
-        ...host.querySelectorAll<HTMLElement>(
-          '[data-satin-screen-container][data-satin-covered="false"]',
-        ),
-      ].find(candidate => candidate.closest('[data-satin-navigator-host]') === host)
-      const primary = screenPrimaryScroller(screen)
+      const primary = screenPrimaryScroller(topScreen(host))
       setMinimized(primary?.dataset.satinToolbarMinimized === 'true')
     }
     update()
     host.addEventListener('satin:toolbar-minimization', update)
     return () => host.removeEventListener('satin:toolbar-minimization', update)
-  }, [topEntry?.key, primaryRevision, tabActive])
+  }, [topEntry?.key, primaryRevision, tabActive, pane, edgeMoving])
   useLayoutEffect(() => {
     const header = headerRef.current
-    const screen = header?.parentElement?.querySelector<HTMLElement>(
-      '[data-satin-screen-container][data-satin-covered="false"]',
+    const host = header?.parentElement
+    if (!header || !host || !tabActive) return
+    // Bind each uncovered title layer to its own screen's primary scroller so rear and front
+    // titles keep independent collapse states across push, pop, and interactive back swipe.
+    const screens = new Map(
+      screenContainers(host)
+        .filter(screen => screen.dataset.satinScreenKey)
+        .map(screen => [screen.dataset.satinScreenKey!, screen] as const),
     )
-    const scroller = screenPrimaryScroller(screen)
-    if (!header || !scroller || !tabActive) return
-    // `inlineLarge` settles from the bar's large title to its inline title within the first 5 pt
-    // of scroll (iOS 27 native reference, header-styles r1: settled at every sampled offset from 5 pt).
-    const inlineLarge = topNavigation?.display === 'inlineLarge'
-    const updateInlineLarge = () => {
-      const collapsed = Math.min(1, Math.max(0, scroller.scrollTop / INLINE_LARGE_SETTLE_PX))
-      header.style.setProperty('--satin-inline-large-collapsed', String(collapsed))
-      // A transparent title still reaches the bar's glass sampling; a settled one leaves the bar.
-      header.toggleAttribute('data-satin-inline-large-settled', collapsed === 1)
-    }
-    const updateLarge = () =>
-      header.style.setProperty(
-        '--satin-large-title-collapsed',
-        String(
-          Math.min(
-            1,
-            Math.max(
-              0,
-              (scroller.scrollTop -
-                settingsChromeTokens.rootLargeTitleTopOffsetPx +
-                settingsChromeTokens.navigationBarHeightPx) /
-                settingsChromeTokens.largeTitleLineHeightPx,
-            ),
+    const cleanups: (() => void)[] = []
+    for (const entry of activeTitleEntries) {
+      const layer = titleElements.get(entry.key)
+      if (!layer) continue
+      const scroller = screenPrimaryScroller(screens.get(entry.key) ?? null)
+      if (!scroller) {
+        layer.style.removeProperty('--satin-large-title-collapsed')
+        layer.style.removeProperty('--satin-inline-large-collapsed')
+        layer.removeAttribute('data-satin-inline-large-settled')
+        continue
+      }
+      // `inlineLarge` settles from the bar's large title to its inline title within the first 5 pt
+      // of scroll (measured on iOS 27: settled at every sampled offset from 5 pt).
+      const inlineLarge = entry.display === 'inlineLarge'
+      let lastCollapsed: number | undefined
+      const updateInlineLarge = () => {
+        const collapsed = Math.min(1, Math.max(0, scroller.scrollTop / INLINE_LARGE_SETTLE_PX))
+        if (collapsed === lastCollapsed) return
+        lastCollapsed = collapsed
+        layer.style.setProperty('--satin-inline-large-collapsed', String(collapsed))
+        // A transparent title still reaches the bar's glass sampling; a settled one leaves the bar.
+        layer.toggleAttribute('data-satin-inline-large-settled', collapsed === 1)
+      }
+      const updateLarge = () => {
+        const collapsed = Math.min(
+          1,
+          Math.max(
+            0,
+            (scroller.scrollTop -
+              settingsChromeTokens.rootLargeTitleTopOffsetPx +
+              settingsChromeTokens.navigationBarHeightPx) /
+              settingsChromeTokens.largeTitleLineHeightPx,
           ),
-        ),
-      )
-    const update = inlineLarge ? updateInlineLarge : updateLarge
-    update()
-    scroller.addEventListener('scroll', update, { passive: true })
-    return () => scroller.removeEventListener('scroll', update)
-  }, [topEntry?.key, tabActive, topNavigation?.display, primaryRevision])
+        )
+        if (collapsed === lastCollapsed) return
+        lastCollapsed = collapsed
+        layer.style.setProperty('--satin-large-title-collapsed', String(collapsed))
+      }
+      const update = inlineLarge ? updateInlineLarge : updateLarge
+      update()
+      scroller.addEventListener('scroll', update, { passive: true })
+      cleanups.push(() => scroller.removeEventListener('scroll', update))
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup()
+    }
+  }, [titleBindKey, tabActive, primaryRevision, pane])
   useLayoutEffect(() => {
     const header = headerRef.current
     if (!header || !topEntry || !tabActive) return
@@ -236,11 +289,9 @@ export function NavigationChrome({
   })
   // Native scroll-edge effects only treat content that has scrolled under the
   // bar. At rest nothing is underneath, so the material (and its tint) is off.
-  const edgeRef = useRef<HTMLDivElement>(null)
-  const edgeMoving = transitionParticipants(entries).length > 0
   // Under floating iPad tabs, a root without an inline title has no bar row of its own: its
   // buttons share the capsule's row. Native's edge effect then covers only the status bar, and
-  // scrolled rows stay legible beside the capsule (iOS 27 native reference edge-tab, iPad Pro 13).
+  // scrolled rows stay legible beside the capsule (measured on iOS 27, iPad Pro 13-inch).
   const statusEdgeOnly =
     barHidden || (tabCapsuleRow && !isBackVisible && topNavigation?.display !== 'inline')
   useLayoutEffect(() => {
@@ -249,12 +300,7 @@ export function NavigationChrome({
     // Moving pages own their edges. Rebind the shared edge after it becomes visible so
     // its observer cannot retain the previous page's material while geometry is hidden.
     if (!edge || !host || !tabActive || edgeMoving) return
-    const screens = [
-      ...host.querySelectorAll<HTMLElement>(
-        `[data-satin-screen-container][data-satin-covered="false"][data-satin-pane="${pane}"]`,
-      ),
-    ].filter(screen => screen.closest('[data-satin-navigator-host]') === host)
-    const scroller = screenPrimaryScroller(screens.at(-1))
+    const scroller = screenPrimaryScroller(topScreen(host))
     return observeNavigationEdge(edge, scroller, statusEdgeOnly)
   }, [topEntry?.key, tabActive, pane, primaryRevision, statusEdgeOnly, edgeMoving])
   return (

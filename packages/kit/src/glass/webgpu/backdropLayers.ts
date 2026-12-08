@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../../app/viewport.ts'
 import { topLayerDialogOf } from '../topLayer.ts'
 import { orderedTopLayerDialogs } from '../../modal/lifecycle.ts'
 import { atRest, presentationTravel, type Travel } from '../presentationFrame.ts'
@@ -60,13 +61,14 @@ function visible(element: Element, root: Element, visibility = true) {
   const rect = atRest(element.getBoundingClientRect(), presentationTravel(element))
   const right = rect.x + rect.width,
     bottom = rect.y + rect.height
+  const viewport = readLayoutViewport()
   if (
     rect.width <= 0 ||
     rect.height <= 0 ||
     right <= 0 ||
     bottom <= 0 ||
-    rect.x >= innerWidth ||
-    rect.y >= innerHeight
+    rect.x >= viewport.width ||
+    rect.y >= viewport.height
   )
     return false
   return !hiddenWithin(element, root, visibility)
@@ -148,10 +150,11 @@ export function backdropClip(
       host.closest('.satin-presentation-surface')) ||
       host,
   )
+  const viewport = readLayoutViewport()
   let x0 = Math.max(0, box.x),
     y0 = Math.max(0, box.y),
-    x1 = Math.min(innerWidth, box.x + box.width),
-    y1 = Math.min(innerHeight, box.y + box.height)
+    x1 = Math.min(viewport.width, box.x + box.width),
+    y1 = Math.min(viewport.height, box.y + box.height)
   for (
     let element = host.parentElement;
     element && element !== document.documentElement;
@@ -179,9 +182,17 @@ export function backdropClip(
   const far = 1e5
   if (x0 <= SCREEN_EDGE_TOLERANCE) x0 = -far
   if (y0 <= SCREEN_EDGE_TOLERANCE) y0 = -far
-  if (x1 >= innerWidth - SCREEN_EDGE_TOLERANCE) x1 = far
-  if (y1 >= innerHeight - SCREEN_EDGE_TOLERANCE) y1 = far
+  if (x1 >= viewport.width - SCREEN_EDGE_TOLERANCE) x1 = far
+  if (y1 >= viewport.height - SCREEN_EDGE_TOLERANCE) y1 = far
   return [x0, y0, x1 - x0, y1 - y0]
+}
+/** Whether `color` (computed CSS) is opaque and paints exactly `fill` (effectiveBackground). */
+export function paintsFill(color: string, fill: readonly number[]) {
+  const [r, g, b, a] = parse(color)
+  return (
+    a >= 1 &&
+    [r, g, b].every((value, index) => Math.round(value * 255) === Math.round(fill[index] * 255))
+  )
 }
 const parse = (color: string) => {
   const m = color.match(/rgba?\(([^)]+)\)/)

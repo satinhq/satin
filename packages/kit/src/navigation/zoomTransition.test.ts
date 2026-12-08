@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { poseScrollEdges } from '../glass/webgpu/scrollEdgePose.ts'
+import { poseScrollEdges } from '../../../glass/dist/webgpu/scrollEdgePose.js'
 import { defineNamespace } from '../motion/matchedGeometry.tsx'
 import { navigatorTransitionRuntime, type NavigatorStore } from './store.ts'
 import { installZoomDismissDrag } from './zoomDrag.ts'

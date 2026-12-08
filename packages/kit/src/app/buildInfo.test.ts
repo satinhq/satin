@@ -13,6 +13,8 @@ import { satinApp } from './vite.ts'
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
 })
 it('issues a distinct identity even when the app has no git checkout', () => {

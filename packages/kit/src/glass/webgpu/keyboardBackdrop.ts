@@ -1,14 +1,8 @@
+import type { KeyboardBackdropAnchor, KeyboardBackdrop } from './keyboardBackdropTypes.ts'
+export type { KeyboardBackdropAnchor, KeyboardBackdrop } from './keyboardBackdropTypes.ts'
 import { keyboardBackdropPose } from '../../safe-area/keyboardCarrierGeometry.ts'
 import { sampleKeyboardTranslation, type KeyboardTranslation } from '../../keyboard/translation.ts'
 import { insertionMotion } from '../../scroll/insertionMotion.ts'
-
-/** Logical content position when these pixels were captured. Native scroll is separate. */
-export type KeyboardBackdropAnchor = { offsetY: number }
-export type KeyboardBackdrop = {
-  offsetY: number
-  motion?: KeyboardTranslation
-  clipBottom?: number
-}
 
 function contentPose(host: HTMLElement) {
   const keyboard = keyboardBackdropPose(host)

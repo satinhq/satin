@@ -2388,6 +2388,30 @@ it('animates alert opacity as well as scale on entry', () => {
   expect(Number(frames.at(-1)!.opacity)).toBe(1)
 })
 
+// Chats Details sheet, recorded on Catalyst (Nov 25): the compositor drew the revealed sheet's
+// first frame at its resting place, before its entrance's start time, then below the screen.
+it("shows a sheet's first entrance frame, not its resting place, before the entrance starts", () => {
+  vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+  const animate = vi.spyOn(HTMLElement.prototype, 'animate').mockImplementation(
+    () =>
+      ({
+        pause: vi.fn(),
+        play: vi.fn(),
+        cancel: vi.fn(),
+        finished: new Promise(() => {}),
+      }) as unknown as Animation,
+  )
+  render(
+    <Sheet title="Details" isPresented onPresentedChange={() => {}}>
+      <p>Content</p>
+    </Sheet>,
+  )
+  const entrance = animate.mock.calls.find(
+    ([frames]) => Array.isArray(frames) && frames.some(frame => 'transform' in frame),
+  )
+  expect(entrance?.[1]).toMatchObject({ fill: 'backwards' })
+})
+
 it('expands the focused sheet over the keyboard without lifting its bottom edge', () => {
   const clock = detentClock()
   const sheet = () => (
@@ -2820,6 +2844,48 @@ it('holds a fresh sheet and its dimmer until its glass is drawn over its own con
   })
   expect(layer.hasAttribute('data-satin-glass-hold')).toBe(false)
   expect(dimmer.hasAttribute('data-satin-glass-hold')).toBe(false)
+})
+
+// Native iOS 27 (reference sheet, separate taps during its entrance): a tap on another control while a
+// sheet opens never reaches that control; above the sheet it dismisses it. The glass hold keeps the
+// screen behind isolated from the tap on, like the dimming view native installs with the sheet.
+it('isolates the screen behind a held sheet and dismisses on a tap there, as native does', async () => {
+  coldGlass.enabled = true
+  // happy-dom leaves a cancelled entrance's finished promise unhandled; WebKit marks it handled.
+  vi.spyOn(HTMLElement.prototype, 'animate').mockImplementation(
+    () =>
+      ({
+        pause: vi.fn(),
+        play: vi.fn(),
+        cancel: vi.fn(),
+        finished: new Promise(() => {}),
+      }) as unknown as Animation,
+  )
+  const presented = vi.fn()
+  const underlying = document.createElement('main')
+  underlying.innerHTML = '<button type="button">Library item</button>'
+  document.body.append(underlying)
+  try {
+    render(
+      <Sheet isPresented onPresentedChange={presented} title="Held sheet" detents={['medium']}>
+        <button>Sheet action</button>
+      </Sheet>,
+    )
+    const dialog = element.querySelector<HTMLDialogElement>('dialog.satin-presentation')!
+    const layer = element.querySelector<HTMLElement>('[data-satin-glass-layer]')!
+    expect(layer.hasAttribute('data-satin-glass-hold')).toBe(true)
+    expect(underlying.inert).toBe(true)
+    // WebKit hit-tests the tap onto the modal dialog: the held panel and dimmer are hidden.
+    const pointer = (type: string) => new PointerEvent(type, { bubbles: true, pointerId: 3 })
+    act(() => {
+      dialog.dispatchEvent(pointer('pointerdown'))
+      dialog.dispatchEvent(pointer('pointerup'))
+      dialog.dispatchEvent(pointer('click'))
+    })
+    expect(presented).toHaveBeenCalledExactlyOnceWith(false)
+  } finally {
+    underlying.remove()
+  }
 })
 
 it('does not revive a retained alert dismissed before its first glass receipt', async () => {

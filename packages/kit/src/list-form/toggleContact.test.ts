@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { controlLensSpec } from '../glass/webgpu/regionScene.ts'
-import type { SurfaceRenderSpec } from '../glass/renderSpecs.ts'
+import { controlLensSpec } from '../../../glass/dist/webgpu/regionScene.js'
+import type { SurfaceRenderSpec } from '../../../glass/dist/renderSpecs.js'
 import { ToggleContact } from './toggleContact.ts'
 
 it('a held Toggle tolerates scroll tremor and yields at the scroll threshold', () => {

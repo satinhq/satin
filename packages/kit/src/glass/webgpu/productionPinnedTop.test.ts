@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { LENS_REACH_POINTS } from '../captureWindow.ts'
+import { LENS_REACH_POINTS } from '../../../../glass/dist/captureWindow.js'
 import {
   cropTopRows,
   pinnedTopCovers,

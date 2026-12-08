@@ -1,12 +1,12 @@
 import { expect, it } from 'vitest'
-import type { SurfaceRenderSpec } from './renderSpecs.ts'
+import type { SurfaceRenderSpec } from '../../../glass/dist/renderSpecs.js'
 import {
   shapeTrackEnvelope,
   shapeTrackFrame,
   shapeTrackRunning,
   trackedShapeSpec,
   type GlassShapeTrack,
-} from './shapeTrack.ts'
+} from '../../../glass/dist/shapeTrack.js'
 
 const track: GlassShapeTrack = {
   epoch: 1000,

@@ -1,6 +1,12 @@
 import { expect, it, vi } from 'vitest'
 import * as planeSources from './productionPlanes.ts'
-import { keepSourcePixels, pixelImage, takeSourcePixels } from './preparedSourcePixels.ts'
+import {
+  keepSourceBands,
+  keepSourcePixels,
+  pixelImage,
+  takeSourceBands,
+  takeSourcePixels,
+} from '../../../../glass/dist/webgpu/preparedSourcePixels.js'
 import type { ProductionGlassRuntime } from './production.ts'
 import { pinnedTopWindow, type PinnedTop } from './productionPinnedTop.ts'
 import {
@@ -16,7 +22,24 @@ import {
 } from './productionPlanes.ts'
 
 vi.mock('./backdropLayers.ts', () => ({ cssColor: () => '#fff', backdropOwner: () => undefined }))
-vi.mock('./capture.ts', () => ({ rasterProductionSource: vi.fn(), captureIncomplete: () => false }))
+vi.mock('./capture.ts', () => ({
+  rasterProductionSourceTiles: vi.fn(
+    async (options: { width: number; height: number; resolution: number }) => {
+      const w = Math.ceil(options.width * options.resolution)
+      const h = Math.ceil(options.height * options.resolution)
+      return {
+        width: w,
+        height: h,
+        bands: [{ row: 0, rows: h, bytes: new Uint8ClampedArray(w * h * 4) }],
+        incomplete: false,
+        missingPhotos: [],
+        omittedImages: new Set<string>(),
+        unjudgedImages: new Set<string>(),
+      }
+    },
+  ),
+  reportUnavailablePhotos: vi.fn(),
+}))
 
 // The step of a source preparation that keeps a long list's top when its window moves on.
 // 4 px wide at resolution 1, so the bytes are countable; a 100 pt scrollport.
@@ -253,6 +276,98 @@ it('retries a pending photo at the pinned top after the idle-growth flag is clea
     expect(pending).toBe(false)
   } finally {
     measured.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('crops the pinned top from a banded outgoing capture without full-plane assembly', async () => {
+  const glass = runtime(installed({ top: 0, bottom: 1000, viewport: 100 }))
+  const banded = pixelImage(4, 1000)
+  const makeBand = (row: number, rows: number) => {
+    const bytes = new Uint8ClampedArray(4 * 4 * rows)
+    for (let r = 0; r < rows; r++) bytes.fill((row + r) % 251, r * 16, r * 16 + 16)
+    return { row, rows, bytes }
+  }
+  keepSourceBands(banded, [makeBand(0, 200), makeBand(200, 800)])
+  glass.planeImages.set('plane-1', banded)
+  const moved = plane({ top: 2000, bottom: 3000, viewport: 100 })
+  const changes = await preparePinnedTops(glass, [moved], captured, frame, '17px')
+  const image = changes.images[0]!.image!
+  expect([image.width, image.height]).toEqual([4, top.bottom])
+  const bands = takeSourceBands(image)!
+  expect(bands.reduce((sum, band) => sum + band.rows, 0)).toBe(top.bottom)
+  expect(bands[0]!.bytes[0]).toBe(0)
+  expect(bands[0]!.bytes[16 * 37]).toBe(37)
+})
+
+it('treats outgoing banded images that do not cover [0, rows) as missing bytes rather than pendingPhotos', async () => {
+  const glass = runtime(installed({ top: 0, bottom: 1000, viewport: 100 }))
+  const partial = pixelImage(4, 1000)
+  // Only rows 200..1000 are present — rows 0..200 are missing.
+  keepSourceBands(partial, [{ row: 200, rows: 800, bytes: new Uint8ClampedArray(4 * 4 * 800) }])
+  glass.planeImages.set('plane-1', partial)
+  const moved = plane({ top: 2000, bottom: 3000, viewport: 100 })
+  const changes = await preparePinnedTops(glass, [moved], captured, frame, '17px')
+  expect(changes.images).toEqual([])
+  expect(changes.pendingPhotos).toBeUndefined()
+})
+
+it('defers newly missing photos when the pinned top second raster is still incomplete', async () => {
+  const { PhotoRecovery } = await import('./photoRecovery.ts')
+  const { rasterProductionSourceTiles } = await import('./capture.ts')
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+    cb()
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  const glass = runtime(undefined)
+  glass.attached = true
+  glass.damageGenerations = new Map()
+  glass.photoRecovery = new PhotoRecovery(() => {})
+  // Photo-a has 19 prior failures and is ready for its 20th attempt (which settles it).
+  for (let i = 0; i < 19; i++) glass.photoRecovery.defer('plane-1', ['photo-a'], 'top')
+  vi.advanceTimersByTime(500)
+  const mockRaster = vi.mocked(rasterProductionSourceTiles)
+  mockRaster
+    .mockResolvedValueOnce({
+      width: 4,
+      height: top.bottom,
+      bands: [{ row: 0, rows: top.bottom, bytes: new Uint8ClampedArray(4 * top.bottom * 4) }],
+      incomplete: true,
+      missingPhotos: ['photo-a'],
+      omittedImages: new Set(['photo-a']),
+      unjudgedImages: new Set(),
+    })
+    .mockResolvedValueOnce({
+      width: 4,
+      height: top.bottom,
+      bands: [{ row: 0, rows: top.bottom, bytes: new Uint8ClampedArray(4 * top.bottom * 4) }],
+      incomplete: true,
+      missingPhotos: ['photo-b'],
+      omittedImages: new Set(['photo-a', 'photo-b']),
+      unjudgedImages: new Set(),
+    })
+  const scratchCanvas = { width: 4, height: top.bottom } as HTMLCanvasElement
+  vi.stubGlobal('document', { createElement: () => scratchCanvas })
+  const measured = vi.spyOn(planeSources, 'measurePlane').mockResolvedValue(plane(top))
+  try {
+    const changes = await preparePinnedTops(
+      glass,
+      [plane({ top: 2000, bottom: 3000, viewport: 100 })],
+      new Map(),
+      frame,
+      '17px',
+    )
+    expect(changes.images).toEqual([])
+    expect(glass.photoRecovery.unavailable('plane-1').has('photo-a')).toBe(true)
+    expect(glass.photoRecovery.pending('plane-1', 'top')).toBe(true)
+    expect(glass.damaged.has('plane-1')).toBe(true)
+  } finally {
+    glass.photoRecovery.dispose()
+    measured.mockRestore()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   }
 })

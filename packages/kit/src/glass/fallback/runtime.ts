@@ -1,3 +1,4 @@
+import { waitForLoadingFonts } from '@satinhq/glass/internal'
 import { PadSearchBarMotion } from '../../search/padSearchBarMotion.ts'
 import { getGlassErrors } from '../errors.ts'
 import {
@@ -8,13 +9,16 @@ import {
   type LensMode,
 } from '../renderSpecs.ts'
 import { TabMotion, TAB_INTERACTIVE_MOTION } from '../lens/tabMotion.ts'
-import { TabMinimizeIntent } from '../lens/tabMinimizeMotion.ts'
+import type { MinimizeDirection } from '../lens/tabMinimizeMotion.ts'
+import { TabBarMinimization, type TabBarMinimizeBehavior } from '../../tabs/tabMinimization.ts'
+import { setProgrammaticScrollTop, observeNativeScroll } from '../../scroll/nativeScroll.ts'
 import type { RestorePath } from '../lens/tabRestoreMotion.ts'
 import type { ScreenId } from '../lens/Scene.tsx'
 import { tabHeldGeometry } from '../webgpu/interactionProfiles.ts'
 import { WorkerMinimize } from '../webgpu/minimize.ts'
 import { FallbackMaterial } from './material.ts'
 import { FallbackRegions } from './regions.ts'
+import { requestedCssMaterial } from './selection.ts'
 import { FallbackCanvasOwnership } from './canvasOwnership.ts'
 
 /** Material replacement only: semantic controls and measured motion keep their existing owners. */
@@ -24,15 +28,17 @@ export class FallbackGlassRuntime {
   private dock: FallbackMaterial
   private thumb: FallbackMaterial
   private padSearch?: PadSearchBarMotion
-  private minimize = new TabMinimizeIntent()
+  private minimize = new TabBarMinimization()
   private minimizeDom: WorkerMinimize
   private tab = new TabMotion(TAB_INTERACTIVE_MOTION)
   private unsubscribeAppearance?: () => void
   private tabFrame = 0
   private tabPressed = false
-  private pointer?: number
+  private unsubscribeNativeScroll?: () => void
   private disposed = false
   private options: RuntimeOptions
+  /** What this runtime draws: the CSS blur material, or the measuring-only flat one. */
+  readonly renderer: 'fallback' | 'flat' = requestedCssMaterial() === 'flat' ? 'flat' : 'fallback'
   private constructor(options: RuntimeOptions) {
     this.options = options
     Object.assign(globalThis, {
@@ -47,9 +53,10 @@ export class FallbackGlassRuntime {
         'canvas[data-satin-webgpu],canvas[data-satin-glass-lift]',
       ) ?? []),
     ])
-    this.regions = new FallbackRegions(options.regions, options.appearance)
-    this.dock = new FallbackMaterial(options.elements.chrome.dock)
-    this.thumb = new FallbackMaterial(options.elements.chrome.dock)
+    const sampled = this.renderer === 'fallback'
+    this.regions = new FallbackRegions(options.regions, options.appearance, sampled)
+    this.dock = new FallbackMaterial(options.elements.chrome.dock, { sampled })
+    this.thumb = new FallbackMaterial(options.elements.chrome.dock, { sampled })
     this.dock.element.style.zIndex = '-2'
     this.thumb.element.style.zIndex = '-1'
     this.minimizeDom = new WorkerMinimize(
@@ -70,7 +77,7 @@ export class FallbackGlassRuntime {
   }
   static async create(options: RuntimeOptions) {
     const runtime = new FallbackGlassRuntime(options)
-    await document.fonts.ready
+    await waitForLoadingFonts()
     // Let committed CSS material reach a rendering opportunity before releasing the launch cover.
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!runtime.disposed) {
@@ -81,36 +88,16 @@ export class FallbackGlassRuntime {
   }
   private bindScroll() {
     const host = this.options.elements.scroller
-    host.addEventListener('scroll', this.scroll, { passive: true })
-    host.addEventListener('pointerdown', this.begin, { passive: true })
-    host.addEventListener('scrollend', this.endScroll)
-    document.addEventListener('pointerup', this.endContact, true)
+    this.minimize.bind(host)
+    this.unsubscribeNativeScroll = observeNativeScroll(host, snapshot => {
+      const direction = this.minimize.observe(host, snapshot, this.options.geometry.tabBarPlacement)
+      if (direction) this.minimizeTrack(direction)
+    })
   }
   private unbindScroll() {
-    const host = this.options.elements.scroller
-    host.removeEventListener('scroll', this.scroll)
-    host.removeEventListener('pointerdown', this.begin)
-    host.removeEventListener('scrollend', this.endScroll)
-    document.removeEventListener('pointerup', this.endContact, true)
-  }
-  private begin = (event: PointerEvent) => {
-    this.pointer = event.pointerId
-    this.minimize.beginGesture(this.options.elements.scroller.scrollTop)
-  }
-  private endContact = (event: PointerEvent) => {
-    if (event.pointerId !== this.pointer) return
-    this.pointer = undefined
-    this.minimize.endContact(this.options.elements.scroller.scrollTop)
-  }
-  private endScroll = () => this.minimize.endGesture()
-  private scroll = () => {
-    const host = this.options.elements.scroller
-    const direction = this.minimize.observe(
-      host.scrollTop,
-      host.scrollHeight - host.clientHeight,
-      this.options.geometry.tabBarPlacement,
-    )
-    if (direction) this.minimizeTrack(direction)
+    this.unsubscribeNativeScroll?.()
+    this.unsubscribeNativeScroll = undefined
+    this.minimize.unbind()
   }
   private dockSpec() {
     const spec = createRenderSpecs(this.options.geometry, this.options.appearance).find(
@@ -119,7 +106,7 @@ export class FallbackGlassRuntime {
     // Chrome's DOM host already owns the viewport placement.
     return { ...spec, opacity: 1, frameX: 0, frameY: 0 }
   }
-  private minimizeTrack(direction: 'collapse' | 'restore', path: RestorePath = 'tap') {
+  private minimizeTrack(direction: MinimizeDirection, path: RestorePath = 'tap') {
     const track = this.minimizeDom.start(direction, this.dockSpec(), path)
     this.playMinimizeTrack(track)
   }
@@ -133,10 +120,13 @@ export class FallbackGlassRuntime {
     )
   }
   restoreMinimizingTabBar(path: RestorePath = 'tap') {
-    if (!this.minimize.compact) return false
-    this.minimize.restore(this.options.elements.scroller.scrollTop)
+    if (!this.minimize.restore()) return false
     this.minimizeTrack('restore', path)
     return true
+  }
+  setTabBarMinimizeBehavior(behavior: TabBarMinimizeBehavior | undefined) {
+    const direction = this.minimize.setBehavior(behavior)
+    if (direction) this.minimizeTrack(direction)
   }
   private thumbSpec(spec: SurfaceRenderSpec): SurfaceRenderSpec {
     const capsule = spec.tabSelection?.capsule ?? spec.shape.first
@@ -164,8 +154,16 @@ export class FallbackGlassRuntime {
     const previousPlacement = this.options.geometry.tabBarPlacement
     this.options = { ...this.options, geometry: { ...this.options.geometry, ...next } }
     const geometry = this.options.geometry
-    if (previousPlacement === 'top' && geometry.tabBarOpacity !== undefined && previousOpacity !== geometry.tabBarOpacity) {
-      (this.padSearch ??= new PadSearchBarMotion()).start(this.options.elements.chrome.dock, 1 - geometry.tabBarOpacity, this.dockSpec())
+    if (
+      previousPlacement === 'top' &&
+      geometry.tabBarOpacity !== undefined &&
+      previousOpacity !== geometry.tabBarOpacity
+    ) {
+      ;(this.padSearch ??= new PadSearchBarMotion()).start(
+        this.options.elements.chrome.dock,
+        1 - geometry.tabBarOpacity,
+        this.dockSpec(),
+      )
     }
     this.tab.configure(
       geometry.tabBarCentres,
@@ -187,8 +185,8 @@ export class FallbackGlassRuntime {
     )
     this.minimizeDom.update(this.options)
     if (previousPlacement !== geometry.tabBarPlacement) {
-      this.minimize.rebase(this.options.elements.scroller.scrollTop)
-      if (geometry.tabBarPlacement === 'top') this.restoreMinimizingTabBar()
+      const direction = this.minimize.setPlacement(geometry.tabBarPlacement ?? 'bottom')
+      if (direction) this.minimizeTrack(direction)
     }
     if (!this.minimizeDom.active) this.paintTabs()
   }
@@ -284,7 +282,7 @@ export class FallbackGlassRuntime {
     this.setAppearance(appearance)
   }
   setScroll(offset: number) {
-    this.options.elements.scroller.scrollTop = offset
+    setProgrammaticScrollTop(this.options.elements.scroller, offset)
   }
   setScreen(_screen: ScreenId) {}
   setBridgeEnabled(_enabled: boolean) {}

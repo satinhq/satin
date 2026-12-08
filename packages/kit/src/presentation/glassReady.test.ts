@@ -181,3 +181,34 @@ it.each(['mounts', 'loses its draw'])(
     }
   },
 )
+
+// Lab sheet trace (Nov 25): the entrance's moving glass was prepared only after this show's glass
+// was drawn, so its envelope needed a second scene and frame before the clock could start.
+it("prepares a sheet's moving glass when its backdrop is installed, before that show's scene", async () => {
+  const panel = document.createElement('div')
+  panel.innerHTML =
+    '<div data-satin-glass-region-id="sheet"><canvas data-satin-glass-region-canvas></canvas></div>' +
+    '<div data-satin-presentation-content></div>'
+  document.body.append(panel)
+  const canvas = panel.querySelector('canvas')!
+  const animation = { pause: vi.fn(), play: vi.fn(), currentTime: 0 } as unknown as Animation
+  const order: string[] = []
+  const release = holdPresentationForGlass(
+    panel,
+    null,
+    [animation],
+    () => order.push(`scene ${canvas.dataset.satinGlassShow}`),
+    () => {},
+    () => true,
+    {
+      prepareMotion: () => order.push('motion'),
+      revealStart: () => Promise.resolve(1),
+    },
+  )
+  const generation = panel.getAttribute('data-satin-glass-hold')!
+  order.length = 0
+  panel.setAttribute('data-satin-glass-source', generation)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(order).toEqual(['motion', `scene ${generation}:source`])
+  release()
+})

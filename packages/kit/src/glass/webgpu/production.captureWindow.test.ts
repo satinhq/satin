@@ -5,14 +5,14 @@ import {
 } from '../../search/searchBackdrop.ts'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { CaptureWindow } from '../captureWindow.ts'
+import type { CaptureWindow } from '../../../../glass/dist/captureWindow.js'
 import { ProductionGlassRuntime } from './production.ts'
 import { PhotoRecovery } from './photoRecovery.ts'
 import { commitPlaneSet } from './productionInstalls.ts'
 import type { PinnedTop } from './productionPinnedTop.ts'
 import type { MaterialContext, PlaneEntry } from './productionPlanes.ts'
 import { ResidentPlanes } from './residentPlanes.ts'
-import { uncoveredRows } from './captureBands.ts'
+import { uncoveredRows } from '../../../../glass/dist/webgpu/captureBands.js'
 import * as presentationFrame from '../presentationFrame.ts'
 
 // The runtime's part of bounded capture (captureWindow.ts): following a windowed plane's scroll,
@@ -135,7 +135,7 @@ it('checks nested sheet glass against the resting plane while its DOM travels of
   try {
     const waiting = glass.coverFor(() => [[0, 82, 440, 64]])
     expect(waiting).toBeInstanceOf(Promise)
-    expect(glass.schedulePrepare).toHaveBeenCalledWith(false, true)
+    expect(glass.schedulePrepare).toHaveBeenCalledWith('coverage-demand')
     plane.bands = [
       { top: 0, bottom: 437 },
       { top: 639, bottom: 874 },
@@ -215,7 +215,7 @@ it('recentres before the scrollport reaches the edge of the window, without wait
   vi.advanceTimersByTime(500)
   scroller.scrollTop = 1560
   glass.followWindow('plane-1', scroller)
-  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith('window-recentre')
   expect(glass.pendingRecentre).toBe(true)
   // Further scroll events before that preparation runs ask again but count once.
   vi.advanceTimersByTime(16)
@@ -238,7 +238,7 @@ it('takes the lead of a fast scroll: the faster it travels, the earlier the rece
   vi.advanceTimersByTime(16)
   scroller.scrollTop = 952
   glass.followWindow('plane-1', scroller)
-  expect(glass.schedulePrepare).toHaveBeenCalledWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledWith('window-recentre')
 })
 
 it('records a scroll that left the window, how far and for how long, and never fails the glass', () => {
@@ -256,7 +256,7 @@ it('records a scroll that left the window, how far and for how long, and never f
     plane: 'plane-1',
     by: 6000 + 956 + 128 - 2730,
   })
-  expect(glass.schedulePrepare).toHaveBeenCalledWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledWith('window-recentre')
   // The recentred window is installed 40 ms later.
   vi.advanceTimersByTime(40)
   glass.planes.set('plane-1', entry({ top: 5500, bottom: 8230, viewport: 956 }, scroller))
@@ -285,7 +285,7 @@ it('chooses a window from what the plane holds: installed, resident and usable, 
   expect(runtime().windowHint('plane-1', scroller).current).toBeUndefined()
 })
 
-it('reports the scroll speed of the last two events, and none once the scroll has stopped', () => {
+it('reports the scroll speed of the last 100 ms of events, and none once the scroll has stopped', () => {
   const scroller = host(0)
   const glass = runtime([['plane-1', entry({ top: 0, bottom: 2730, viewport: 956 }, scroller)]])
   glass.followWindow('plane-1', scroller)
@@ -295,6 +295,24 @@ it('reports the scroll speed of the last two events, and none once the scroll ha
   expect(glass.windowHint('plane-1', scroller).velocity).toBeCloseTo(2000, 0)
   vi.advanceTimersByTime(200)
   expect(glass.windowHint('plane-1', scroller).velocity).toBe(0)
+})
+
+it('does not read a fast scroll several times faster when its events are handled late, then early', () => {
+  // 3,000 pt/s: 50 pt a frame. Every other event is handled 12 ms late (a capture ran first), so
+  // one event's distance over its own interval swings between about 1,800 and 10,600 pt/s.
+  const scroller = host(0)
+  const glass = runtime([['plane-1', entry({ top: 0, bottom: 2730, viewport: 956 }, scroller)]])
+  const frame = 1000 / 60
+  let handled = 0
+  for (let index = 0; index < 12; index++) {
+    const at = index * frame + (index % 2 ? 12 : 0)
+    vi.advanceTimersByTime(at - handled)
+    handled = at
+    scroller.scrollTop = index * 50
+    glass.followWindow('plane-1', scroller)
+    if (index > 6) expect(glass.windowHint('plane-1', scroller).velocity).toBeLessThan(3600)
+  }
+  expect(glass.windowHint('plane-1', scroller).velocity).toBeGreaterThan(2400)
 })
 
 it('grows an entry window once the scene has been idle, and not while a finger is down or it scrolls', () => {
@@ -309,7 +327,7 @@ it('grows an entry window once the scene has been idle, and not while a finger i
   expect(glass.schedulePrepare).not.toHaveBeenCalled()
   document.dispatchEvent(new Event('pointerup'))
   vi.advanceTimersByTime(250)
-  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith()
+  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith('window-grow')
   expect([...glass.growPlanes]).toEqual(['plane-1'])
   expect(glass.windowHint('plane-1', scroller).grow).toBe(true)
   // The grown window is installed: nothing more to grow, no further preparation.
@@ -334,7 +352,7 @@ it('judges a windowed plane against the scrollport the host has now, not the one
   const glass = runtime([['plane-1', entry({ top: 0, bottom: 2730, viewport: 400 }, scroller)]])
   // The host's scrollport is 956 pt (the keyboard is gone): 2000 + 956 is past the window.
   glass.followWindow('plane-1', scroller)
-  expect(glass.schedulePrepare).toHaveBeenCalledWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledWith('window-recentre')
   expect(glass.captureWindows.outruns).toHaveLength(1)
 })
 
@@ -366,7 +384,7 @@ it('a jump to the top lands on the pinned top: covered, and the list still recen
   scroller.scrollTop = 0
   glass.followWindow('plane-1', scroller)
   expect(glass.captureWindows.outruns).toEqual([])
-  expect(glass.schedulePrepare).toHaveBeenCalledWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledWith('window-recentre')
   // On the way there, between the two captures, nothing has the pixels.
   scroller.scrollTop = 4000
   glass.followWindow('plane-1', scroller)
@@ -389,7 +407,7 @@ it('a framework scroll requests preparation without retaining a delayed jump', (
     planeIds: new WeakMap([[scroller, 'plane-1']]),
   })
   expect(glass.prepareScrollToTop(scroller)).toBeUndefined()
-  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith(true, true)
+  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith('scroll-to-top')
   glass.pinnedTops.set('plane-1', pinnedTop())
   glass.windowsCommitted()
   // Pinned and current: the next jump starts at once.
@@ -409,7 +427,7 @@ it('an idle scene captures the top of a list whose window left it without one', 
   Object.assign(glass, { client: { documentOwned: true } })
   glass.windowsCommitted()
   vi.advanceTimersByTime(750)
-  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith()
+  expect(glass.schedulePrepare).toHaveBeenCalledExactlyOnceWith('window-grow')
   expect([...glass.growPlanes]).toEqual(['plane-1'])
   // Pinned: nothing more to do when idle.
   glass.pinnedTops.set('plane-1', pinnedTop())
@@ -472,6 +490,7 @@ it('teardown releases installed and orphaned pinned slots', () => {
     menuCancel: vi.fn(),
     options: { elements: { scroller, menu: { trigger: scroller } } },
     appRegions: { unbind: vi.fn() },
+    minimize: { unbind: vi.fn() },
     scrollScopes: [],
     menuDom: { dispose: vi.fn() },
     menuSurface: { cancel: vi.fn() },

@@ -122,3 +122,35 @@ it('keeps a long-list capture bounded across framework-only ancestor writes', ()
   expect(grown.nodes).toEqual(first.nodes)
   expect(list.reads()).toBeLessThan(500)
 })
+
+it('culls elements completely outside an ancestor horizontal clip while retaining visible and peeking cards', () => {
+  const host = document.createElement('div')
+  host.style.overflowY = 'auto'
+  const shelf = document.createElement('div')
+  shelf.style.overflowX = 'auto'
+  shelf.style.overflowY = 'hidden'
+  const visible = document.createElement('div')
+  visible.style.backgroundColor = 'rgb(10, 20, 30)'
+  visible.textContent = 'Visible'
+  const peeking = document.createElement('div')
+  peeking.style.backgroundColor = 'rgb(20, 30, 40)'
+  peeking.textContent = 'Peeking'
+  const offscreen = document.createElement('div')
+  offscreen.style.backgroundColor = 'rgb(30, 40, 50)'
+  offscreen.textContent = 'Offscreen'
+  shelf.append(visible, peeking, offscreen)
+  host.append(shelf)
+  document.body.append(host)
+
+  host.getBoundingClientRect = () => new DOMRect(0, 0, 390, 844)
+  shelf.getBoundingClientRect = () => new DOMRect(0, 100, 390, 200)
+  visible.getBoundingClientRect = () => new DOMRect(20, 110, 170, 170)
+  peeking.getBoundingClientRect = () => new DOMRect(380, 110, 170, 170)
+  offscreen.getBoundingClientRect = () => new DOMRect(560, 110, 170, 170)
+
+  const layout = measureMirrorLayout(host, 'root')!
+  const texts = layout.nodes.map(node => node.text).filter(Boolean)
+  expect(texts).toContain('Visible')
+  expect(texts).toContain('Peeking')
+  expect(texts).not.toContain('Offscreen')
+})

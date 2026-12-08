@@ -278,3 +278,36 @@ it('composites an open sheet dim into the strip request without dimming the scen
   await flush()
   expect(meta.content).toBe('rgb(240 200 100)')
 })
+
+it('does not self-retrigger or contaminate translucent fills when the scroll edge fades in and out', async () => {
+  const root = setup()
+  root.style.setProperty('--satin-background', 'rgb(240, 240, 245)')
+  root.innerHTML = `
+    <div data-satin-screen-container>
+      <div data-satin-navigation-motion-layer style="background-color: rgba(0, 128, 255, 0.5)"></div>
+    </div>
+    <div data-satin-scroll-edge="top" data-satin-scroll-edge-visible="false"></div>
+    <div data-satin-scroll-edge-cap></div>`
+  const motion = root.querySelector<HTMLElement>('[data-satin-navigation-motion-layer]')!
+  const edge = root.querySelector<HTMLElement>('[data-satin-scroll-edge]')!
+  vi.spyOn(motion, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 956))
+  restore = installStatusBand(root)
+  await flush()
+  const restingBand = document.documentElement.style.getPropertyValue('--satin-status-band')
+  expect(restingBand).toBe('rgb(120 184 250)')
+
+  // Fading the edge in triggers writeDirect() on body/root; observer.takeRecords() must discard
+  // those self-written style mutations so no loop schedules another frame and fills stay clean.
+  edge.setAttribute('data-satin-scroll-edge-visible', 'true')
+  edge.style.opacity = '0.5'
+  await flush()
+  expect(frames.size).toBe(0)
+  expect(document.body.style.getPropertyPriority('background-color')).toBe('important')
+
+  // Settling the edge back to hidden clears writeDirect() and restores the exact resting band.
+  edge.style.opacity = ''
+  edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+  await flush()
+  expect(frames.size).toBe(0)
+  expect(document.documentElement.style.getPropertyValue('--satin-status-band')).toBe(restingBand)
+})

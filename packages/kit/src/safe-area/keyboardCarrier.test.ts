@@ -6,7 +6,7 @@ import {
   keyboardCarrierPose,
   keyboardBackdropPose,
 } from './keyboardCarrierGeometry.ts'
-import { sampleKeyboardTranslation } from '../keyboard/translation.ts'
+import { sampleKeyboardTranslation } from '../../../glass/dist/keyboard/translation.js'
 import { keyboardKeyframes, KEYBOARD_DURATION_MS, KEYBOARD_HOLD_MS } from '../keyboard/motion.ts'
 import type { KeyboardMotion } from '../keyboard/adapter.ts'
 

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
-import { lagMark, lagMarks, lagTraceEnabled, setLagTrace } from './lagTrace.ts'
-import { glassProfile, traceStage, traceStageStart } from './profile.ts'
+import { lagMark, lagMarks, lagTraceEnabled, setLagTrace } from '../../../../glass/dist/webgpu/lagTrace.js'
+import { glassProfile, traceStage, traceStageStart } from '../../../../glass/dist/webgpu/profile.js'
 
 // The lag trace is opt-in. Off, nothing is stored, and the stages that exist only for it
 // (plane-signature, capture-bitmap, prepare-commit-post, prepare-acknowledge)

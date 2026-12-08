@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 /** When the navigation bar minimizes: `onScrollDown`, `onScrollUp` or `never`. */
 export type ToolbarMinimizationBehavior = 'onScrollDown' | 'onScrollUp' | 'never'
 /** What brings back a minimized bar: `automatic`, or only reaching the scroll edge
@@ -80,7 +81,7 @@ export function observeToolbarMinimization(
     if (!minimized) minimumOffset = 0
     // At the top, retain offset zero so the large title returns. Else keep the visible content anchored.
     if (offset > 0 && Number.isFinite(oldOrigin) && Number.isFinite(newOrigin)) {
-      scroller.scrollTop = Math.max(0, offset + displacement)
+      setProgrammaticScrollTop(scroller, Math.max(0, offset + displacement))
       previousOffset = Math.max(0, scroller.scrollTop)
     }
     notify()

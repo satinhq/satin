@@ -6,9 +6,16 @@ export function installLaunchWatchdog(budgetMs: number) {
   const loadedScripts = new WeakSet<HTMLScriptElement>()
   let launchVisibleMs = 0
   let failureKind: 'recoverable' | 'fatal' = 'recoverable'
+  // Cloudflare injects Web Analytics after the site is built, so its tag cannot carry our
+  // optional marker. Match the beacon itself, including Cloudflare's versioned path.
+  const optionalScript = (script: HTMLScriptElement) =>
+    script.hasAttribute('data-satin-launch-optional') ||
+    /^https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js(?:\/v[^/?#]+)?(?:[?#]|$)/.test(
+      script.src,
+    )
   const pendingScript = () =>
     [...document.querySelectorAll<HTMLScriptElement>('script[src]')].some(
-      script => !script.hasAttribute('data-satin-launch-optional') && !loadedScripts.has(script),
+      script => !optionalScript(script) && !loadedScripts.has(script),
     )
   let idleVisibleMs = 0
   let previousTime = performance.now()
@@ -85,10 +92,10 @@ export function installLaunchWatchdog(budgetMs: number) {
     performance.mark('satin-launch-failed')
   }
   // Script load/error events are receipts for this document's actual elements.
-  // Generated auxiliary data is explicitly optional; ordinary scripts remain required.
+  // Ordinary scripts remain required.
   type ScriptInput = { type: 'loaded' | 'failed' | 'aborted'; script: HTMLScriptElement }
   const receiveScript = ({ type, script }: ScriptInput) => {
-    if (revealed || script.hasAttribute('data-satin-launch-optional')) return
+    if (revealed || optionalScript(script)) return
     if (type !== 'loaded') {
       showFailure(
         type === 'aborted'

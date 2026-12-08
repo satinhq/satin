@@ -8,9 +8,9 @@ import {
   glassUnionDiagnostics,
   roundedRectDistance,
   smoothMinimum,
-} from './morphField.ts'
-import type { SurfaceRenderSpec } from './renderSpecs.ts'
-import type { GlassRegion } from './regions.ts'
+} from '../../../glass/dist/morphField.js'
+import type { SurfaceRenderSpec } from '../../../glass/dist/renderSpecs.js'
+import type { GlassRegion } from '../../../glass/dist/regions.js'
 
 const circle = (centerX: number) => ({
   centerX,

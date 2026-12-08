@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
-import { tabInkBand } from './tabGlyphInk.ts'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import { tabInkBand } from '../../../../glass/dist/webgpu/tabGlyphInk.js'
 
 // The layered tab atlas (complete icons above complete labels) must not cost more than the flat
 // atlas it replaced. Each plane stores the bar frame plus a transparent margin, not the backdrop's
 // 128 pt vertical overscan, which never holds ink.
 
-vi.mock('./foreground.ts', async original => ({
-  ...(await original<typeof import('./foreground.ts')>()),
+vi.mock('../../../../glass/dist/webgpu/foreground.js', async original => ({
+  ...(await original<typeof import('../../../../glass/dist/webgpu/foreground.js')>()),
   captureRegionForeground: vi.fn(async () => {
     const canvas = document.createElement('canvas')
     canvas.width = 120

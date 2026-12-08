@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { ProductionGlassRuntime } from './production.ts'
-import { TabMotion } from '../lens/tabMotion.ts'
+import { beginPendingContentInstall, commitPreparedContent, prepareSources } from './productionPrepare.ts'
+import { RegionBridge } from './regionBridge.ts'
+import { TabMotion } from '../../../../glass/dist/lens/tabMotion.js'
 import { WebGPUClient } from './client.ts'
 
 // The real shared ProductionGlassRuntime.create(): ownership across StrictMode's setup → cleanup → setup
@@ -49,7 +51,7 @@ it('does not defer a held tab source behind destination layout scroll events', (
     options: { elements: { scroller: document.createElement('div') } },
   })
   try {
-    runtime.schedulePrepare()
+    runtime.schedulePrepare('dom-damage')
     expect(frame).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   } finally {
@@ -273,4 +275,253 @@ it('restores the committed tab without carrying an earlier selection lens into e
   runtime['minimizeTrack']('restore')
   expect(motion.capsule().centerX).toBe(250)
   expect(motion.lensMix).toBe(0)
+})
+
+it('defers content-begin until atomic commit during a tab switch, suppresses hidden postScroll, and preserves region foregrounds', () => {
+  vi.useFakeTimers()
+  const frame = vi.fn(() => 1)
+  vi.stubGlobal('requestAnimationFrame', frame)
+  const panelA = document.createElement('div')
+  panelA.dataset.satinTabPanel = 'a'
+  const scrollerA = document.createElement('div')
+  panelA.append(scrollerA)
+  const panelB = document.createElement('div')
+  panelB.dataset.satinTabPanel = 'b'
+  const scrollerB = document.createElement('div')
+  panelB.append(scrollerB)
+  document.body.append(panelA, panelB)
+
+  const fired: unknown[] = []
+  const bindCalls: unknown[][] = []
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+  Object.assign(runtime, {
+    attached: true,
+    contentSwitchPending: false,
+    contentInstall: undefined,
+    lastScrollAt: performance.now(),
+    minimize: { compact: false },
+    minimizeDom: undefined,
+    options: { elements: { scroller: scrollerA, contentHost: scrollerA } },
+    fire: (req: unknown) => fired.push(req),
+    teardown: vi.fn(),
+    bind: (...args: unknown[]) => bindCalls.push(args),
+    schedulePrepare: vi.fn(),
+  })
+  try {
+    runtime.retargetContent(scrollerB, scrollerB)
+    // Tab bar spring must NOT freeze with an early content-begin before prepareRevision commits.
+    expect(runtime.contentSwitchPending).toBe(true)
+    expect(runtime.contentInstall).toBeUndefined()
+    expect(fired).toEqual([])
+    expect(bindCalls).toEqual([[undefined, { deferRefresh: true, preserveForegrounds: true }]])
+
+    // Hidden incoming scroller restoration must not post source-scroll over the outgoing tab.
+    ;(runtime as unknown as { postScroll: (top: number, left: number) => void }).postScroll(120, 0)
+    expect(fired).toEqual([])
+
+    // Pending tab switch still bypasses SCROLL_IDLE_MS so preparation starts immediately.
+    const realSchedule = ProductionGlassRuntime.prototype.schedulePrepare
+    realSchedule.call(runtime, 'content-retarget')
+    expect(frame).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Atomic commit opens content-begin, clears contentSwitchPending, and commits content-commit.
+    let nextRev = 40
+    const posted: unknown[] = []
+    Object.assign(runtime, {
+      nextTransport: () => ++nextRev,
+      post: async (req: { type: string; revision?: number }) => {
+        posted.push(req)
+        return { accepted: true, revision: req.revision }
+      },
+    })
+    expect(beginPendingContentInstall(runtime)).toBe(true)
+    expect(runtime.contentSwitchPending).toBe(false)
+    expect(runtime.contentInstall).toBe(41)
+    expect(fired).toEqual([{ type: 'content-begin', revision: 41 }])
+    return commitPreparedContent(runtime, () => true).then(committed => {
+      expect(committed).toBe(true)
+      expect(runtime.contentInstall).toBeUndefined()
+      expect(posted).toEqual([{ type: 'content-commit', revision: 41 }])
+    })
+  } finally {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('clears contentSwitchPending and contentHold on prepare failure, detach, and dispose (S1)', async () => {
+  const scroller = document.createElement('div')
+  scroller.scrollTop = 90
+  const fired: unknown[] = []
+  const client = {
+    post: vi.fn(),
+    fire: vi.fn(),
+    park: vi.fn(() => Promise.resolve()),
+  } as unknown as WebGPUClient
+  const bridge = new RegionBridge(client, 'light')
+  ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+  Object.assign(runtime, {
+    attached: true,
+    revision: 0,
+    navigationRevision: 0,
+    navigationActive: false,
+    lifecycleHidden: false,
+    serial: Promise.resolve(),
+    preparingPlaneHosts: new Set(),
+    contentSwitchPending: true,
+    appRegions: bridge,
+    scrollerPlane: 'content',
+    triggerValues: () => undefined,
+    fire: (req: unknown) => fired.push(req),
+    fail: vi.fn(),
+    replaceFailedSourcePixels: vi.fn(),
+    options: {
+      // Missing canvas/specs forces both prepareRevision attempts to throw before commit.
+      elements: { scroller, contentHost: scroller },
+    },
+  })
+
+  await expect(prepareSources(runtime)).rejects.toThrow()
+  expect(runtime.contentSwitchPending).toBe(false)
+  expect((bridge as unknown as { contentHold: boolean }).contentHold).toBe(false)
+  // Live offset was flushed on recovery, and subsequent scrolls continue posting.
+  expect(fired).toContainEqual(expect.objectContaining({ type: 'source-scroll', y: 90 }))
+  fired.length = 0
+  ;(runtime as unknown as { postScroll: (top: number, left: number) => void }).postScroll(140, 0)
+  expect(fired).toContainEqual(expect.objectContaining({ type: 'source-scroll', y: 140 }))
+
+  // Also verify sourceInstalled clears contentHold when the batch rejects.
+  ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+  await expect(bridge.sourceInstalled(Promise.reject(new Error('rejected')), 'light')).rejects.toThrow(
+    'rejected',
+  )
+  expect((bridge as unknown as { contentHold: boolean }).contentHold).toBe(false)
+
+  // Verify detach() and dispose() clear contentSwitchPending via teardown().
+  const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts')
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+  })
+  try {
+    Object.assign(runtime, {
+      owner: runtime.options,
+      client,
+      photoRecovery: { dispose: vi.fn() },
+      minimize: { unbind: vi.fn() },
+      menuCancel: vi.fn(),
+      coverageInstalled: vi.fn(),
+      releasePinnedTops: vi.fn(),
+      menuSurface: { cancel: vi.fn() },
+      scrollScopes: [],
+    })
+    runtime.contentSwitchPending = true
+    ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+    runtime.detach(runtime.options)
+    expect(runtime.contentSwitchPending).toBe(false)
+    expect((bridge as unknown as { contentHold: boolean }).contentHold).toBe(false)
+
+    runtime.contentSwitchPending = true
+    ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+    runtime.dispose(runtime.options)
+    expect(runtime.contentSwitchPending).toBe(false)
+    expect((bridge as unknown as { contentHold: boolean }).contentHold).toBe(false)
+  } finally {
+    if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts)
+    else delete (document as unknown as { fonts?: unknown }).fonts
+  }
+})
+
+it('does not let a failing older prepare clear a newer tab switch contentSwitchPending or contentHold (S2 REVIEW-8)', async () => {
+  const panelB = document.createElement('div')
+  panelB.dataset.satinTabPanel = 'b'
+  const scrollerB = document.createElement('div')
+  panelB.append(scrollerB)
+  const panelC = document.createElement('div')
+  panelC.dataset.satinTabPanel = 'c'
+  const scrollerC = document.createElement('div')
+  panelC.append(scrollerC)
+  document.body.append(panelB, panelC)
+
+  const client = {
+    post: vi.fn(),
+    fire: vi.fn(),
+    park: vi.fn(() => Promise.resolve()),
+  } as unknown as WebGPUClient
+  const bridge = new RegionBridge(client, 'light')
+  ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+  Object.assign(runtime, {
+    attached: true,
+    revision: 0,
+    navigationRevision: 0,
+    navigationActive: false,
+    lifecycleHidden: false,
+    serial: Promise.resolve(),
+    preparingPlaneHosts: new Set(),
+    contentSwitchPending: true,
+    contentSwitchGeneration: 1,
+    appRegions: bridge,
+    scrollerPlane: 'content',
+    minimize: { compact: false },
+    minimizeDom: undefined,
+    triggerValues: () => undefined,
+    fire: vi.fn(),
+    teardown: vi.fn(),
+    bind: vi.fn(() => {
+      ;(bridge as unknown as { contentHold: boolean }).contentHold = true
+    }),
+    schedulePrepare: vi.fn(),
+    replaceFailedSourcePixels: vi.fn(),
+    fail: vi.fn(() => {
+      // Simulate user retargeting to tab C between attempt 0 and attempt 1 of B's failing prepare.
+      runtime.retargetContent(scrollerC, scrollerC)
+    }),
+    options: {
+      elements: { scroller: scrollerB, contentHost: scrollerB },
+    },
+  })
+
+  await expect(prepareSources(runtime)).rejects.toThrow()
+  // C bumped contentSwitchGeneration from 1 -> 2, so B's failed attempt 1 must NOT clear C's flags.
+  expect(runtime.contentSwitchGeneration).toBe(2)
+  expect(runtime.contentSwitchPending).toBe(true)
+  expect((bridge as unknown as { contentHold: boolean }).contentHold).toBe(true)
+})
+
+it('skips whenScrollDrawn for windowRecentre while a tab switch is pending (N4)', () => {
+  const callbacks: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    callbacks.push(cb)
+    return callbacks.length
+  })
+  const whenScrollDrawn = vi.fn()
+  const prepare = vi.fn(() => Promise.resolve())
+  const scroller = document.createElement('div')
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+  Object.assign(runtime, {
+    attached: true,
+    contentSwitchPending: true,
+    contentInstall: undefined,
+    lastScrollAt: 0,
+    scrollWaiting: false,
+    prepareFrame: 0,
+    options: { elements: { scroller, contentHost: scroller } },
+    whenScrollDrawn,
+    prepare,
+  })
+  try {
+    ProductionGlassRuntime.prototype.schedulePrepare.call(runtime, 'coverage-demand')
+    expect(callbacks).toHaveLength(1)
+    callbacks[0]!(0)
+    expect(whenScrollDrawn).not.toHaveBeenCalled()
+    expect(prepare).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

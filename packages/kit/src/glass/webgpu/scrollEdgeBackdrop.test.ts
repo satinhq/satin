@@ -12,7 +12,7 @@ import {
   edgeMaterialOver,
   edgeMaterialPass,
 } from '../../navigation/scrollEdgeMaterial.ts'
-import { edgesUnderSurface } from './edgePass.ts'
+import { edgesUnderSurface } from '../../../../glass/dist/webgpu/edgePass.js'
 
 const css = frameworkStyleDeclarations()
 afterEach(() => {
@@ -356,4 +356,58 @@ it('composes the search drawer edge into glass backdrops at rest, so the field r
   const screen = document.createElement('div')
   const route = { screen, motion: screen }
   expect(readScrollEdges(document, true, [route] as never)).not.toContainEqual(edge)
+})
+
+it('drops backdrop-filter on hidden scroll edges at rest while keeping pinned header layers and hairline visible', () => {
+  const stylesheet = document.createElement('style')
+  stylesheet.textContent = css
+  document.head.append(stylesheet)
+  const host = document.createElement('div')
+  host.innerHTML = `
+    <div data-satin-navigation-edge-host="true">
+      <div id="edge" data-satin-scroll-edge="top" data-satin-scroll-edge-visible="false"></div>
+      <div id="wide" data-satin-scroll-edge-layer="wide"></div>
+      <div id="finish" data-satin-scroll-edge-layer="finish"></div>
+    </div>
+    <div data-satin-list="plain">
+      <section data-satin-list-section="true">
+        <div id="header" data-satin-section-header="true" data-satin-section-header-pinned="true">
+          <div id="material" data-satin-edge-material="true"></div>
+        </div>
+      </section>
+    </div>`
+  document.body.append(host)
+  try {
+    const edge = document.getElementById('edge')!
+    const wide = document.getElementById('wide')!
+    const finish = document.getElementById('finish')!
+    const material = document.getElementById('material')!
+
+    // At rest (hidden): zero backdrop-filter surfaces kept alive.
+    expect(getComputedStyle(edge).backdropFilter).toBe('none')
+    expect(getComputedStyle(wide).display).toBe('none')
+    expect(getComputedStyle(finish).display).toBe('none')
+
+    // A pinned plain-list header keeps its material element visible (carries saturate + 1px hairline).
+    expect(getComputedStyle(material).display).toBe('block')
+    expect(getComputedStyle(material).boxShadow).toContain('inset')
+
+    // When scrolled visible (fresh elements so happy-dom evaluates the sibling combinator cleanly):
+    // all three native layers are active.
+    host.innerHTML = `
+      <div data-satin-navigation-edge-host="true">
+        <div id="edge-vis" data-satin-scroll-edge="top" data-satin-scroll-edge-visible="true"></div>
+        <div id="wide-vis" data-satin-scroll-edge-layer="wide"></div>
+        <div id="finish-vis" data-satin-scroll-edge-layer="finish"></div>
+      </div>`
+    const edgeVis = document.getElementById('edge-vis')!
+    const wideVis = document.getElementById('wide-vis')!
+    const finishVis = document.getElementById('finish-vis')!
+    expect(getComputedStyle(edgeVis).backdropFilter).not.toBe('none')
+    expect(getComputedStyle(wideVis).display).toBe('block')
+    expect(getComputedStyle(finishVis).display).toBe('block')
+  } finally {
+    host.remove()
+    stylesheet.remove()
+  }
 })

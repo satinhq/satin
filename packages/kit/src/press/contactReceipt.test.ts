@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkerMinimize } from '../glass/webgpu/minimize.ts'
-import type { RuntimeOptions } from '../glass/renderSpecs.ts'
+import type { RuntimeOptions } from '../../../glass/dist/renderSpecs.js'
 import {
   ownPhysicalContact,
   consumePhysicalContact,

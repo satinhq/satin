@@ -3,7 +3,7 @@ import {
   applyReferenceRegularTint,
   REFERENCE_REGULAR_TINT_PRESETS,
   referenceRegularTintAt,
-} from './referenceRegularTint.ts'
+} from '../../../../glass/dist/lens/referenceRegularTint.js'
 
 const samples = [
   { input: [0, 0, 0], light: [19, 19, 19], dark: [19, 19, 19] },

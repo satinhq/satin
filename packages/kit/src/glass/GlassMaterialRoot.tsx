@@ -17,11 +17,13 @@ export function GlassMaterialRoot({
   children,
   displacement,
   prepared = true,
+  launchContentReady,
   onLaunchReady,
 }: PropsWithChildren<{
   displacement: GlassDisplacementPolicy
   /** Lazy renderer modules wait for the verified offline bundle on first install. */
   prepared?: boolean
+  launchContentReady?: Promise<void>
   onLaunchReady?: (ready: boolean) => void
 }>) {
   const scene = useRef<HTMLDivElement>(null)
@@ -71,6 +73,7 @@ export function GlassMaterialRoot({
           chrome={chromeLayer}
           enabled={prepared && capability.state === 'displacement'}
           capabilitySettled={prepared}
+          launchContentReady={launchContentReady}
           onLaunchReady={onLaunchReady}
         >
           {children}

@@ -2,12 +2,12 @@
 import * as accessoryMotion from './accessoryMorph.ts'
 import * as presentationFrame from '../presentationFrame.ts'
 import { afterEach, expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
-import { Glass } from '../regions.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../../glass/dist/regions.js'
 import type { WebGPUClient } from './client.ts'
 import { demandBands } from './captureDemand.ts'
-import { uncoveredRows } from './captureBands.ts'
-import type { GlassRendererOperation } from '../rendererContract.ts'
+import { uncoveredRows } from '../../../../glass/dist/webgpu/captureBands.js'
+import type { GlassRendererOperation } from '../../../../glass/dist/rendererContract.js'
 import { RegionBridge } from './regionBridge.ts'
 import { preparePresentationGlassMotion } from '../../presentation/glassMotion.ts'
 import { observePresenterViewport } from './presenterViewport.ts'
@@ -16,7 +16,7 @@ vi.mock('./presenterViewport.ts', () => ({
   observePresenterViewport: vi.fn(() => ({ sample() {}, dispose() {} })),
 }))
 
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 afterEach(() => {
@@ -565,7 +565,9 @@ it('covers the entire sheet travel before releasing its visible dismissal', asyn
     await Promise.resolve()
     expect(ready).toBe(true)
     expect(motion.admitted).toBe(false)
-    // A delayed preparation receipt cannot admit the running successor clock.
+    // A delayed preparation receipt cannot admit the running successor clock. The bridge sends
+    // the clock's scene at once; receipts are driven by hand from here.
+    bridge.unbind()
     const preparedTrack = motion.track
     motion.start()
     await Promise.resolve()

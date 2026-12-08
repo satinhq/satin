@@ -15,6 +15,7 @@ import {
 } from '../lens/tabRestoreMotion.ts'
 import {
   measuredMinimizeProgress,
+  minimizedCircle,
   minimizePlacement,
   TAB_MINIMIZE_DURATION,
 } from '../lens/tabMinimizeMotion.ts'
@@ -28,7 +29,12 @@ import {
 import { glassBlendRadius } from '../fieldGeometry.ts'
 import type { CapsuleShape, RuntimeOptions, SurfaceRenderSpec } from '../renderSpecs.ts'
 import { AccessoryMorph, accessoryMorphReadout } from './accessoryMorph.ts'
-import { timelineOffset, timelineStart } from '../../motion/animate.ts'
+import {
+  simplifySampledTracks,
+  timelineOffset,
+  timelineStart,
+  type TrackReader,
+} from '../../motion/animate.ts'
 
 /** Canvas-vs-DOM presentation lag budget for tab glyphs (macOS WKWebView 12o minrec showed
  * glyphs up to ~50 pt outside a growing capsule; a 1–2 frame track lead did not remove it). */
@@ -36,6 +42,13 @@ const GLYPH_LAG_MS = 50
 /** Half the visible glyph (icon or label) width, and the edge fade, in points. */
 const GLYPH_HALF_WIDTH = 26
 const GLYPH_EDGE_RAMP = 10
+/** Portrait items stand their glyph above the label: CSS lifts each item 1.25 pt (0.5 pt with
+ * custom icons), and the glyph drops 7 pt to the minimized circle's centre. Landscape items put
+ * the glyph beside the label, already on the row's centre line. */
+const PORTRAIT_GLYPH_DROP = 7
+function glyphBaseline(rowLayout: boolean, customIcons: boolean) {
+  return rowLayout ? 0 : customIcons ? -0.5 : -1.25
+}
 /** The bar and its Search member are one glass field. At this spacing they join below a
  * 6 pt gap: native shows one shared seam frame as they part (owner's iPhone recording, Apple
  * Music) and joins the circle into the growing bar from about a 6 pt gap. */
@@ -86,15 +99,11 @@ export class WorkerMinimize {
     this.accessory = new AccessoryMorph(options.elements.chrome.dock)
     const chrome = tabBottomChrome(options.elements.chrome.dock)
     if (chrome) this.unregisterCompactBar = registerCompactTabBar(chrome, () => restore('tap'))
-    const g = options.geometry,
-      b = this.button
+    const b = this.button
     b.className = 'satin-lens-tab-minimize-restore'
     b.setAttribute('aria-label', 'Show tab bar')
     b.hidden = true
-    Object.assign(b.style, {
-      left: `${g.dockX + (g.tabBarMinimizedOffsetX ?? 7)}px`,
-      top: `${g.dockY + 7}px`,
-    })
+    this.placeRestoreControl()
     this.gesture = new TabCompactGesture({
       restore: dragging => restore(dragging ? 'drag' : 'tap'),
       ...drag,
@@ -195,6 +204,7 @@ export class WorkerMinimize {
         dock.inert = false
         this.showCompactLayout(direction === 'collapse' || this.gesture.active, at + delay)
       }
+      const pose = this.compactPose()
       const frames = Array.from({ length: 241 }, (_, i) => {
         const time = at + ((duration + delay) * i) / 240
         const f = this.sample(time),
@@ -202,37 +212,33 @@ export class WorkerMinimize {
         return {
           ...p,
           ...f,
-          height: g.dockHeight + (48 - g.dockHeight) * f.heightProgress,
-          y: 7 * f.heightProgress,
+          height: g.dockHeight + (pose.circle.size - g.dockHeight) * f.heightProgress,
+          y: pose.circle.inset * f.heightProgress,
           offset: i / 240,
           time,
         }
       })
-      let animationIndex = 0
-      const animate = (el: Element | null, keys: Keyframe[]) => {
-        if (!el) return
-        if (refresh) {
-          const effect = this.animations[animationIndex++]?.effect
-          if (effect instanceof KeyframeEffect) effect.setKeyframes(keys)
-          return
-        }
-        const a = el.animate(keys, { duration: duration + delay, fill: 'both' })
-        a.startTime = timelineStart(at)
-        this.animations.push(a)
+      // The ink's tracks are collected, thinned together (`inkPositions`), then played.
+      const tracks: { element: Element; samples: Keyframe[] }[] = []
+      const inkTracks: InkTracks = { clip: -1, plane: -1, glyphs: [], width: g.dockWidth }
+      const animate = (el: Element | null, samples: Keyframe[]) => {
+        if (!el) return -1
+        tracks.push({ element: el, samples })
+        return tracks.length - 1
       }
       // The ink clip spans every member: the leading shortcut and, with a Search role, the
       // trailing Search member. Glyphs in the gap between them fade out (`covered` below).
       const searchMember = this.searchMemberGeometry()
       const clipRight = (f: (typeof frames)[number]) =>
         searchMember ? Math.max(f.x + f.width, g.dockWidth - searchMember.inset) : f.x + f.width
-      animate(
+      inkTracks.clip = animate(
         dock.querySelector('.satin-lens-tab-ink-clip'),
         frames.map(f => ({
           offset: f.offset,
           transform: `translateX(${f.x}px) scaleX(${(clipRight(f) - f.x) / g.dockWidth})`,
         })),
       )
-      animate(
+      inkTracks.plane = animate(
         dock.querySelector('.satin-lens-tab-ink-plane'),
         frames.map(f => ({
           offset: f.offset,
@@ -240,6 +246,12 @@ export class WorkerMinimize {
         })),
       )
       const custom = !!dock.querySelector('[data-satin-custom-icons]')
+      const rowLayout = isRowLayout(dock)
+      const baseline = glyphBaseline(rowLayout, custom)
+      const drop = rowLayout ? 0 : PORTRAIT_GLYPH_DROP
+      // Each glyph's own centre and half extent: a landscape item centres its glyph and label
+      // together, so the glyph sits left of the item's centre and the pair is wider than a glyph.
+      const glyph = tabs.map((tab, index) => glyphFrame(tab, rowLayout, g.tabBarCentres?.[index]))
       // The glass capsule is a canvas frame that reaches the screen later than these DOM
       // keyframes. An unselected glyph shows only once the capsule as it was GLYPH_LAG_MS
       // earlier already contains it, so it never sits outside a lagging, growing capsule.
@@ -252,28 +264,41 @@ export class WorkerMinimize {
         : -1
       const covered = (index: number, x: number, i: number) => {
         if (index === selected || index === searchIndex) return 1
-        const c = (g.tabBarCentres?.[index] ?? 53 + index * 85) + x,
+        const c = (glyph[index]?.fadeCentre ?? 53 + index * 85) + x,
+          half = glyph[index]?.halfWidth ?? GLYPH_HALF_WIDTH,
           p = lagged[i]
         return Math.max(
           0,
           Math.min(
             1,
-            (Math.min(c - GLYPH_HALF_WIDTH - p.x, p.x + p.width - c - GLYPH_HALF_WIDTH) +
-              GLYPH_EDGE_RAMP) /
+            (Math.min(c - half - p.x, p.x + p.width - c - half) + GLYPH_EDGE_RAMP) /
               GLYPH_EDGE_RAMP,
           ),
         )
       }
       dock.querySelectorAll('[role="tab"]').forEach((tab, index) => {
+        const item = g.tabBarCentres?.[index] ?? 53 + index * 85
+        const placed = (track: number) =>
+          inkTracks.glyphs.push({
+            track,
+            item,
+            centre: glyph[index]?.centre ?? item,
+            halfWidth: glyph[index]?.halfWidth ?? GLYPH_HALF_WIDTH,
+            halfHeight: g.dockHeight / 2,
+          })
         if (index === searchIndex && searchMember) {
-          animate(tab, this.searchGlyphFrames(frames, index, searchMember, custom))
+          const track = animate(
+            tab,
+            this.searchGlyphFrames(frames, glyph[index]?.centre, searchMember, baseline, drop),
+          )
+          placed(track)
           animate(
             tab.querySelector('small'),
             frames.map(f => ({ offset: f.offset, opacity: Math.max(0, Math.min(1, 1 - f.fade)) })),
           )
           return
         }
-        animate(
+        const track = animate(
           tab,
           frames.map((f, i) => {
             const ink = tabMinimizeInkFrame({
@@ -281,22 +306,40 @@ export class WorkerMinimize {
               fade: f.fade,
               width: g.dockWidth,
               centre: g.tabBarCentres?.[index] ?? 53 + index * 85,
-              selectedCentre: g.tabBarCentres?.[selected] ?? 53 + selected * 85,
+              selectedCentre: glyph[selected]?.centre ?? 53 + selected * 85,
               selected: index === selected,
-              compactCentre: (g.tabBarMinimizedOffsetX ?? 7) + 24,
+              compactCentre: pose.centreX,
             })
             return {
               offset: f.offset,
-              transform: `translate3d(${ink.x}px,${(custom ? -0.5 : -1.25) + 7 * f.progress}px,0) scale(${ink.scale})`,
+              transform: `translate3d(${ink.x}px,${baseline + drop * f.progress}px,0) scale(${ink.scale})`,
               opacity: ink.opacity * covered(index, ink.x, i),
             }
           }),
         )
+        placed(track)
         animate(
           tab.querySelector('small'),
           frames.map(f => ({ offset: f.offset, opacity: Math.max(0, Math.min(1, 1 - f.fade)) })),
         )
       })
+      // One keyframe per sample would make WebKit measure 241 keyframes per layer in every
+      // compositing update of a touch scroll; the composed ink stays within its bound.
+      const thinned = simplifySampledTracks(
+        tracks.map(track => track.samples),
+        read => inkPositions(read, inkTracks),
+      )
+      for (const [index, { element }] of tracks.entries()) {
+        const keys = thinned[index]!
+        if (refresh) {
+          const effect = this.animations[index]?.effect
+          if (effect instanceof KeyframeEffect) effect.setKeyframes(keys)
+          continue
+        }
+        const a = element.animate(keys, { duration: duration + delay, fill: 'both' })
+        a.startTime = timelineStart(at)
+        this.animations.push(a)
+      }
       return frames
     }
     const frames = renderInk(false)
@@ -355,6 +398,7 @@ export class WorkerMinimize {
       previous.dockWidth !== options.geometry.dockWidth ||
       previous.dockHeight !== options.geometry.dockHeight ||
       previous.tabBarMinimizedOffsetX !== options.geometry.tabBarMinimizedOffsetX ||
+      previous.tabBarMinimizedTrailingX !== options.geometry.tabBarMinimizedTrailingX ||
       previous.tabBarSelectedIndex !== options.geometry.tabBarSelectedIndex ||
       previous.tabBarCentres?.some(
         (centre, index) => centre !== options.geometry.tabBarCentres?.[index],
@@ -362,10 +406,27 @@ export class WorkerMinimize {
     // Filled WAAPI transforms survive rotation. Reproject the same samples into the new
     // slot, including the settled compact frame, without restarting the morph clock.
     if (geometryChanged) this.refreshInkGeometry?.()
-    const g = options.geometry
+    this.placeRestoreControl()
+  }
+  /**
+   * The leading circle of the minimized bar, in the bar's frame: its size and inset
+   * (`minimizedCircle`), its left edge and its centre.
+   */
+  private compactPose() {
+    const g = this.options.geometry
+    const circle = minimizedCircle(g.dockHeight)
+    const offsetX = g.tabBarMinimizedOffsetX ?? circle.inset
+    return { circle, offsetX, centreX: offsetX + circle.size / 2 }
+  }
+  /** The restore control is the leading circle's hit target: exactly where the glass draws it. */
+  private placeRestoreControl() {
+    const g = this.options.geometry
+    const { circle, offsetX } = this.compactPose()
     Object.assign(this.button.style, {
-      left: `${g.dockX + (g.tabBarMinimizedOffsetX ?? 7)}px`,
-      top: `${g.dockY + 7}px`,
+      left: `${g.dockX + offsetX}px`,
+      top: `${g.dockY + circle.inset}px`,
+      width: `${circle.size}px`,
+      height: `${circle.size}px`,
     })
   }
   current(spec: SurfaceRenderSpec) {
@@ -405,10 +466,14 @@ export class WorkerMinimize {
     const dock = this.options.elements.chrome.dock
     if (!dock.querySelector('[role="tab"][data-satin-tab-role="search"]')) return undefined
     const g = this.options.geometry
+    const { circle, offsetX } = this.compactPose()
+    // The trailing circle is placed by the tab bar layout (`tabBarMinimizedTrailingX`);
+    // without one, it mirrors the leading circle.
+    const trailingX = g.tabBarMinimizedTrailingX ?? g.dockWidth - offsetX - circle.size
     return {
       dockWidth: g.dockWidth,
       dockHeight: g.dockHeight,
-      inset: g.tabBarMinimizedOffsetX ?? 7,
+      inset: g.dockWidth - trailingX - circle.size,
     }
   }
 
@@ -419,16 +484,15 @@ export class WorkerMinimize {
    */
   private searchGlyphFrames(
     frames: readonly (MinimizeFrame & { offset: number })[],
-    index: number,
+    glyphCentre: number | undefined,
     member: SearchMemberGeometry,
-    customIcons: boolean,
+    baseline: number,
+    drop: number,
   ): Keyframe[] {
-    const restCentre = this.options.geometry.tabBarCentres?.[index] ?? member.dockWidth - 40
-    const travel = searchCircleCentre(member) - restCentre
-    const baseline = customIcons ? -0.5 : -1.25
+    const travel = searchCircleCentre(member) - (glyphCentre ?? member.dockWidth - 40)
     return frames.map(f => ({
       offset: f.offset,
-      transform: `translate3d(${travel * f.search}px,${baseline + 7 * f.progress}px,0) scale(1)`,
+      transform: `translate3d(${travel * f.search}px,${baseline + drop * f.progress}px,0) scale(1)`,
       opacity: 1,
     }))
   }
@@ -472,9 +536,11 @@ export class WorkerMinimize {
       }
     }
     const g = this.options.geometry,
+      pose = this.compactPose(),
       p = minimizePlacement(f.progress, g.dockWidth, g.dockHeight, g.tabBarMinimizedOffsetX),
-      height = g.dockHeight + (48 - g.dockHeight) * f.heightProgress,
-      y = 7 * f.heightProgress,
+      height = g.dockHeight + (pose.circle.size - g.dockHeight) * f.heightProgress,
+      y = pose.circle.inset * f.heightProgress,
+      radius = pose.circle.size / 2,
       pill = spec.tabSelection?.capsule
     const bar = {
       centerX: p.x + p.width / 2,
@@ -504,13 +570,11 @@ export class WorkerMinimize {
             lensMix: 0,
             materialMix: spec.tabSelection!.materialMix * (1 - Math.max(0, Math.min(1, f.fade))),
             capsule: {
-              centerX:
-                pill.centerX * (1 - f.progress) +
-                ((g.tabBarMinimizedOffsetX ?? 7) + 24) * f.progress,
-              centerY: 31,
-              halfWidth: pill.halfWidth * (1 - f.progress) + 24 * f.progress,
-              halfHeight: pill.halfHeight * (1 - f.progress) + 24 * f.progress,
-              radius: pill.radius * (1 - f.progress) + 24 * f.progress,
+              centerX: pill.centerX * (1 - f.progress) + pose.centreX * f.progress,
+              centerY: g.dockHeight / 2,
+              halfWidth: pill.halfWidth * (1 - f.progress) + radius * f.progress,
+              halfHeight: pill.halfHeight * (1 - f.progress) + radius * f.progress,
+              radius: pill.radius * (1 - f.progress) + radius * f.progress,
             },
           }
         : undefined,
@@ -567,8 +631,79 @@ export class WorkerMinimize {
   }
 }
 
+/** Which collected tracks are the ink clip, its plane and the glyphs (-1: absent). */
+type InkTracks = {
+  clip: number
+  plane: number
+  glyphs: {
+    track: number
+    /** The item's centre in the bar: the glyph track's transform origin. */
+    item: number
+    centre: number
+    halfWidth: number
+    halfHeight: number
+  }[]
+  width: number
+}
+
+/**
+ * Where the minimize ink sits on screen, composed as the DOM composes it: the clip's edges
+ * (`translateX(x) scaleX(s)` from the bar's origin) and each glyph's corners, through the clip,
+ * the counter-scaled plane inside it (`scaleX(p) translateX(t)`) and the glyph's own
+ * `translate3d(dx, dy, 0) scale(k)` about its item's centre.
+ */
+function inkPositions(read: TrackReader, ink: InkTracks) {
+  const clipX = ink.clip < 0 ? 0 : read(ink.clip, 'transform', 0)
+  const clipScale = ink.clip < 0 ? 1 : read(ink.clip, 'transform', 1)
+  const planeScale = ink.plane < 0 ? 1 : read(ink.plane, 'transform', 0)
+  const planeX = ink.plane < 0 ? 0 : read(ink.plane, 'transform', 1)
+  const onScreen = (x: number) => clipX + clipScale * planeScale * (x + planeX)
+  const positions = [clipX, clipX + clipScale * ink.width]
+  for (const glyph of ink.glyphs) {
+    const dx = read(glyph.track, 'transform', 0)
+    const dy = read(glyph.track, 'transform', 1)
+    const scale = read(glyph.track, 'transform', 3)
+    for (const side of [-1, 1]) {
+      const x = glyph.centre - glyph.item + side * glyph.halfWidth
+      positions.push(onScreen(glyph.item + dx + scale * x), dy + scale * side * glyph.halfHeight)
+    }
+  }
+  return positions
+}
+
 function atRest(frame: MinimizeFrame) {
   return (
     frame.progress === 0 && frame.heightProgress === 0 && frame.fade === 0 && frame.search === 0
   )
+}
+
+/** A short bottom dock lays each item out as a row: glyph, then label. */
+function isRowLayout(dock: HTMLElement) {
+  return dock.dataset.satinTabLayout === 'compact'
+}
+
+/**
+ * A tab's glyph in the bar's frame: its centre, and the centre and half width of what must stay
+ * inside the shrinking capsule (the glyph; in landscape, the glyph and its label). A portrait item's glyph is centred on the item; a landscape item centres
+ * glyph and label together, so its glyph lies left of the item's centre. Offsets are read from
+ * unrounded boxes and divided by the item's presented scale, which this transaction animates.
+ */
+function glyphFrame(tab: HTMLElement, rowLayout: boolean, itemCentre: number | undefined) {
+  if (itemCentre === undefined) return undefined
+  const portrait = { centre: itemCentre, fadeCentre: itemCentre, halfWidth: GLYPH_HALF_WIDTH }
+  const icon = rowLayout ? tab.querySelector<HTMLElement>('.satin-lens-tab-icon') : null
+  if (!icon) return portrait
+  const label = tab.querySelector<HTMLElement>('small')
+  const item = tab.getBoundingClientRect()
+  if (!item.width || !tab.offsetWidth) return portrait
+  const scale = item.width / tab.offsetWidth
+  const glyph = icon.getBoundingClientRect()
+  const content = label ? label.getBoundingClientRect().right : glyph.right
+  const itemMiddle = item.left + item.width / 2
+  return {
+    centre: itemCentre + (glyph.left + glyph.width / 2 - itemMiddle) / scale,
+    // The fade keeps glyph and label inside the capsule together.
+    fadeCentre: itemCentre + ((glyph.left + content) / 2 - itemMiddle) / scale,
+    halfWidth: (content - glyph.left) / scale / 2,
+  }
 }

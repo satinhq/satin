@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { GlassButton } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 let dark = false
 vi.mock('../app/appearance.ts', () => ({ useDarkAppearance: () => dark }))
 

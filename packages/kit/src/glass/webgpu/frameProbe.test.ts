@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { FrameProbe } from './frameProbe.ts'
+import { FrameProbe } from '../../../../glass/dist/webgpu/frameProbe.js'
 
 it('does not submit or count a frame cancelled while it was encoding', () => {
   const submit = vi.fn()
