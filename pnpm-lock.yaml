@@ -32,8 +32,32 @@ importers:
         specifier: ^1.79.0
         version: 1.80.0
 
+  packages/glass:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
+      '@types/react':
+        specifier: ^19.2.18
+        version: 19.2.18
+      '@webgpu/types':
+        specifier: 0.1.72
+        version: 0.1.72
+      oxlint:
+        specifier: ^1.79.0
+        version: 1.80.0
+      react:
+        specifier: ^19.2.8
+        version: 19.2.8
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
   packages/kit:
     dependencies:
+      '@satinhq/glass':
+        specifier: workspace:*
+        version: link:../glass
       sharp:
         specifier: ^0.35.4
         version: 0.35.4(@types/node@24.13.3)
@@ -158,12 +182,12 @@ importers:
 
   spikes/lens-split:
     dependencies:
-      framework7-icons:
-        specifier: 5.0.5
-        version: 5.0.5
       '@satinhq/kit':
         specifier: workspace:*
         version: link:../../packages/kit
+      framework7-icons:
+        specifier: 5.0.5
+        version: 5.0.5
       react:
         specifier: 19.2.8
         version: 19.2.8

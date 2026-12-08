@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../../app/viewport.ts'
 import { imageCaptureRevision } from '../../image/resource.ts'
 import { reportGlassError } from '../errors.ts'
 import { isUnstyledFlag, mirrorRevision, rewrittenAttributes } from './mirrorExtents.ts'
@@ -53,7 +54,7 @@ function withoutMotion(style: string | null) {
   return scratch.style.cssText
 }
 /** What changed on an ancestor in this batch of records, if anything a descendant could show. */
-function ancestorChanged(records: readonly MutationRecord[]): string | false {
+export function ancestorChanged(records: readonly MutationRecord[]): string | false {
   const rewritten = rewrittenAttributes(records)
   for (const record of records) {
     const change = !rewritten.has(record) && ancestorRecordChanged(record)
@@ -73,7 +74,7 @@ function ancestorRecordChanged(record: MutationRecord): string | false {
   )
 }
 
-const ancestorsOf = (host: HTMLElement) => {
+export const ancestorsOf = (host: HTMLElement) => {
   const chain: Element[] = []
   for (let node = host.parentElement; node; node = node.parentElement) chain.push(node)
   return chain
@@ -89,9 +90,7 @@ export function mirrorInputs(
   capture: 'viewport' | 'plane',
   range: MirrorCaptureRange | undefined,
 ) {
-  watchFonts()
   const rect = host.getBoundingClientRect()
-  const media = (query: string) => matchMedia?.(query).matches ?? false
   return JSON.stringify([
     capture,
     range?.top,
@@ -102,8 +101,20 @@ export function mirrorInputs(
     host.scrollTop,
     host.scrollLeft,
     host.scrollHeight,
-    innerWidth,
-    innerHeight,
+    ...documentInputs(host),
+  ])
+}
+
+/** What a measurement of `host` reads from the document rather than from the host and its
+ * subtree: viewport, resolution, colour scheme and contrast, text size, fonts, image capture
+ * registrations and stylesheets. */
+export function documentInputs(host: HTMLElement) {
+  watchFonts()
+  const viewport = readLayoutViewport()
+  const media = (query: string) => matchMedia?.(query).matches ?? false
+  return [
+    viewport.width,
+    viewport.height,
     devicePixelRatio,
     media('(prefers-color-scheme: dark)'),
     media('(prefers-contrast: more)'),
@@ -111,7 +122,7 @@ export function mirrorInputs(
     fontRevision,
     imageCaptureRevision(),
     document.styleSheets.length,
-  ])
+  ]
 }
 
 /** The previous measurement of `host`, when nothing it reads has changed since. */

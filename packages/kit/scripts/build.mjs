@@ -35,6 +35,17 @@ async function rewriteDeclarationImports() {
   }
 }
 
+const glassBuild = spawnSync(
+  process.execPath,
+  [resolve(packageRoot, '../glass/scripts/build.mjs')],
+  {
+    cwd: packageRoot,
+    stdio: 'inherit',
+  },
+)
+if (glassBuild.error) throw glassBuild.error
+if (glassBuild.status !== 0) process.exit(glassBuild.status ?? 1)
+
 await rm(outputDirectory, { force: true, recursive: true })
 
 const compilation = spawnSync('tsc', ['-p', 'tsconfig.build.json', '--pretty', 'false'], {
@@ -65,22 +76,14 @@ await writeFile(
     '../webgpu/entry.worker.js',
   ),
 )
-const gpuClientPath = resolve(outputDirectory, 'glass/webgpu/client.js')
 const fileWriterPath = resolve(outputDirectory, 'data/file-writer.js')
 await writeFile(fileWriterPath, rewriteFileWorker(await readFile(fileWriterPath, 'utf8')))
-await writeFile(
-  gpuClientPath,
-  (await readFile(gpuClientPath, 'utf8')).replace('./entry.worker.ts', './entry.worker.js'),
-)
-const sourcePixelsPath = resolve(outputDirectory, 'glass/webgpu/sourcePixels.js')
-await writeFile(
-  sourcePixelsPath,
-  (await readFile(sourcePixelsPath, 'utf8')).replace(
-    './sourcePixels.worker.ts',
-    './sourcePixels.worker.js',
-  ),
-)
-await copyFile(resolve(packageRoot, 'src/styles.css'), resolve(outputDirectory, 'styles.css'))
+const glassStyles = (await readFile(resolve(packageRoot, '../glass/dist/styles.css'), 'utf8'))
+  .replace(/^@layer satin\.glass \{\n/, '').replace(/\}\s*$/, '')
+const styles = (await readFile(resolve(packageRoot, 'src/styles.css'), 'utf8'))
+  .replace("@import '@satinhq/glass/styles.css';\n", '')
+  .replace('/* @satinhq/glass/styles.css */\n', glassStyles)
+await writeFile(resolve(outputDirectory, 'styles.css'), styles)
 await copyFile(
   resolve(packageRoot, 'src/styles.css.d.ts'),
   resolve(outputDirectory, 'styles.css.d.ts'),
@@ -123,11 +126,17 @@ await writeFile(
 )
 
 // Always render package reference from this build, even when the checked snapshot is stale.
-const { referenceInventory, renderReference } = await import('./api-reference.mjs')
-await writeFile(
-  resolve(guidesDirectory, 'reference.md'),
-  renderReference(await referenceInventory()),
-)
+const { glassDeclarationPrefix, referenceInventory, renderReference } = await import('./api-reference.mjs')
+const packagedInventory = await referenceInventory()
+for (const entry of packagedInventory.inventory) {
+  if (!entry.declaration.startsWith(glassDeclarationPrefix)) continue
+  const glassPath = entry.declaration.slice(glassDeclarationPrefix.length)
+  const destination = resolve(guidesDirectory, 'glass', glassPath)
+  await mkdir(dirname(destination), { recursive: true })
+  await copyFile(resolve(packageRoot, '../glass/dist', glassPath), destination)
+  entry.declaration = `glass/${glassPath}`
+}
+await writeFile(resolve(guidesDirectory, 'reference.md'), renderReference(packagedInventory))
 await copyFile(
   resolve(packageRoot, '../../docs/messaging-scroll.md'),
   resolve(guidesDirectory, 'messaging-scroll.md'),

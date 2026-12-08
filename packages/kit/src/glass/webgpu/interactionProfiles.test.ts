@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { TabMotion, TAB_INTERACTIVE_MOTION } from '../lens/tabMotion.ts'
-import { tabHeldGeometry } from './interactionProfiles.ts'
+import { TabMotion, TAB_INTERACTIVE_MOTION } from '../../../../glass/dist/lens/tabMotion.js'
+import { tabHeldGeometry } from '../../../../glass/dist/webgpu/interactionProfiles.js'
 it('reaches the observed native held tab bounds and preserves its original rest', () => {
   const motion = new TabMotion(TAB_INTERACTIVE_MOTION, tabHeldGeometry(107.5, 54, 398))
   motion.configure([59.25, 153.75, 248.25, 342.75], 107.5, 54, 398)

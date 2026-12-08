@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { SourcePixels, takeSourcePixels } from './sourcePixels.ts'
+import { SourcePixels, takeSourcePixels } from '../../../../glass/dist/webgpu/sourcePixels.js'
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()

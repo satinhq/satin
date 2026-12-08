@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
-import { Glass } from '../regions.ts'
-import type { GlassRendererRequest } from '../rendererContract.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../../glass/dist/regions.js'
+import type { GlassRendererRequest } from '../../../../glass/dist/rendererContract.js'
 import type { WebGPUClient } from './client.ts'
-import { captureRegionForeground } from './foreground.ts'
+import { captureRegionForeground } from '../../../../glass/dist/webgpu/foreground.js'
 import { RegionBridge } from './regionBridge.ts'
 
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 afterEach(() => {

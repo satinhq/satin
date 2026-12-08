@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { WebGPURaster } from './raster.ts'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
 
 // A layer canvas is presented only when what it shows changes: WebKit blocks the worker for every
 // canvas a frame draws to, in proportion to its pixels, so re-presenting an unchanged tab bar

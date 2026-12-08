@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { PendingSurfaceInput } from './pendingSurfaceInput.ts'
+import { PendingSurfaceInput } from '../../../../glass/dist/webgpu/pendingSurfaceInput.js'
 
 afterEach(() => {
   vi.useRealTimers()

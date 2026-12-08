@@ -36,6 +36,8 @@ type Extent = {
   below: number
   width: number
   height: number
+  /** Where its box's top was at that scan, in the host's content (points from its first row). */
+  top: number
   generation: number
 }
 
@@ -96,6 +98,33 @@ function terminalInsetChanged(record: MutationRecord, target: Element) {
   return before.cssText === after.cssText
 }
 
+/** One change counted in a tracker's revision (mirrorRevision), for a capture that can bound what
+ * the change touches (captureTiles.ts) instead of measuring everything again. */
+export type MirrorChange = {
+  revision: number
+  /** The element that changed (the host for a change of its whole subtree). */
+  element: Element
+  kind: 'attribute' | 'children' | 'text' | 'scroll' | 'load' | 'damage' | 'animation' | 'width'
+  /** The attribute that changed (kind `attribute`). */
+  attribute?: string
+  /** The element's box and its subtree's reach when it was last scanned, if no change since had
+   * dropped them: what it had before this change. */
+  extent?: MirrorExtent
+}
+
+/** An element's border-box size and how far its subtree's boxes reach above and below it. */
+export type MirrorExtent = {
+  width: number
+  height: number
+  above: number
+  below: number
+  /** The box's top in the host's content (points), when it was scanned. */
+  top: number
+}
+
+/** Changes a tracker keeps for `mirrorChangesSince`; an older revision reads as unknown. */
+const CHANGE_LOG = 256
+
 class ExtentTracker {
   readonly extents = new WeakMap<Element, Extent>()
   readonly stamps = new WeakMap<Element, number>()
@@ -106,6 +135,19 @@ class ExtentTracker {
   animating = false
   /** Diagnostics (the mirror audit): the last change counted. */
   lastChange = ''
+  /** The newest changes counted in `revision`, oldest first (at most CHANGE_LOG). */
+  readonly changes: MirrorChange[] = []
+  private log(element: Element, kind: MirrorChange['kind'], attribute?: string) {
+    const known = this.extents.get(element)
+    this.changes.push({
+      revision: this.revision,
+      element,
+      kind,
+      ...(attribute ? { attribute } : {}),
+      ...(known ? { extent: extentOf(known) } : {}),
+    })
+    if (this.changes.length > CHANGE_LOG) this.changes.shift()
+  }
   hostWidth = -1
   private readonly observer: MutationObserver
   private readonly host: HTMLElement
@@ -122,9 +164,13 @@ class ExtentTracker {
     const touched = (event: Event) => {
       if (!(event.target instanceof Element)) return
       if (diagnosing()) this.lastChange = `${event.type} on ${describe(event.target)}`
-      if (event.target !== host) this.drop(event.target, true)
+      const kind = event.type === 'scroll' ? 'scroll' : event.type === 'load' ? 'load' : 'damage'
+      if (event.target !== host) this.drop(event.target, true, true, kind)
       // The host's own scroll offset is part of a reused measurement's inputs (mirrorReuse.ts).
-      else if (event.type !== 'scroll') this.revision++
+      else if (event.type !== 'scroll') {
+        this.revision++
+        this.log(host, kind)
+      }
     }
     host.addEventListener('scroll', touched, { capture: true, passive: true })
     host.addEventListener('load', touched, true)
@@ -132,8 +178,17 @@ class ExtentTracker {
   }
   /** Drop the extents of `element` and its ancestors up to the host; `stamp` also drops every
    * extent recorded inside `element` until now. */
-  drop(element: Element, stamp: boolean, revise = true) {
-    if (revise) this.revision++
+  drop(
+    element: Element,
+    stamp: boolean,
+    revise = true,
+    kind: MirrorChange['kind'] = 'children',
+    attribute?: string,
+  ) {
+    if (revise) {
+      this.revision++
+      this.log(element, kind, attribute)
+    }
     if (stamp) this.stamps.set(element, ++this.generation)
     for (let node: Element | null = element; node; node = node.parentElement) {
       this.extents.delete(node)
@@ -150,7 +205,19 @@ class ExtentTracker {
       if (isUnstyledFlag(record) || rewritten.has(record)) continue
       const target = record.target instanceof Element ? record.target : record.target.parentElement
       if (!target) continue
-      this.drop(target, record.type === 'attributes' && !terminalInsetChanged(record, target))
+      const kind =
+        record.type === 'attributes'
+          ? 'attribute'
+          : record.type === 'characterData'
+            ? 'text'
+            : 'children'
+      this.drop(
+        target,
+        record.type === 'attributes' && !terminalInsetChanged(record, target),
+        true,
+        kind,
+        record.attributeName ?? undefined,
+      )
       if (diagnosing())
         this.lastChange =
           `${record.type}:${record.attributeName ?? ''} on ${describe(target)} ${record.oldValue ?? ''} -> ${record.attributeName ? (target.getAttribute(record.attributeName) ?? '') : ''}`.slice(
@@ -170,8 +237,13 @@ class ExtentTracker {
     if (typeof document.getAnimations !== 'function') return
     for (const animation of document.getAnimations()) {
       const target = (animation.effect as KeyframeEffect | null)?.target
-      if (target && target !== this.host && this.host.contains(target)) {
-        this.drop(target, true)
+      if (
+        target &&
+        target !== this.host &&
+        !(target instanceof Element && target.hasAttribute('data-satin-scroll-indicator-thumb')) &&
+        this.host.contains(target)
+      ) {
+        this.drop(target, true, true, 'animation')
         this.animating = true
         if (diagnosing()) this.lastChange = `animation on ${describe(target)}`
       }
@@ -179,6 +251,7 @@ class ExtentTracker {
   }
   clear() {
     this.revision++
+    this.log(this.host, 'width')
     this.stamps.set(this.host, ++this.generation)
     this.extents.delete(this.host)
   }
@@ -218,6 +291,32 @@ export function mirrorRevision(host: HTMLElement) {
   }
 }
 
+/** The changes counted in `host`'s revision after `revision`, oldest first, or undefined when
+ * some of them are no longer kept. */
+export function mirrorChangesSince(host: HTMLElement, revision: number) {
+  const tracker = trackerFor(host)
+  tracker.sync(host.getBoundingClientRect().width)
+  if (tracker.revision === revision) return []
+  const changes = tracker.changes.filter(change => change.revision > revision)
+  // Every revision after `revision` must still be in the log.
+  return changes[0]?.revision === revision + 1 ? changes : undefined
+}
+
+/** How far `element`'s subtree reaches beyond its own box (points), as of its last scan in
+ * `host`, if no change since has dropped it. */
+export function mirrorExtentOf(host: HTMLElement, element: Element): MirrorExtent | undefined {
+  const extent = trackers.get(host)?.extents.get(element)
+  return extent && extentOf(extent)
+}
+
+const extentOf = ({ width, height, above, below, top }: Extent): MirrorExtent => ({
+  width,
+  height,
+  above,
+  below,
+  top,
+})
+
 /** Forget every recorded extent of `host` (text size or appearance changed). */
 export function dropMirrorExtents(host: HTMLElement) {
   trackers.get(host)?.clear()
@@ -244,6 +343,9 @@ export function scanMirrorTree(
 ) {
   const tracker = trackerFor(host)
   const hostRect = host.getBoundingClientRect()
+  /** Where the host's content starts in the viewport (its rows' positions do not depend on the
+   * scroll offset in content coordinates). */
+  const contentTop = hostRect.top - host.scrollTop
   tracker.sync(hostRect.width)
   const open: Open[] = []
   const close = (entry: Open) => {
@@ -254,6 +356,7 @@ export function scanMirrorTree(
         below: entry.bottom - rect.bottom,
         width: rect.width,
         height: rect.height,
+        top: rect.top - contentTop,
         generation: tracker.generation,
       })
     const parent = open.at(-1)
@@ -291,6 +394,7 @@ export function scanMirrorTree(
       (rect.bottom + known.below + MIRROR_EXTENT_SLACK < window.top ||
         rect.top - known.above - MIRROR_EXTENT_SLACK > window.bottom)
     ) {
+      known.top = rect.top - contentTop
       const parent = open.at(-1)!
       parent.top = Math.min(parent.top, rect.top - known.above)
       parent.bottom = Math.max(parent.bottom, rect.bottom + known.below)

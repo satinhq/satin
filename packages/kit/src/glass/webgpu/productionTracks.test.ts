@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { interpolateValue, sampleNavigation, sampleRegion } from './productionTracks.ts'
+import { interpolateValue, sampleNavigation, sampleRegion } from '../../../../glass/dist/webgpu/productionTracks.js'
 import { rasterSetup } from '../worker/fixture.ts'
 it('interpolates shape geometry and preserves exact material endpoints', () => {
   const a = rasterSetup('light', 'dock').spec,

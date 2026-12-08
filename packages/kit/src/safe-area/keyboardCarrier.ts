@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 import { createKeyboardTransports } from '../keyboard/transports.ts'
 import { keyboardTranslationStops, sampleKeyboardTranslation } from '../keyboard/translation.ts'
 import type { BottomInsetGeometry } from './bottomInsetGeometry.ts'
@@ -158,7 +159,7 @@ export function installKeyboardCarrier(
       Math.max(measured.systemInset, keyboard - measured.coveredRows)
     const layoutPadding = room(committed)
     const travel = room(height) - layoutPadding
-    // The native composer interpolates between the two safe-area rooms on the keyboard's curve. The
+    // Interpolate between the two safe-area rooms on the keyboard's curve. The
     // system inset contributes throughout the travel, not as a clamp near the endpoint.
     // A reversal blends its difference from that path out on the same curve.
     const committedPadding = room(committed)
@@ -430,7 +431,7 @@ function bottomOffset(surface: HTMLElement, clientHeight: number) {
 }
 
 function scrollToBottom(surface: HTMLElement) {
-  surface.scrollTop = bottomOffset(surface, surface.clientHeight)
+  setProgrammaticScrollTop(surface, bottomOffset(surface, surface.clientHeight))
 }
 
 /** Only the outermost content owns transport. Descendants inherit that same transform. */

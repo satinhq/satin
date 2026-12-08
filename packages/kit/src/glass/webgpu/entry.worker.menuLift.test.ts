@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // Drives the real worker module (entry.worker.ts) through its message handler, with only the
 // GPU-facing pieces replaced: the menu lift path (dispatch, hold before install, replay on the
 // menu-lift source install, and cleanup on release, visibility and detach) is the worker's own.
-vi.mock('./layers.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/layers.js', () => ({
   LayerDevice: class {
     liveDevice = undefined
     subscribe() {}
@@ -14,7 +14,7 @@ vi.mock('./layers.ts', () => ({
     async ready() {}
   },
 }))
-vi.mock('./backdrop.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/backdrop.js', () => ({
   Backdrop: {
     for: () => ({
       suspend() {},
@@ -27,7 +27,7 @@ vi.mock('./backdrop.ts', () => ({
     }),
   },
 }))
-vi.mock('./raster.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   drawableCosts: () => ({ pixels: 0, waitMs: 0, count: 0 }),
   WebGPURaster: class {
     setup: { spec: unknown; lift?: unknown } | undefined
@@ -73,6 +73,8 @@ let posted: Posted[] = [],
   nextId = 1
 
 async function loadWorker() {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   posted = []
   vi.stubGlobal('postMessage', (message: Posted) => {
@@ -81,7 +83,7 @@ async function loadWorker() {
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   vi.stubGlobal('addEventListener', () => {})
-  await import('./entry.worker.ts')
+  await import('../../../../glass/dist/webgpu/entry.worker.js')
 }
 async function send(request: Record<string, unknown>) {
   const id = nextId++

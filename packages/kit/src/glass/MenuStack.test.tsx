@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MenuStack } from './MenuStack.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 const gates = vi.hoisted(
   () => [] as { ready: () => void; fail: () => void; release: ReturnType<typeof vi.fn> }[],
 )

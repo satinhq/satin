@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { TabShapeResponse } from './tabShapeResponse.ts'
+import { TabShapeResponse } from '../../../../glass/dist/lens/tabShapeResponse.js'
 
 it('keeps slow drag neutral and responds to braking while contact is still held', () => {
   const shape = new TabShapeResponse()

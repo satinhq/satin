@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { normalizePath, type Plugin } from 'vite'
 
@@ -35,8 +36,17 @@ export function includedStyles(): Plugin {
       if (!serving || !importer || /\.(?:css|scss|sass|less|styl)(?:\?|$)/.test(importer)) return
       if (id === '@satinhq/kit/styles.css' || normalizePath(id) === stylesheet) return legacyImport
     },
-    load(id) {
+    async load(id) {
       if (id === legacyImport) return 'export {}'
+      if (id.split('?')[0] !== stylesheet) return
+      const source = await readFile(stylesheet, 'utf8')
+      if (!source.includes('/* @satinhq/glass/styles.css */')) return source
+      const glassPath = fileURLToPath(import.meta.resolve('@satinhq/glass/styles.css'))
+      this.addWatchFile(glassPath)
+      const glass = (await readFile(glassPath, 'utf8'))
+        .replace(/^@layer satin\.glass \{\n/, '').replace(/\}\s*$/, '')
+      return source.replace("@import '@satinhq/glass/styles.css';\n", '')
+        .replace('/* @satinhq/glass/styles.css */\n', glass)
     },
   }
 }

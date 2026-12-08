@@ -28,10 +28,18 @@ export function placeCanvas(canvas: HTMLCanvasElement, [left, top, width, height
 export function surfaceViewport(
   spec: SurfaceRenderSpec,
   geometry: RuntimeGeometry,
+  lift = false,
 ): CanvasViewport {
-  const top = Math.max(0, Math.floor(spec.frameY - spec.sampleInsetY))
-  if (spec.id !== 'right')
+  if (spec.id !== 'right') {
+    // The resting/minimized dock paints only its ~16 pt top shadow above frameY (never across the
+    // full 128 pt backdrop-sampling inset), so capping the chrome canvas headroom to 44 pt cuts
+    // chrome swapchain pixels by ~40% during scroll. The chrome-lift overlay is empty at rest
+    // and keeps the full sampleInsetY so a lifted/stretched tab lens is never clipped.
+    const headroom = lift ? spec.sampleInsetY : Math.min(spec.sampleInsetY, 44)
+    const top = Math.max(0, Math.floor(spec.frameY - headroom))
     return [0, top, Math.ceil(geometry.width), Math.ceil(geometry.height) - top]
+  }
+  const top = Math.max(0, Math.floor(spec.frameY - spec.sampleInsetY))
   const left = Math.max(0, Math.floor(spec.frameX - spec.sampleInsetX))
   const right = Math.min(
     Math.ceil(geometry.width),
@@ -57,6 +65,7 @@ export function placeSurfaceCanvases(
   const placements = specs.flatMap(spec => [
     {
       spec,
+      lift: false,
       layerId: spec.id === 'right' ? 'menu' : 'chrome',
       canvas: spec.id === 'right' ? canvases.menu : canvases.chrome,
     },
@@ -64,14 +73,15 @@ export function placeSurfaceCanvases(
       ? [
           {
             spec,
+            lift: true,
             layerId: spec.id === 'right' ? 'menu-lift' : 'chrome-lift',
             canvas: spec.id === 'right' ? canvases.menuLift : canvases.chromeLift,
           },
         ]
       : []),
   ])
-  for (const { spec, layerId, canvas } of placements) {
-    const viewport = surfaceViewport(spec, geometry)
+  for (const { spec, lift, layerId, canvas } of placements) {
+    const viewport = surfaceViewport(spec, geometry, lift)
     const key = JSON.stringify(viewport)
     if (installed.get(layerId) === key || viewport[2] <= 0 || viewport[3] <= 0) continue
     installed.set(layerId, key)

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { glassDockHeight } from './Scene.tsx'
-import { TabMotion } from './tabMotion.ts'
+import { TabMotion } from '../../../../glass/dist/lens/tabMotion.js'
 
 it('fits landscape ink and selection into the measured 44pt native platter', () => {
   // native reference rough-edges: 956 x 440, 44pt platter, 36pt selected content.

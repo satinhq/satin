@@ -3,7 +3,7 @@ import { commitPlaneSet, surfaceInstalls } from './productionInstalls.ts'
 import type { ProductionGlassRuntime } from './production.ts'
 import { visiblePlaneSetKey, type MaterialContext, type Plane } from './productionPlanes.ts'
 import { ResidentPlanes } from './residentPlanes.ts'
-import { releaseCaptureCanvases } from './captureRelease.ts'
+import { releaseCaptureCanvases } from '../../../../glass/dist/webgpu/captureRelease.js'
 
 // A plane that leaves the plane set gives up its main-thread capture canvas. The commit only
 // collects it: the caller releases it after the batch is posted (and on a failure), because the
@@ -202,3 +202,67 @@ it.each(['null', JSON.stringify({ owner: 'menu', alpha: 0.2 })])(
     expect(runtime.contextGeometry).not.toBe(key())
   },
 )
+
+it('retains and restores document-owned plane ImageBitmap without dropping a placeholder canvas', () => {
+  const first = plane('plane-1')
+  const second = plane('plane-2')
+  const img1 = { width: 100, height: 200 } as ImageBitmap
+  const runtime = {
+    client: { documentOwned: true },
+    planes: new Map(),
+    damaged: new Set(),
+    resident: new ResidentPlanes<MaterialContext>(80e6),
+    captureRevision: 0,
+    planeBytes: new Map([['plane-1', 80_000]]),
+    planeImages: new Map([['plane-1', img1]]),
+    planeCanvases: new Map([['plane-1', { signature: first.signature, scale: 2, bands: [] }]]),
+  } as unknown as ProductionGlassRuntime
+  const geometry = { width: 440, height: 956 } as never
+
+  // Install plane-1, then switch to plane-2 so plane-1 is retained with its ImageBitmap.
+  commitPlaneSet(runtime, {
+    planes: [first],
+    contentPlane: first,
+    captures: new Map([['plane-1', { bitmap: img1, signature: first.signature }]]),
+    reused: new Set(),
+    capture: undefined,
+    contextKey: 'c1',
+    contextOverlayKey: 'null',
+    geometry,
+    resolution: 2,
+    appearance: 'light',
+    text: '17px',
+  })
+  const away = commitPlaneSet(runtime, {
+    planes: [second],
+    contentPlane: second,
+    captures: new Map([['plane-2', { bitmap: {} as ImageBitmap, signature: second.signature }]]),
+    reused: new Set(),
+    capture: undefined,
+    contextKey: 'c2',
+    contextOverlayKey: 'null',
+    geometry,
+    resolution: 2,
+    appearance: 'light',
+    text: '17px',
+  })
+  expect(away.droppedCanvases).toEqual([])
+  expect(runtime.resident.get('plane-1')?.image).toBe(img1)
+
+  // Return to plane-1: reused restores img1 in restoredImages and does not store image on planes.
+  const back = commitPlaneSet(runtime, {
+    planes: [first],
+    contentPlane: first,
+    captures: new Map(),
+    reused: new Set(['plane-1']),
+    capture: undefined,
+    contextKey: 'c1',
+    contextOverlayKey: 'null',
+    geometry,
+    resolution: 2,
+    appearance: 'light',
+    text: '17px',
+  })
+  expect(back.restoredImages.get('plane-1')).toBe(img1)
+  expect('image' in (runtime.planes.get('plane-1') ?? {})).toBe(false)
+})

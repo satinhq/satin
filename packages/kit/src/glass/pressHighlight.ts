@@ -1,3 +1,4 @@
+import { GLASS_PRESS_OPACITY_ANIMATION } from '@satinhq/glass/internal'
 import { GLASS_CONTACT_PHYSICS, type GlassContactKind } from './contactPhysics.ts'
 import { INTERACTIVE_GLASS_PRESS, InteractivePress } from './lens/interactivePress.ts'
 /**
@@ -24,6 +25,12 @@ const SETTLE_MS = 1200
 const presses = new WeakMap<HTMLElement, InteractivePress>()
 const motionSubscriptions = new WeakMap<HTMLElement, () => void>()
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+/** A label animation is cancelled by the next phase. Browsers mark that rejection handled (Web
+ * Animations); some DOM implementations do not, so mark it here. */
+function handled(animation: Animation) {
+  animation.finished?.catch(() => {})
+  return animation
+}
 
 /** Dark glass carries light labels: the label's own colour decides the fitted response. */
 function appearanceOf(labels: readonly Element[], host: HTMLElement) {
@@ -79,7 +86,15 @@ export function glassPressHighlight(
     running.set(
       host,
       labels.map(label =>
-        label.animate(frames, { duration, delay, fill: 'forwards', easing: 'linear' }),
+        handled(
+          label.animate(frames, {
+            id: GLASS_PRESS_OPACITY_ANIMATION,
+            duration,
+            delay,
+            fill: 'forwards',
+            easing: 'linear',
+          }),
+        ),
       ),
     )
     return
@@ -88,11 +103,13 @@ export function glassPressHighlight(
   running.set(
     host,
     labels.map((label, i) =>
-      label.animate([{ opacity: current[i] }, { opacity: 1 }], {
-        duration,
-        fill: 'forwards',
-        easing: 'linear',
-      }),
+      handled(
+        label.animate([{ opacity: current[i] }, { opacity: 1 }], {
+          duration,
+          fill: 'forwards',
+          easing: 'linear',
+        }),
+      ),
     ),
   )
 }
@@ -153,7 +170,7 @@ function scaleLabels(
       label.style.transformOrigin = `${centre.left + centre.width / 2 - box.left}px ${
         centre.top + centre.height / 2 - box.top
       }px`
-      return label.animate(frames, { duration, fill: 'forwards', easing: 'linear' })
+      return handled(label.animate(frames, { duration, fill: 'forwards', easing: 'linear' }))
     })
   scaling.set(host, animations)
   if (reducedMotion()) return

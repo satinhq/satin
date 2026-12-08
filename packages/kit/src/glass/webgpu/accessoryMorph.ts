@@ -1,6 +1,11 @@
 import { tabBottomChrome } from '../../tabs/compactBar.ts'
 import type { AccessoryTrack, AccessoryViewportTrack } from './accessoryTrack.ts'
-import { animateLayout, timelineStart } from '../../motion/animate.ts'
+import {
+  animateLayout,
+  simplifySampledTracks,
+  timelineStart,
+  type TrackReader,
+} from '../../motion/animate.ts'
 import { frameUnion, type GlassRegion } from '../regions.ts'
 import {
   ACCESSORY_PROFILES,
@@ -265,7 +270,7 @@ export class AccessoryMorph {
     const radius = getComputedStyle(glass[0] ?? accessory).borderRadius || '0px'
     accessory.style.borderRadius = radius
     const slices: AccessoryTrack['slices'][number][] = []
-    const children = targetInk.map(({ element, rect, transform }) => {
+    const inkTracks = targetInk.map(({ element, rect, transform }) => {
       const full = element.getBoundingClientRect()
       const denominator = envelopeWidth - targetWidth
       const previous = oldInk.get(element)
@@ -291,8 +296,9 @@ export class AccessoryMorph {
         clip: clips,
       })
       const base = transform === 'none' ? '' : ` ${transform}`
-      return element.animate(
-        widths.map((width, index) => ({
+      return {
+        element,
+        keyframes: widths.map((width, index) => ({
           offset: index / (widths.length - 1),
           // Held, the accessory itself does not move: its controls carry the travel.
           transform: holds
@@ -302,9 +308,33 @@ export class AccessoryMorph {
             ? { clipPath: `inset(0px ${(envelopeWidth - width) * clips}px 0px 0px)` }
             : {}),
         })),
-        { duration, easing: 'linear', fill: 'both' },
-      )
+      }
     })
+    // The rounded masks (below) and their carrier, at each width.
+    const maskTrack = (sign: number) =>
+      widths.map((width, index) => ({
+        offset: index / (widths.length - 1),
+        transform: `translate3d(${sign * (width - envelopeWidth)}px, 0px, 0px)`,
+      }))
+    const masks = holds
+      ? []
+      : ([
+          [clip, maskTrack(1)],
+          [content, maskTrack(-1)],
+        ] as const)
+    // The tab bar's motion can start after the commit (the collapse delay): hold the presented
+    // box until then rather than showing the committed row early.
+    const boxFrames = holds ? frames.map(stillFrame) : frames
+    // The accessory, its controls and its masks nest: they keep one set of knots, and their
+    // composed positions stay within the bound (sampledKeyframes.ts).
+    const thinned = simplifySampledTracks(
+      [boxFrames, ...inkTracks.map(track => track.keyframes), ...masks.map(([, track]) => track)],
+      read => accessoryPositions(read, inkTracks.length, masks.length > 0),
+    )
+    const animationOptions = { duration, easing: 'linear', fill: 'both' } as const
+    const children = inkTracks.map(({ element }, index) =>
+      element.animate(thinned[1 + index]!, animationOptions),
+    )
     for (const element of glass) {
       const motion = glassMotions.get(element)!
       const inkWidth = readyInk.get(element) ?? 0
@@ -345,22 +375,8 @@ export class AccessoryMorph {
     // The two rounded masks keep their full layout width and their unscaled end caps.
     // Their intersection is the sampled capsule; the carrier cancels the mask's travel
     // so live labels keep their positions and sizes. A held run opens the masks instead.
-    for (const [element, sign] of holds
-      ? []
-      : ([
-          [clip, 1],
-          [content, -1],
-        ] as const)) {
-      children.push(
-        element.animate(
-          widths.map((width, index) => ({
-            offset: index / (widths.length - 1),
-            transform: `translate3d(${sign * (width - envelopeWidth)}px, 0px, 0px)`,
-          })),
-          { duration, easing: 'linear', fill: 'both' },
-        ),
-      )
-    }
+    for (const [index, [element]] of masks.entries())
+      children.push(element.animate(thinned[1 + inkTracks.length + index]!, animationOptions))
     // When the worker draws this run's glass and ink, its canvas holds still on screen and the
     // capsule moves inside it, on the same clock as the tab bar's glass. The refracted content
     // then stays fixed to the page whenever the canvas frame and the compositor frame disagree.
@@ -411,9 +427,7 @@ export class AccessoryMorph {
       delete accessory.dataset.satinAccessoryMotion
       window.dispatchEvent(new Event('satin-accessory-motion'))
     }
-    // The tab bar's motion can start after the commit (the collapse delay): hold the presented
-    // box until then rather than showing the committed row early.
-    const animation = animateLayout(accessory, holds ? frames.map(stillFrame) : frames, {
+    const animation = animateLayout(accessory, thinned[0]!, {
       duration,
       easing: 'linear',
       fill: 'both',
@@ -522,6 +536,30 @@ function holdPlace(canvas: HTMLCanvasElement, place: DOMRect, holder: DOMRect) {
 
 /** A carrier keyframe that keeps the run's timing (and its layout-animation announcement) but
  * leaves the accessory at its committed row. */
+/**
+ * The accessory's moving positions, composed: its own translate, each control's travel and the
+ * visible end of its clip, and the masks and carrier, in every nesting they can have (sums of
+ * translates; a held box has none). Tracks: the box, `controls` controls, then the two masks.
+ */
+function accessoryPositions(read: TrackReader, controls: number, masked: boolean) {
+  const value = (track: number, property: string, index: number) => {
+    const number = read(track, property, index)
+    return Number.isNaN(number) ? 0 : number
+  }
+  const boxX = value(0, 'transform', 0)
+  const boxY = value(0, 'transform', 1)
+  const clipX = masked ? value(1 + controls, 'transform', 0) : 0
+  const carrierX = masked ? value(2 + controls, 'transform', 0) : 0
+  const positions = [boxX, boxY, boxX + clipX, boxX + clipX + carrierX]
+  for (let control = 1; control <= controls; control++) {
+    const x = value(control, 'transform', 0)
+    const end = x - value(control, 'clipPath', 1)
+    positions.push(boxX + x, boxX + clipX + carrierX + x, boxY + value(control, 'transform', 1))
+    positions.push(boxX + end, boxX + clipX + carrierX + end)
+  }
+  return positions
+}
+
 function stillFrame(frame: Keyframe): Keyframe {
   return { offset: frame.offset, transform: 'none' }
 }

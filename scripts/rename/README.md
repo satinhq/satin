@@ -11,9 +11,11 @@ node scripts/rename/apply.mjs
 ```
 
 Change `packageProfile` between `scoped` and `unscoped` to select a package family.
-The profile defines the framework, lint and push package coordinates. The map
+The profile defines the kit, glass, lint and push package coordinates. The map
 separately defines the create package, workspace scope, version and dist-tag.
 Keep `createPackage` and `slug` consistent with the intended `npm create` command.
+The release sweep gives all five packages the same version. Packing converts
+Kit's `workspace:*` dependency on Glass to that exact version.
 
 To include staged owner-app patches and launch copy, add these optional arguments:
 
@@ -30,10 +32,9 @@ historical capture receipts are not rewritten. Existing capture hashes must stil
 match, or the affected example must use the site's explicit live-only mode.
 
 The rename adds no legacy API or CSS aliases. The unbranded stable API, including
-`defineApp` and `runApp`, retains its names. The rendering engine keeps its own
-name from the map.
+`defineApp` and `runApp`, retains its names.
 
-Source directories (`packages/kit`, `packages/lint`,
+Source directories (`packages/kit`, `packages/glass`, `packages/lint`,
 `packages/push`, `packages/create-satin`) are configured in `names.json` so checkout tools
 can locate them independently of npm names. `SATIN_SCRATCH_ROOT` and `SATIN_CONSUMER_EVIDENCE` select temporary test
 directories outside the checkout. The public build switch is `SATIN_STRICT_GLASS`. Historical specs, design notes, build-plan

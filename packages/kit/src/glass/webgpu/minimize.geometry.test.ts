@@ -2,7 +2,29 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { glassDockWidth } from '../lens/Scene.tsx'
 import { WorkerMinimize } from './minimize.ts'
-import type { RuntimeOptions, SurfaceRenderSpec } from '../renderSpecs.ts'
+import { droppingKnots, largestDrift, sampleTimes, valuesAt } from '../../../test/sampledTracks.ts'
+import type { RuntimeOptions, SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+
+// Each thinning of the ink's tracks, with the full tracks it was given.
+const thinning = vi.hoisted(() => ({ full: [] as Keyframe[][], thinned: [] as Keyframe[][] }))
+vi.mock('../../motion/animate.ts', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../motion/animate.ts')>()
+  return {
+    ...actual,
+    simplifySampledTracks: (...args: Parameters<typeof actual.simplifySampledTracks>) => {
+      const thinned = actual.simplifySampledTracks(...args)
+      thinning.full.push(...args[0].map(track => [...track]))
+      thinning.thinned.push(...thinned)
+      return thinned
+    },
+    simplifySampledKeyframes: (...args: Parameters<typeof actual.simplifySampledKeyframes>) => {
+      const thinned = actual.simplifySampledKeyframes(...args)
+      thinning.full.push([...args[0]])
+      thinning.thinned.push(thinned)
+      return thinned
+    },
+  }
+})
 
 vi.mock('../../motionProbe.ts', () => ({
   beginMotionProbe: () => undefined,
@@ -77,11 +99,68 @@ it.each([false, true])(
   },
 )
 
-it('fits the measured landscape tab row inside the two horizontal safe areas', () => {
-  const screen = { width: 440, height: 956 }
-  expect(glassDockWidth(440, screen)).toBe(398)
-  expect(glassDockWidth(956, screen, { left: 62, right: 62 })).toBe(642)
-  expect(glassDockWidth(500, screen, { left: 62, right: 0 })).toBe(396)
+it('sizes the tab bar to the native width at every phone width', () => {
+  // Native iOS 27.2 TabView (Simulator): the safe width less 21 pt a side, at most 640 pt.
+  expect(glassDockWidth(390)).toBe(348)
+  expect(glassDockWidth(420)).toBe(378)
+  expect(glassDockWidth(440)).toBe(398)
+  expect(glassDockWidth(844, { left: 47, right: 47 })).toBe(640)
+  expect(glassDockWidth(956, { left: 62, right: 62 })).toBe(640)
+  expect(glassDockWidth(500, { left: 62, right: 0 })).toBe(396)
+  // The unfolded Duo, both orientations (follows the same rule; no native Duo measurement).
+  expect(glassDockWidth(951, { left: 0, right: 84 })).toBe(640)
+  expect(glassDockWidth(669)).toBe(627)
+})
+
+it('minimizes the landscape bar into 44 pt circles on its own ends, where their targets are', () => {
+  // Native iOS 27.2, iPhone 17e landscape: the 640 pt, 44 pt bar at x = 102 minimizes into the
+  // leading circle [102, 146] and the Search circle [698, 742], both on the bar's row.
+  vi.spyOn(Element.prototype, 'animate').mockReturnValue({
+    cancel() {},
+    finished: new Promise(() => {}),
+    startTime: 0,
+  } as unknown as Animation)
+  const dock = document.createElement('div')
+  dock.dataset.satinTabLayout = 'compact'
+  dock.innerHTML =
+    '<div class="satin-lens-tab-ink-clip"></div><div class="satin-lens-tab-ink-plane"></div>' +
+    '<button role="tab"><small>Home</small></button>' +
+    '<button role="tab"><small>Library</small></button>' +
+    '<button role="tab" data-satin-tab-role="search"><small>Search</small></button>'
+  document.body.append(dock)
+  const options = {
+    geometry: {
+      dockWidth: 640,
+      dockHeight: 44,
+      dockX: 102,
+      dockY: 326,
+      tabBarMinimizedOffsetX: 0,
+      tabBarCentres: [108, 320, 532],
+      tabBarSelectedIndex: 1,
+    },
+    elements: { chrome: { dock } },
+  } as unknown as RuntimeOptions
+  const controller = new WorkerMinimize(options, () => {}, { begin() {}, move() {}, end() {} })
+  const spec = { shape: { first: {}, blendRadius: 0 } } as unknown as SurfaceRenderSpec
+  const members = controller.start('collapse', spec).specs.at(-1)!.shape.members!
+  const onScreen = members.map(member => [
+    Math.round(102 + member.centerX - member.halfWidth),
+    Math.round(326 + member.centerY - member.halfHeight),
+    Math.round(member.halfWidth * 2),
+    Math.round(member.halfHeight * 2),
+  ])
+  expect(onScreen).toEqual([
+    [102, 326, 44, 44],
+    [698, 326, 44, 44],
+  ])
+  const restore = dock.parentElement!.querySelector<HTMLButtonElement>(
+    '[aria-label="Show tab bar"]',
+  )!
+  expect([restore.style.left, restore.style.top, restore.style.width]).toEqual([
+    '102px',
+    '326px',
+    '44px',
+  ])
 })
 
 it('collapses a narrow platter at the full dock leading edge and expands under the committed tab', () => {
@@ -265,4 +344,97 @@ it('settles a running collapse at its compact end when the page hides', async ()
   const now = controller.current(spec)
   expect(now.shape.first).toEqual(track.specs.at(-1)!.shape.first)
   expect(controller.readout()).toMatchObject({ active: false, direction: 'collapse' })
+})
+
+describe('thinned minimize ink', () => {
+  // A portrait glyph's half extent around its item's centre (minimize.ts, GLYPH_HALF_WIDTH).
+  const GLYPH_HALF_WIDTH = 26
+  function inkTracks(width: number, withSearch: boolean, direction: 'collapse' | 'restore') {
+    const landscape = width === 640
+    const elements: Element[] = []
+    vi.spyOn(Element.prototype, 'animate').mockImplementation(function (this: Element) {
+      elements.push(this)
+      return { cancel() {}, finished: new Promise(() => {}), startTime: 0 } as unknown as Animation
+    })
+    const dock = document.createElement('div')
+    if (landscape) dock.dataset.satinTabLayout = 'compact'
+    dock.innerHTML =
+      '<div class="satin-lens-tab-ink-clip"></div><div class="satin-lens-tab-ink-plane"></div>' +
+      '<button role="tab"><small>Home</small></button>' +
+      '<button role="tab"><small>Library</small></button>' +
+      '<button role="tab"><small>Radio</small></button>' +
+      (withSearch
+        ? '<button role="tab" data-satin-tab-role="search"><small>Search</small></button>'
+        : '')
+    document.body.append(dock)
+    const count = withSearch ? 4 : 3
+    const centres = Array.from({ length: count }, (_, index) => (width * (index + 0.5)) / count)
+    const height = landscape ? 44 : 62
+    const options = {
+      geometry: {
+        dockWidth: width,
+        dockHeight: height,
+        dockX: 21,
+        dockY: 800,
+        tabBarMinimizedOffsetX: landscape ? 0 : 7,
+        tabBarCentres: centres,
+        tabBarSelectedIndex: 1,
+      },
+      elements: { chrome: { dock } },
+    } as unknown as RuntimeOptions
+    const controller = new WorkerMinimize(options, () => {}, { begin() {}, move() {}, end() {} })
+    const spec = { shape: { first: {}, blendRadius: 0 } } as unknown as SurfaceRenderSpec
+    // A restore starts from a collapse that has finished.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+    if (direction === 'restore') controller.start('collapse', spec)
+    clock.mockReturnValue(20_000)
+    elements.length = 0
+    thinning.full.length = 0
+    thinning.thinned.length = 0
+    controller.start(direction, spec)
+    const tabs = [...dock.querySelectorAll('[role="tab"]')]
+    // Composed as the DOM composes the ink: the clip and its counter-scaled plane from the bar's
+    // origin, then each glyph's translate and scale about its item's centre.
+    const positions = (tracks: readonly Keyframe[][]) => (t: number) => {
+      const track = (element: Element) => tracks[elements.indexOf(element)]!
+      const [clipX, clipScale] = valuesAt(track(dock.children[0]!), 'transform', t)
+      const [planeScale, planeX] = valuesAt(track(dock.children[1]!), 'transform', t)
+      const onScreen = (x: number) => clipX! + clipScale! * planeScale! * (x + planeX!)
+      const placed = [clipX!, clipX! + clipScale! * width]
+      for (const [index, tab] of tabs.entries()) {
+        const [dx, dy, , scale] = valuesAt(track(tab), 'transform', t)
+        for (const side of [-1, 1]) {
+          placed.push(onScreen(centres[index]! + dx! + scale! * side * GLYPH_HALF_WIDTH))
+          placed.push(dy! + (scale! * side * height) / 2)
+        }
+      }
+      return placed
+    }
+    return { full: [...thinning.full], thinned: [...thinning.thinned], positions }
+  }
+
+  it.each([
+    [348, false, 'collapse'],
+    [348, true, 'restore'],
+    [398, false, 'collapse'],
+    [398, true, 'collapse'],
+    [398, false, 'restore'],
+    [640, false, 'collapse'],
+    [640, true, 'collapse'],
+    [640, true, 'restore'],
+  ] as const)(
+    'keeps the composed %s pt ink within a quarter device pixel (Search %s, %s)',
+    (width, withSearch, direction) => {
+      const { full, thinned, positions } = inkTracks(width, withSearch, direction)
+      expect(full[0]).toHaveLength(241)
+      const times = sampleTimes(241)
+      // The clip's edges and every glyph's corners, at every sample and halfway between.
+      expect(largestDrift(times, positions(full), positions(thinned))).toBeLessThanOrEqual(1 / 12)
+      expect(Math.max(...thinned.map(track => track.length))).toBeLessThan(120)
+      // The check sees a chord that cuts a corner: thinning further breaks the bound.
+      expect(
+        largestDrift(times, positions(full), positions(droppingKnots(thinned))),
+      ).toBeGreaterThan(1 / 12)
+    },
+  )
 })

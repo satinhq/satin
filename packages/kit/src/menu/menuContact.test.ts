@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMenuContact } from './menuContact.ts'
-import type { GlassInteraction } from '../glass/rendererContract.ts'
-import { MenuTouchLight } from '../glass/lens/menuTouchLight.ts'
+import type { GlassInteraction } from '../../../glass/dist/rendererContract.js'
+import { MenuTouchLight } from '../../../glass/dist/lens/menuTouchLight.js'
 import { ownMenuCompatibilityClick } from '../press/contactReceipt.ts'
 
 afterEach(() => {

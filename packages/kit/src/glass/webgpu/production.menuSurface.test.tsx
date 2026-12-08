@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GlassPresentation, type GlassPresentationConsumer } from '../GlassPresentation.tsx'
 import { subscribeGlassErrors, type GlassError } from '../errors.ts'
 import { ProductionGlassRuntime } from './production.ts'
+import { openModal } from '../../modal/lifecycle.ts'
 import type { WebGPUClient } from './client.ts'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 
 // The real GlassPresentation and ProductionGlassRuntime: creation, scheduling (schedulePrepare,
 // requestAnimationFrame, scroll idling), the serial preparation, its installs and the menu surface
@@ -21,17 +22,32 @@ const boundary = vi.hoisted(() => ({
   pixelAcks: [] as (() => void)[],
   /** The arguments of every source staging call: the retained snapshot and what the worker's bitmap is taken from. */
   pixelStagings: [] as unknown[][],
+  holdRaster: false,
+  onRaster: undefined as (() => void) | undefined,
+  rasterAcks: [] as (() => void)[],
   holdMenuAck: false,
   deferMenuAck: false,
   menuAcks: [] as (() => void)[],
   photoSource: 'photo.png',
   pendingHost: undefined as HTMLElement | undefined,
-  rasters: [] as { canvas: HTMLCanvasElement; host: HTMLElement; unavailable: boolean }[],
+  rasters: [] as {
+    canvas: HTMLCanvasElement
+    host: HTMLElement
+    unavailable: boolean
+    /** The rows a tiled raster draws (captureTiles.ts); null draws the whole capture. */
+    paint?: readonly { row: number; rows: number }[] | null
+  }[],
+  /** More nodes in the content plane's measurement. */
+  contentNodes: [] as Record<string, unknown>[],
+  /** Photo sources the raster leaves out (captureOmittedImages). */
+  omitted: [] as string[],
   incompletePhoto: false,
+  /** Photos the raster drew but its blank probe could not judge. */
+  unjudged: [] as string[],
   hangCapture: false,
   requests: [] as { type: string; layerId?: string; request?: { type: string } }[],
 }))
-vi.mock('./sourcePixels.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/sourcePixels.js', () => ({
   SourcePixels: class {
     prepare(...staging: unknown[]) {
       boundary.pixelStagings.push(staging)
@@ -100,7 +116,7 @@ vi.mock('./capture.ts', async original => {
     measureProductionSource: async (host: HTMLElement) => ({
       testHost: host,
       layout: {
-        contentHeight: 800,
+        contentHeight: host.scrollHeight || 800,
         nodes:
           host === content
             ? [
@@ -114,43 +130,84 @@ vi.mock('./capture.ts', async original => {
                   height: 100,
                   color: 'transparent',
                 },
+                ...boundary.contentNodes,
               ]
             : [],
       },
       top: 0,
       left: 0,
     }),
-    rasterProductionSource: (
-      target: HTMLCanvasElement,
-      measured: { testHost: HTMLElement },
-      _width: number,
-      _height: number,
-      _resolution: number,
-      _dark: boolean,
-      _fill: string,
-      unavailable?: ReadonlySet<string>,
-    ) => {
+    productionSourceHeight: (
+      measured: { layout: { contentHeight: number }; top: number },
+      height: number,
+    ) => Math.max(height, measured.layout.contentHeight + measured.top),
+    rasterProductionSourceTiles: (options: {
+      scratch: HTMLCanvasElement
+      measured: { testHost: HTMLElement; layout: { contentHeight: number }; top: number }
+      width: number
+      height: number
+      resolution: number
+      unavailable?: ReadonlySet<string>
+      paint?: readonly { row: number; rows: number }[]
+      readback?: boolean
+    }) => {
+      const w = Math.ceil(options.width * options.resolution)
+      const h = Math.ceil(
+        Math.max(options.height, options.measured.layout.contentHeight + options.measured.top) *
+          options.resolution,
+      )
+      const unavailable = options.unavailable?.has(boundary.photoSource) ?? false
+      const secondPhoto = 'https://example.invalid/photo-b.jpg'
+      const unavailableB = options.unavailable?.has(secondPhoto) ?? false
+      const matchesHost =
+        !boundary.pendingHost || options.measured.testHost === boundary.pendingHost
+      const missing: string[] = []
+      if (boundary.incompletePhoto && !unavailable && matchesHost)
+        missing.push(boundary.photoSource)
+      if (
+        (boundary as { secondIncompletePhoto?: boolean }).secondIncompletePhoto &&
+        unavailable &&
+        !unavailableB &&
+        matchesHost
+      )
+        missing.push(secondPhoto)
+      const incomplete = missing.length > 0
+      const paintSpans = options.paint ?? [{ row: 0, rows: h }]
       boundary.rasters.push({
-        canvas: target,
-        host: measured.testHost,
-        unavailable: unavailable?.has(boundary.photoSource) ?? false,
+        canvas: options.scratch,
+        host: options.measured.testHost,
+        unavailable,
+        paint: options.paint ?? null,
       })
-      return boundary.hangCapture ? new Promise(() => {}) : Promise.resolve(target)
+      boundary.onRaster?.()
+      if (boundary.hangCapture) return new Promise(() => {})
+      const result = {
+        width: w,
+        height: h,
+        bands:
+          options.readback !== false
+            ? paintSpans.map(span => ({
+                row: span.row,
+                rows: span.rows,
+                bytes: new Uint8ClampedArray(w * span.rows * 4),
+              }))
+            : [],
+        incomplete,
+        missingPhotos: missing,
+        omittedImages: new Set([...boundary.omitted, ...missing]),
+        unjudgedImages: new Set(boundary.unjudged),
+      }
+      if (boundary.holdRaster)
+        return new Promise(resolve => {
+          boundary.rasterAcks.push(() => resolve(result))
+        })
+      return Promise.resolve(result)
     },
     captureProductionGlyphs: async () => canvas(),
-    captureIncomplete: (canvas: HTMLCanvasElement) => {
-      const raster = boundary.rasters.findLast(entry => entry.canvas === canvas)
-      return (
-        boundary.incompletePhoto &&
-        !raster?.unavailable &&
-        (!boundary.pendingHost || raster?.host === boundary.pendingHost)
-      )
-    },
-    captureMissingPhotos: () => [boundary.photoSource],
   }
 })
 // The menu surface's own capture (its trigger ink) is the preparation step a newly enabled menu runs.
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: () =>
     boundary.hangCapture
       ? new Promise(() => {})
@@ -206,12 +263,16 @@ beforeEach(async () => {
     pixelAcks: [],
     pixelStagings: [],
     holdMenuAck: false,
+    onRaster: undefined,
     deferMenuAck: false,
     menuAcks: [],
     photoSource: 'photo.png',
     pendingHost: undefined,
     rasters: [],
+    contentNodes: [],
+    omitted: [],
     incompletePhoto: false,
+    unjudged: [],
     hangCapture: false,
     requests: [],
   })
@@ -337,7 +398,7 @@ it('prepares and publishes a navigation atlas for app regions without a dock', a
 })
 
 it.each([false, true])(
-  'awaits source staging before publication and discards a changed navigation epoch (%s)',
+  'awaits tiled source raster before publication and discards a changed navigation epoch (%s)',
   async cancelled => {
     const runtime = await (
       ProductionGlassRuntime as unknown as {
@@ -350,38 +411,83 @@ it.each([false, true])(
     ).shared
     runtime.planes.clear()
     boundary.documentOwned = true
+    boundary.holdRaster = true
     const start = boundary.requests.length,
       job = runtime.prepare()
-    await flush(30)
-    expect(boundary.pixelAcks.length).toBeGreaterThan(0)
-    expect(boundary.requests.slice(start).some(r => r.type === 'source-images')).toBe(false)
-    if (cancelled) runtime.navigationRevision++
-    boundary.pixelAcks.splice(0).forEach(resolve => resolve())
-    await job
-    expect(boundary.requests.slice(start).some(r => r.type === 'source-images')).toBe(!cancelled)
+    try {
+      await flush(30)
+      expect(boundary.rasterAcks.length).toBeGreaterThan(0)
+      expect(boundary.requests.slice(start).some(r => r.type === 'source-images')).toBe(false)
+      if (cancelled) runtime.navigationRevision++
+      boundary.rasterAcks.splice(0).forEach(resolve => resolve())
+      await job
+      expect(boundary.requests.slice(start).some(r => r.type === 'source-images')).toBe(!cancelled)
+    } finally {
+      boundary.holdRaster = false
+      boundary.rasterAcks.splice(0).forEach(resolve => resolve())
+    }
   },
 )
 
-it('stages a document-owned capture from its capture canvas, not from a copy of the snapshot', async () => {
+it('stages a document-owned capture as per-tile bands with CPU material-context bands and no summary canvas', async () => {
+  const { takeSourceBands } = await import('./preparedSourcePixels.ts')
   const runtime = await (
     ProductionGlassRuntime as unknown as {
-      shared: Promise<{ planes: Map<string, unknown>; prepare: () => Promise<void> }>
+      shared: Promise<{
+        planes: Map<string, unknown>
+        planeImages: Map<string, ImageBitmap>
+        planeCanvases: Map<
+          string,
+          { canvas?: HTMLCanvasElement; scale?: number; bands?: readonly unknown[] }
+        >
+        prepare: () => Promise<void>
+      }>
     }
   ).shared
   runtime.planes.clear()
+  runtime.planeCanvases.clear()
   boundary.documentOwned = true
-  const job = runtime.prepare()
-  await flush(30)
-  expect(boundary.pixelStagings.length).toBeGreaterThan(0)
-  for (const [snapshot, capture] of boundary.pixelStagings) {
-    // The worker's bitmap is a second snapshot of the canvas the capture was drawn into. A copy of
-    // the first snapshot blocked the main thread for 5 to 6 ms per megabyte in WebKit.
-    expect(capture).toBeInstanceOf(HTMLCanvasElement)
-    expect(snapshot).not.toBe(capture)
-    expect(snapshot).not.toBeInstanceOf(HTMLCanvasElement)
+  boundary.pixelStagings.length = 0
+  await runtime.prepare()
+  expect(boundary.pixelStagings).toHaveLength(0)
+  expect(runtime.planeImages.size).toBeGreaterThan(0)
+  for (const [id, image] of runtime.planeImages) {
+    const bands = takeSourceBands(image)
+    expect(bands?.length).toBeGreaterThan(0)
+    const entry = runtime.planeCanvases.get(id)
+    expect(entry?.canvas).toBeUndefined()
+    expect(entry?.bands?.length).toBeGreaterThan(0)
+    expect(entry?.scale).toBe(devicePixelRatio)
   }
-  boundary.pixelAcks.splice(0).forEach(resolve => resolve())
-  await job
+})
+
+it('first capture whose second raster is still incomplete installs full-row bands with page fill and defers the second photo', async () => {
+  const { takeSourceBands } = await import('./preparedSourcePixels.ts')
+  const runtime = await (
+    ProductionGlassRuntime as unknown as {
+      shared: Promise<ProductionGlassRuntime>
+    }
+  ).shared
+  runtime.planes.clear()
+  runtime.planeCanvases.clear()
+  runtime.planeImages.clear()
+  boundary.documentOwned = true
+  boundary.incompletePhoto = true
+  ;(boundary as { secondIncompletePhoto?: boolean }).secondIncompletePhoto = true
+  try {
+    await (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+    const id = [...runtime.planes][0]![0]
+    const image = runtime.planeImages.get(id)!
+    const bands = takeSourceBands(image)!
+    expect(bands.length).toBeGreaterThan(0)
+    expect(bands.reduce((sum, b) => sum + b.rows, 0)).toBe(image.height)
+    expect(runtime.planes.get(id)?.verifiable).toBeUndefined()
+    expect(runtime.photoRecovery.pending(id, 'main')).toBe(true)
+    expect(errors).toEqual([])
+  } finally {
+    boundary.incompletePhoto = false
+    ;(boundary as { secondIncompletePhoto?: boolean }).secondIncompletePhoto = false
+  }
 })
 
 // A menu can be the only glass on a screen. Closing it unmounts the presenter;
@@ -419,7 +525,11 @@ it('retains the last backdrop through late photo pixels and recovers on page cal
   const runtime = await (
     ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
   ).shared
-  for (const id of runtime.planes.keys()) runtime.damaged.add(id)
+  // Damage no node describes (a decoded image): the planes are drawn again, and the photo is late.
+  for (const id of runtime.planes.keys()) {
+    runtime.damaged.add(id)
+    runtime.unseenDamage.add(id)
+  }
   const installed = runtime.preparedSignature
   const start = boundary.requests.length
   boundary.incompletePhoto = true
@@ -508,5 +618,401 @@ it('installs another plane update while keeping only the incomplete plane on its
   expect(runtime.planes.get(otherId)!.key).not.toBe(otherKey)
   expect(runtime.planes.get(photoId)!.key).toBe(photoKey)
   expect(runtime.planeCanvases.get(photoId)!.canvas).toBe(canvas)
+  expect(errors).toEqual([])
+})
+
+/** The shared runtime's content plane at a real size (800 pt of content in a 600 pt scrollport). */
+function sizedContent(runtime: ProductionGlassRuntime) {
+  vi.spyOn(content, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 600))
+  Object.defineProperties(content, {
+    clientWidth: { value: 440 },
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 800 },
+  })
+  return [...runtime.planes].find(([, plane]) => plane.host === content)![0]
+}
+
+it('keeps the capture of a plane whose damage changed no node, and draws it again for a decoded image', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const id = sizedContent(runtime)
+  runtime.damaged.add(id)
+  await prepare()
+  const key = runtime.planes.get(id)!.key
+  const start = boundary.rasters.length
+  // DOM damage whose nodes draw as before (a style written on body when a sheet opens).
+  runtime.damaged.add(id)
+  await prepare()
+  expect(boundary.rasters.slice(start).some(entry => entry.host === content)).toBe(false)
+  expect(runtime.planes.get(id)!.key).toBe(key)
+  expect(runtime.damaged.has(id)).toBe(false)
+  // An image that decoded: no node says which pixels changed, so the plane is drawn again.
+  runtime.damaged.add(id)
+  runtime.unseenDamage.add(id)
+  await prepare()
+  expect(boundary.rasters.slice(start).some(entry => entry.host === content)).toBe(true)
+  // A colour that changes with every box in place is in the signature: drawn again.
+  const row = { kind: 'rect', id: 'row', color: '#fff', x: 0, y: 700, width: 440, height: 40 }
+  boundary.contentNodes = [row]
+  runtime.damaged.add(id)
+  await prepare()
+  const recoloured = boundary.rasters.length
+  boundary.contentNodes = [{ ...row, color: '#f00' }]
+  runtime.damaged.add(id)
+  await prepare()
+  expect(boundary.rasters.slice(recoloured).some(entry => entry.host === content)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+it('draws a plane again on any damage while its capture holds a photo the probe could not judge', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const id = sizedContent(runtime)
+  // The photo matches the fill where the probe looks: whether it drew is unknown.
+  boundary.unjudged = [boundary.photoSource]
+  runtime.damaged.add(id)
+  await prepare()
+  boundary.unjudged = []
+  const start = boundary.rasters.length
+  // DOM damage that changes no node: the capture may still lack the photo, so it is drawn again.
+  runtime.damaged.add(id)
+  await prepare()
+  expect(boundary.rasters.slice(start).some(entry => entry.host === content)).toBe(true)
+  // Drawn and judged now: the next such damage keeps it.
+  const judged = boundary.rasters.length
+  runtime.damaged.add(id)
+  await prepare()
+  expect(boundary.rasters.slice(judged).some(entry => entry.host === content)).toBe(false)
+  expect(errors).toEqual([])
+})
+
+/** A plane that does not scroll, beside the shared runtime's content, with glass over its top
+ * only: it is captured in bands, without tiles (captureDemand.ts). */
+function bandedPlane(runtime: ProductionGlassRuntime) {
+  const scene = document.createElement('div')
+  scene.dataset.satinScenePaintLayer = ''
+  scroller.before(scene)
+  scene.append(scroller)
+  vi.spyOn(scene, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 800))
+  vi.spyOn(content, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 800))
+  const panel = document.createElement('div')
+  panel.dataset.satinScroll = ''
+  panel.style.backgroundColor = 'rgb(255, 255, 255)'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 800))
+  Object.defineProperties(panel, {
+    clientWidth: { value: 440 },
+    clientHeight: { value: 800 },
+    scrollHeight: { value: 800 },
+  })
+  scene.append(panel)
+  vi.spyOn(runtime.appRegions, 'sampleRects').mockReturnValue([[0, 0, 440, 60]])
+  return panel
+}
+
+it('draws a banded plane again when a font loads, though none of its nodes changed', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const panel = bandedPlane(runtime)
+  await prepare()
+  const id = [...runtime.planes].find(([, plane]) => plane.host === panel)![0]
+  expect(runtime.planes.get(id)!.bands).toBeDefined()
+  expect(runtime.planes.get(id)!.tiles).toBeUndefined()
+  const start = boundary.rasters.length
+  ;(runtime as unknown as { damageFontSources: () => void }).damageFontSources()
+  await prepare()
+  expect(boundary.rasters.slice(start).some(entry => entry.host === panel)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+it('installs nothing while a menu closes over a tab bar, and does that work once it has closed', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  vi.spyOn(runtime, 'chromeSurfaces').mockReturnValue(true)
+  const id = sizedContent(runtime)
+  const row = { kind: 'rect', id: 'row', color: '#fff', x: 0, y: 700, width: 440, height: 40 }
+  boundary.contentNodes = [row]
+  runtime.damaged.add(id)
+  await prepare()
+  const key = runtime.planes.get(id)!.key
+  const menu = document.createElement('div')
+  menu.dataset.satinMenuPanel = 'true'
+  menu.dataset.satinMenuPhase = 'closing'
+  document.body.append(menu)
+  // The page changes under the closing menu, and a capture is asked for coverage.
+  boundary.contentNodes = [{ ...row, color: '#f00' }]
+  runtime.damaged.add(id)
+  const start = boundary.requests.length
+  runtime.schedulePrepare('coverage-demand')
+  await flush(200)
+  await prepare()
+  expect(boundary.requests.slice(start).some(request => request.type === 'source-images')).toBe(
+    false,
+  )
+  expect(runtime.planes.get(id)!.key).toBe(key)
+  // The close ends: the first preparation after it installs the change.
+  menu.remove()
+  runtime.schedulePrepare('dom-damage')
+  await flush(200)
+  expect(runtime.planes.get(id)!.key).not.toBe(key)
+  expect(boundary.requests.slice(start).some(request => request.type === 'source-images')).toBe(
+    true,
+  )
+  expect(errors).toEqual([])
+})
+
+it('draws a tile again whose photo the raster left out, when another tile changes in the same preparation', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  // A list of two tiles (512 + 288 rows at resolution 1): the photo in tile 0, a message in tile 1.
+  vi.spyOn(content, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 600))
+  Object.defineProperties(content, {
+    clientWidth: { value: 440 },
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 800 },
+  })
+  const message = {
+    kind: 'rect',
+    id: 'message',
+    color: '#fff',
+    x: 0,
+    y: 700,
+    width: 440,
+    height: 40,
+  }
+  boundary.contentNodes = [message]
+  // The photo drew blank (its decode failed this time): its pixels are not in the capture.
+  boundary.omitted = [boundary.photoSource]
+  for (const id of runtime.planes.keys()) runtime.damaged.add(id)
+  await prepare()
+  const id = [...runtime.planes].find(([, plane]) => plane.host === content)![0]
+  expect(runtime.planes.get(id)!.tiles?.rows).toEqual([512, 288])
+  // Next preparation: the photo decodes, and the message in the other tile is edited.
+  boundary.omitted = []
+  boundary.contentNodes = [{ ...message, color: '#f00' }]
+  runtime.damaged.add(id)
+  const start = boundary.rasters.length
+  await prepare()
+  const raster = boundary.rasters.slice(start).find(entry => entry.host === content)!
+  // Both tiles are drawn: the edited one and the one that holds the photo's missing pixels.
+  expect(raster.paint ?? [{ row: 0, rows: 800 }]).toEqual(
+    expect.arrayContaining([expect.objectContaining({ row: 0 })]),
+  )
+  // Control: with the photo drawn, a second edit of the message draws its tile alone.
+  boundary.contentNodes = [{ ...message, color: '#0f0' }]
+  runtime.damaged.add(id)
+  const next = boundary.rasters.length
+  await prepare()
+  expect(boundary.rasters.slice(next).find(entry => entry.host === content)!.paint).toEqual([
+    { row: 512, rows: 288 },
+  ])
+  expect(errors).toEqual([])
+})
+
+it("leaves a menu item sheet's content out under the closing menu, and captures it after", async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  vi.spyOn(runtime, 'chromeSurfaces').mockReturnValue(true)
+  sizedContent(runtime)
+  await prepare()
+  const menu = document.createElement('div')
+  menu.dataset.satinMenuPanel = 'true'
+  menu.dataset.satinMenuPhase = 'closing'
+  // The sheet the menu item opened, held for its first glass. No glass samples its content.
+  const sheet = document.createElement('dialog')
+  const sheetContent = document.createElement('div')
+  sheetContent.setAttribute('data-satin-presentation-content', '')
+  vi.spyOn(sheetContent, 'getBoundingClientRect').mockReturnValue(new DOMRect(8, 400, 374, 400))
+  sheet.append(sheetContent)
+  sheet.setAttribute('data-satin-glass-hold', '1')
+  document.body.append(menu, sheet)
+  vi.spyOn(sheet, 'matches').mockImplementation(selector => selector === ':modal')
+  openModal(sheet)
+  const start = boundary.requests.length
+  await prepare()
+  const sheetPlane = () => [...runtime.planes.values()].some(plane => plane.host === sheetContent)
+  // Released from the installed page: nothing was sent, and the sheet's content is not a plane yet.
+  expect(sheet.getAttribute('data-satin-glass-source')).toBe('1')
+  expect(boundary.requests.slice(start).some(request => request.type === 'source-images')).toBe(
+    false,
+  )
+  expect(sheetPlane()).toBe(false)
+  // The close ends: the next preparation captures the sheet's content.
+  menu.remove()
+  await prepare()
+  expect(sheetPlane()).toBe(true)
+  expect(errors).toEqual([])
+})
+
+function withTriggerSpec(runtime: ProductionGlassRuntime) {
+  const triggerSpec = {
+    id: 'right' as const,
+    frameX: 120,
+    frameY: 40,
+    frameWidth: 280,
+    frameHeight: 100,
+    sampleWidth: 280,
+    sampleHeight: 100,
+    shape: { first: { centerX: 241, centerY: 50, width: 44, height: 44, radius: 22 } },
+  }
+  const origSpecs = runtime.currentSpecs.bind(runtime)
+  vi.spyOn(runtime, 'currentSpecs').mockImplementation(() => [...origSpecs(), triggerSpec as never])
+}
+
+it('keeps scrolling trigger sampling working after a post-composition dropped prepare in document-owned mode', async () => {
+  const { activeCpuCompositionOwner } = await import('./productionPlanes.ts')
+  const { glassNow, glassProfile } = await import('./profile.ts')
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const postScroll = (top: number, left: number) =>
+    (runtime as unknown as { postScroll: (t: number, l: number) => void }).postScroll(top, left)
+  boundary.documentOwned = true
+  vi.spyOn(runtime, 'chromeSurfaces').mockReturnValue(true)
+  withTriggerSpec(runtime)
+  const id = sizedContent(runtime)
+  const row = { kind: 'rect', id: 'row', color: '#fff', x: 0, y: 700, width: 440, height: 40 }
+  boundary.contentNodes = [row]
+  runtime.planes.clear()
+  runtime.planeCanvases.clear()
+  runtime.damaged.add(id)
+  await prepare()
+  const committedOwner = activeCpuCompositionOwner()
+  expect(committedOwner).toBeDefined()
+  expect(runtime.triggerValues(0)).toBeDefined()
+
+  // Start a closing menu from inside the raster hook so the prepare completes rastering AND runs
+  // composeMaterialContext(), then drops on menu morph right before commit (productionPrepare:676).
+  const menu = document.createElement('div')
+  menu.dataset.satinMenuPanel = 'true'
+  menu.dataset.satinMenuPhase = 'closing'
+  boundary.onRaster = () => {
+    document.body.append(menu)
+    boundary.onRaster = undefined
+  }
+  await flush(10)
+  const dropStartedAt = glassNow()
+  const requestsBeforeDrop = boundary.requests.length
+  boundary.contentNodes = [{ ...row, color: '#0f0' }]
+  runtime.damaged.add(id)
+  await prepare()
+  menu.remove()
+
+  // Verify the dropped prepare actually composed a fresh context and dropped without committing.
+  expect(
+    glassProfile().events.some(
+      event => event.stage === 'source-context' && event.at >= dropStartedAt,
+    ),
+  ).toBe(true)
+  expect(
+    boundary.requests.slice(requestsBeforeDrop).some(req => req.type === 'source-images'),
+  ).toBe(false)
+
+  // The active CPU composition slot must still belong to the committed context, and scrolling to
+  // an unsampled offset must neither throw nor drop trigger updates.
+  expect(activeCpuCompositionOwner()?.composition).toBe(committedOwner!.composition)
+  const before = boundary.requests.length
+  expect(() => postScroll(240, 0)).not.toThrow()
+  const scrollReq = boundary.requests.slice(before).find(req => req.type === 'source-scroll') as
+    { trigger?: unknown } | undefined
+  expect(scrollReq?.trigger).toBeDefined()
+  expect(runtime.triggerValues(240)).toBeDefined()
+  expect(errors).toEqual([])
+})
+
+it('clears material context on teardown so scroll never throws and rebind rebuilds without re-rastering', async () => {
+  const { activeCpuCompositionOwner } = await import('./productionPlanes.ts')
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const postScroll = (top: number, left: number) =>
+    (runtime as unknown as { postScroll: (t: number, l: number) => void }).postScroll(top, left)
+  boundary.documentOwned = true
+  withTriggerSpec(runtime)
+  const id = sizedContent(runtime)
+  runtime.planes.clear()
+  runtime.planeCanvases.clear()
+  runtime.damaged.add(id)
+  await prepare()
+  expect(activeCpuCompositionOwner()).toBeDefined()
+  expect(runtime.triggerValues(0)).toBeDefined()
+
+  // Remounting GlassPresentation runs teardown() + rebind() on the shared runtime. First unmount
+  // so we can verify both teardown state and scrolling before the rebind's prepare runs.
+  await act(async () => {
+    root.render(null)
+  })
+  expect(activeCpuCompositionOwner()).toBeUndefined()
+  expect(runtime.context).toBeUndefined()
+  expect(() => postScroll(220, 0)).not.toThrow()
+  expect(runtime.triggerValues(220)).toBeUndefined()
+
+  // Remount rebinds the shared runtime (which calls teardown + attach + schedulePrepare) and
+  // rebuilds runtime.context from existing planeCanvases with zero re-rasters.
+  const rastersBeforeRemount = boundary.rasters.length
+  await act(async () => {
+    root.render(<GlassPresentation consumer={consumer()} />)
+  })
+  // Scroll immediately after rebind before the new prepare finishes: must never throw.
+  expect(() => postScroll(220, 0)).not.toThrow()
+  await flush(100)
+  await prepare()
+  expect(boundary.rasters.slice(rastersBeforeRemount)).toHaveLength(0)
+  expect(runtime.context).toBeDefined()
+  expect(activeCpuCompositionOwner()).toBeDefined()
+  expect(runtime.triggerValues(220)).toBeDefined()
+  expect(errors).toEqual([])
+})
+
+it('restores retained document-owned plane bands without re-rastering when returning to a plane', async () => {
+  const { takeSourceBands } = await import('./preparedSourcePixels.ts')
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  boundary.documentOwned = true
+  const panel = bandedPlane(runtime)
+  runtime.planes.clear()
+  runtime.planeCanvases.clear()
+  await prepare()
+  const panelEntry = [...runtime.planes].find(([, plane]) => plane.host === panel)
+  expect(panelEntry).toBeDefined()
+  const panelId = panelEntry![0]
+  expect(runtime.planeCanvases.get(panelId)?.bands?.length).toBeGreaterThan(0)
+
+  // Hide the panel so it moves out of the active plane set into resident retention, leaving its
+  // ImageBitmap (with attached SourceBands) retained while planeCanvases drops it.
+  panel.style.display = 'none'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0))
+  await prepare()
+  expect(runtime.planes.has(panelId)).toBe(false)
+  const retained = runtime.resident.get(panelId)
+  expect(retained?.image).toBeDefined()
+  expect(takeSourceBands(retained!.image!)).toBeDefined()
+  expect(runtime.planeCanvases.has(panelId)).toBe(false)
+
+  // Return to the panel: prepareSources must restore planeCanvases from the retained ImageBitmap's
+  // bands and compose the material context with zero new raster calls for the panel.
+  panel.style.display = ''
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 800))
+  const rastersBefore = boundary.rasters.length
+  await prepare()
+  expect(boundary.rasters.slice(rastersBefore).some(entry => entry.host === panel)).toBe(false)
+  expect(runtime.planes.has(panelId)).toBe(true)
+  expect(runtime.planeCanvases.get(panelId)?.bands?.length).toBeGreaterThan(0)
+  expect(runtime.context).toBeDefined()
   expect(errors).toEqual([])
 })

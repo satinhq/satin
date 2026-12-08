@@ -1,3 +1,5 @@
+import type { MenuGestureFrame } from '../glass/menuGestureFrame.ts'
+export type { MenuGestureFrame } from '../glass/menuGestureFrame.ts'
 import { ownPhysicalContact, MENU_CONTACT_CLICK_WINDOW_MS } from '../press/contactReceipt.ts'
 import {
   menuPull,
@@ -13,20 +15,6 @@ export {
   MENU_RELEASE_SPRING,
   MENU_STRAIN_RESPONSE_MS,
 } from '../glass/contactPhysics.ts'
-export type MenuGestureFrame = Readonly<{
-  x: number
-  y: number
-  scaleX: number
-  scaleY: number
-  highlightY: number
-  highlightOpacity: number
-  contact: number
-  fingerX: number
-  fingerY: number
-  trigger: boolean
-  tapFeedback: boolean
-}>
-
 export const MENU_GESTURE_REST: MenuGestureFrame = Object.freeze({
   x: 0,
   y: 0,

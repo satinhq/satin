@@ -1,6 +1,6 @@
 # Using glass
 
-Glass, drawn by Lumen behind controls and other content. It bends and tints whatever is underneath as the page moves.
+Glass bends and tints the backdrop behind controls and other content as the page moves.
 
 ```tsx
 import { Glass, GlassEffect, GlassEffectContainer, Button, LabeledContent } from '@satinhq/kit'

@@ -1,8 +1,8 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 import { visibleInterval } from '../lifecycle/visibleInterval.ts'
 import { TabBadge } from '../tabs/TabBadge.tsx'
 import { strictGlassRequested } from './failurePolicy.ts'
 import { TopTabLabel } from '../tabs/presentation.tsx'
-import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import { ownPhysicalContact, retirePhysicalContact } from '../press/contactReceipt.ts'
 import { SymbolImage, SymbolSelectionContext } from '../symbols/Symbol.tsx'
 import { focusFromFramework } from '../focus/programmaticFocus.ts'
@@ -17,6 +17,7 @@ import { ProductionGlassRuntime } from './webgpu/production.ts'
 import { GlassMaterialRuntime } from './materialRuntime.ts'
 import type { FallbackGlassRuntime } from './fallback/runtime.ts'
 import { fallbackGlassRequested } from './fallback/selection.ts'
+import { GLASS_COMPACT_TAB_BAR_HEIGHT_PX } from './tokens.ts'
 import { isBitmapBackdrop, prepareGlassBitmapBackdrop } from './lens/bitmapBackdrop.ts'
 import { readDarkAppearance, subscribeAppearance } from '../app/appearance.ts'
 import { useSafeAreaMetrics } from '../safe-area/useSafeAreaMetrics.ts'
@@ -31,6 +32,7 @@ import {
   type CSSProperties,
 } from 'react'
 import type { LensMode } from './renderSpecs.ts'
+import type { TabBarMinimizeBehavior } from '../tabs/tabMinimization.ts'
 import {
   GLASS_CIRCLE_INLINE_INSET_PX,
   GLASS_CIRCLE_SIZE_PX,
@@ -39,7 +41,6 @@ import {
   GLASS_DOCK_HEIGHT_PX,
   GLASS_DOCK_RADIUS_PX,
   ReferenceBackgroundScene,
-  glassDockWidth,
   isCalibratedMaxLayout,
   SettingsDomScene,
   type ScreenId,
@@ -93,6 +94,8 @@ type DebugApi = Readonly<{
 }>
 
 import { tabPresentation, tabProbeOverride, type ContentPage } from './lens/tabPresentation.ts'
+import { minimizedCircle } from './lens/tabMinimizeMotion.ts'
+import { minimizedSlotOffsets, tabBarIdiom, tabBarLayout } from '../tabs/tabBarLayout.ts'
 
 function debugWindow() {
   return window as Window & { __SATIN_LENS_SPLIT__?: DebugApi }
@@ -121,6 +124,40 @@ function createPresentationRuntime(
   )
 }
 
+type InsetFrame = { x: number; y: number; width: number; height: number }
+
+/** Whether a measured tab inset host frame can place the tab bar. */
+const usableInsetFrame = (frame: InsetFrame) => frame.width > 0 && frame.height > 0
+
+/** Whether the tab bar's host is out of layout (`hidden`, `display: none` or `visibility: hidden`
+ * on it or an ancestor), so a zero frame is its real geometry rather than one not measured yet. */
+function insetHostHidden(host: HTMLElement) {
+  for (let element: HTMLElement | null = host; element; element = element.parentElement) {
+    if (element.hidden || getComputedStyle(element).display === 'none') return true
+  }
+  return getComputedStyle(host).visibility === 'hidden'
+}
+
+/** A tab bar that is in the DOM but has not registered with glass yet: its registration is on
+ * its way, so the first revision should wait for it. */
+function unregisteredTabInset(content: HTMLElement | undefined) {
+  if (!content) return false
+  const scope = content.closest('[data-satin-root]') ?? content.ownerDocument
+  return Boolean(scope.querySelector('[data-satin-tab-inset="true"]'))
+}
+
+/** The tab inset host's frame in Satin root coordinates. */
+function measureInsetHost(host: HTMLElement): InsetFrame {
+  const rect = host.getBoundingClientRect()
+  const root = host.closest('[data-satin-root]')?.getBoundingClientRect()
+  return {
+    x: rect.x - (root?.x ?? 0),
+    y: rect.y - (root?.y ?? 0),
+    width: rect.width,
+    height: rect.height,
+  }
+}
+
 export type GlassPresentationConsumer = Readonly<{
   backend?: 'fallback' | 'webgpu'
   regions?: GlassRegionRegistry
@@ -133,10 +170,12 @@ export type GlassPresentationConsumer = Readonly<{
     placement?: 'bottom' | 'top'
     itemFrames?: readonly TabItemFrame[]
     searchProgress?: number
+    minimizeBehavior?: TabBarMinimizeBehavior
     items: readonly TabBarItem[]
     selected: string
     onSelect: (id: string) => void
   }>
+  launchContentReady?: Promise<void>
   onReady: (ready: boolean) => void
   /** `rebuilding`: a bounded source rebuild follows this error; otherwise nothing is in flight. */
   onError?: (error: unknown, rebuilding?: boolean) => void
@@ -149,26 +188,30 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
   consumerRef.current = consumer
   const safeArea = useSafeAreaMetrics()
   const insetHost = consumer?.tabs?.insetHost
-  const [insetFrame, setInsetFrame] = useState<{
-    x: number
-    y: number
-    width: number
-    height: number
-  }>()
+  const [insetFrame, setInsetFrame] = useState<InsetFrame>()
+  // The runtime is created once the tab bar's geometry is settled, so the first glass revision
+  // draws the bar the launch cover lifts on. Settled means one of:
+  // - no tab bar: none registered, and none in the DOM waiting to register;
+  // - a hidden one: its host is out of layout, so its zero frame is real;
+  // - a measured one: its host has a non-zero frame, from the commit or a later resize
+  //   notification (a host can still read zero through the layout effects);
+  // - a bound: a host still without a size after one rendering update stops holding the first
+  //   runtime when the bound expires (see the effect below). That runtime then has no tab bar; a
+  //   size that arrives later adds it through the ordinary geometry updates.
+  // React runs a commit's passive effects before the re-render its layout effects request, so a
+  // runtime made in the first commit would get no tab bar, and a second revision would draw the bar
+  // a few frames after the cover lifted.
+  const [tabGeometrySettled, setTabGeometrySettled] = useState(
+    () => !insetHost && !unregisteredTabInset(consumer?.content),
+  )
   useLayoutEffect(() => {
     if (!insetHost) {
       setInsetFrame(undefined)
+      if (!unregisteredTabInset(consumerRef.current?.content)) setTabGeometrySettled(true)
       return
     }
     const measure = () => {
-      const rect = insetHost.getBoundingClientRect()
-      const root = insetHost.closest('[data-satin-root]')?.getBoundingClientRect()
-      const next = {
-        x: rect.x - (root?.x ?? 0),
-        y: rect.y - (root?.y ?? 0),
-        width: rect.width,
-        height: rect.height,
-      }
+      const next = measureInsetHost(insetHost)
       setInsetFrame(previous =>
         previous &&
         Object.keys(next).every(
@@ -177,6 +220,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           ? previous
           : next,
       )
+      if (usableInsetFrame(next) || insetHostHidden(insetHost)) setTabGeometrySettled(true)
     }
     measure()
     // Padding animates on the bottom boundary. Its content box shrinks even when the slot and
@@ -188,6 +232,15 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     if (boundary) observer.observe(boundary)
     return () => observer.disconnect()
   }, [insetHost, safeArea.layoutViewport.width, safeArea.layoutViewport.height])
+  // The bound: two animation frames from the mount or a newly registered host. The first runs
+  // before that rendering update's layout and resize notifications, the second after them.
+  useEffect(() => {
+    if (tabGeometrySettled) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setTabGeometrySettled(true))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [tabGeometrySettled, insetHost])
   const safeAreaRef = useRef(safeArea)
   safeAreaRef.current = safeArea
   const systemAppearance = useAppearance()
@@ -315,11 +368,17 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
   const isDragPage = contentPage === 'drag'
   const dragFrames = scriptedDragFrames(0, physicalTopInset)
   const calibratedMax = isCalibratedMaxLayout(width, safeArea.screen)
+  // Where the bar, its minimized circles and the accessory are: the same layout the bottom
+  // chrome and the Search target use (TabView).
+  const barLayout = tabBarLayout({
+    layoutWidth: width,
+    layoutHeight: height,
+    insets: safeArea.insets,
+    idiom: tabBarIdiom(),
+    trailingMember: Boolean(consumer?.tabs?.items.some(item => item.role === 'search')),
+  })
   const dockWidth =
-    insetFrame?.width ||
-    (isDragPage
-      ? dragFrames.capsule.width
-      : glassDockWidth(width, safeArea.screen, safeArea.insets, height))
+    insetFrame?.width || (isDragPage ? dragFrames.capsule.width : barLayout.bar.width)
   const tabCount = consumer?.tabs?.items.length ?? 4
   // The regular-width iPad bar: label-sized items in a 44 pt bar at the top of the scene.
   const topFrames =
@@ -329,14 +388,23 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
   const tabBarPlacement = consumer?.tabs?.placement
   const searchProgress = tabBarPlacement === 'top' ? (consumer?.tabs?.searchProgress ?? 0) : 0
   const tabBarOpacity = 1 - searchProgress
-  const compactTabs = readDeviceIdiom() === 'phone' && width > height
+  const hasConsumerTabs = Boolean(consumer?.tabs)
+  const bottomDock = hasConsumerTabs && tabBarPlacement !== 'top' && !isDragPage
+  const compactPhoneTabs = barLayout.bar.height === GLASS_COMPACT_TAB_BAR_HEIGHT_PX
+  const fallbackDockHeight =
+    bottomDock || compactPhoneTabs ? barLayout.bar.height : GLASS_DOCK_HEIGHT_PX
+  const dockHeight =
+    insetFrame?.height || (isDragPage ? dragFrames.capsule.height : fallbackDockHeight)
+  // The inset slot gives the material, ink and pill the same short bottom row.
+  const shortPadDock = bottomDock && !compactPhoneTabs && dockHeight < GLASS_DOCK_HEIGHT_PX
+  const compactTabs = compactPhoneTabs || shortPadDock
+  const shortDockCenterY = (compactPhoneTabs ? barLayout.bar.height : dockHeight) / 2
   const intrinsicTabs = Boolean(consumer?.tabs?.intrinsicWidth) && !compactTabs
   const intrinsicGeometry = useMemo(
     () => (intrinsicTabs ? intrinsicTabGeometry(dockWidth, tabCount) : undefined),
     [intrinsicTabs, dockWidth, tabCount],
   )
   const compactItemWidth = (dockWidth - 8 - 4 * (tabCount - 1)) / tabCount
-  const hasConsumerTabs = Boolean(consumer?.tabs)
   const tabBarCentres = useMemo(
     () =>
       topFrames
@@ -374,19 +442,19 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           : undefined
   const tabBarPillHeight = compactTabs || topFrames ? 36 : calibratedMax ? 54 : undefined
   const tabBarPillCenterY = compactTabs
-    ? 22
+    ? shortDockCenterY
     : topFrames
       ? (insetFrame?.height ?? 44) / 2
       : undefined
-  const fallbackDockHeight = compactTabs ? 44 : GLASS_DOCK_HEIGHT_PX
-  const dockHeight =
-    insetFrame?.height || (isDragPage ? dragFrames.capsule.height : fallbackDockHeight)
   const dockX = insetFrame?.x ?? (isDragPage ? dragFrames.capsule.x : (width - dockWidth) / 2)
-  // Native collapses intrinsic platters at the full phone dock's leading edge.
-  // The platter's own origin changes with its labels; the compact button's does not.
-  const tabBarMinimizedOffsetX = intrinsicTabs
-    ? (width - glassDockWidth(width, safeArea.screen, safeArea.insets, height)) / 2 + 7 - dockX
-    : 7
+  // Minimized members settle in the layout's circles at the full-width bar's ends, whatever the
+  // slot the glass draws in: a bar hugging its items is narrower, and its circles lie outside it.
+  // The drag specimen's capsule is its own frame.
+  const slotOffsets = minimizedSlotOffsets(barLayout, dockX)
+  const tabBarMinimizedOffsetX = isDragPage
+    ? minimizedCircle(dockHeight).inset
+    : slotOffsets.leadingX
+  const tabBarMinimizedTrailingX = isDragPage ? undefined : slotOffsets.trailingX
   // The measured TabView material occupies the bottom safe-area band; its
   // glyphs remain above the Home indicator inside that material.
   const dockY =
@@ -400,7 +468,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     : topFrames
       ? dockHeight / 2
       : compactTabs
-        ? 22
+        ? shortDockCenterY
         : GLASS_DOCK_RADIUS_PX
   const circleSize = isDragPage ? dragFrames.circle.width : GLASS_CIRCLE_SIZE_PX
   const leftX = isDragPage ? dragFrames.circle.x : GLASS_CIRCLE_INLINE_INSET_PX
@@ -434,6 +502,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     tabBarBackground: contentPage,
     tabBarCentres,
     tabBarMinimizedOffsetX,
+    tabBarMinimizedTrailingX,
     tabBarPillWidth,
     tabBarPillWidths,
     tabBarPlacement,
@@ -699,6 +768,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
       syncMarkers: syncMarkersRef.current,
     }
     if (
+      !tabGeometrySettled ||
       !elements.contentHost ||
       !elements.scroller ||
       !elements.syncMarkers ||
@@ -739,6 +809,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
         liquidMotion,
         menuEnabled: false,
         markers,
+        launchContentReady: consumer?.launchContentReady,
         onSnapshot,
         onPresented: ready => {
           if (cancelled) return
@@ -767,7 +838,9 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
               `[data-tab-index="${index}"]`,
             )
             if (button) focusFromFramework(button, { preventScroll: true })
-            flushSync(() => tabs.onSelect(tabs.items[index].id))
+            // Do not wrap in flushSync: TabView.select() uses startTransition so mounting/activating
+            // a heavy incoming tab yields between 60 fps tab-bar spring frames instead of stalling pointerup.
+            tabs.onSelect(tabs.items[index].id)
           }
           recordMotionEventCost('tab-activation', started, performance.now())
         },
@@ -844,9 +917,10 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
       setBoundRuntime(undefined)
     }
     // The material owner retains CSS while its replacement prepares a GPU frame.
-    // Backend state never remounts the owner or its semantic DOM.
+    // Backend state never remounts the owner or its semantic DOM. `tabGeometrySettled` only ever
+    // turns true, so this runs its body once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [tabGeometrySettled])
 
   const synchronizeGeometry = useCallback(() => {
     runtimeRef.current?.updateGeometry({
@@ -856,6 +930,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
       tabBarPlacement,
       tabBarOpacity,
       tabBarMinimizedOffsetX,
+      tabBarMinimizedTrailingX,
       tabBarPillHeight,
       tabBarPillCenterY,
 
@@ -881,6 +956,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     tabBarPlacement,
     tabBarOpacity,
     tabBarMinimizedOffsetX,
+    tabBarMinimizedTrailingX,
     tabBarPillWidth,
     tabBarPillHeight,
     tabBarPillCenterY,
@@ -903,15 +979,20 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
   ])
 
   useLayoutEffect(() => {
-    if (readDeviceIdiom() === 'pad') synchronizeGeometry()
-  }, [synchronizeGeometry])
-  useEffect(() => {
-    if (readDeviceIdiom() !== 'pad') synchronizeGeometry()
+    synchronizeGeometry()
   }, [synchronizeGeometry])
 
   useEffect(
     () => runtimeRef.current?.setTabSelection(tabBarVisible ? selectedTab : undefined),
     [selectedTab, tabBarVisible],
+  )
+
+  // TabView's option is the only switch; the runtime's minimization controller applies it, and
+  // restores a compact bar when the option stops allowing minimization.
+  const tabBarMinimizeBehavior = consumer?.tabs?.minimizeBehavior
+  useEffect(
+    () => boundRuntime?.setTabBarMinimizeBehavior(tabBarMinimizeBehavior),
+    [boundRuntime, tabBarMinimizeBehavior],
   )
 
   useLayoutEffect(() => runtimeRef.current?.commitAppearance(appearance), [appearance])
@@ -990,7 +1071,9 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     setBackgroundOffset(offset)
     persistFlag('page', next)
     persistFlag('offset', String(offset))
-    if (scrollerRef.current) scrollerRef.current.scrollTop = 0
+    if (scrollerRef.current) {
+      setProgrammaticScrollTop(scrollerRef.current, 0)
+    }
     runtimeRef.current?.setScreen(next === 'settings' ? screenRef.current : 'general')
   }
 
@@ -1195,6 +1278,8 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
               }
             : {
                 opacity: tabBarOpacity,
+                // The glass paints the rim. A DOM border would offset the ink and CSS pill.
+                borderWidth: shortPadDock ? 0 : undefined,
                 borderRadius: dockRadius,
                 left: dockX,
                 top: dockY,
@@ -1237,6 +1322,8 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                       }
                     : calibratedMax || consumer?.tabs
                       ? {
+                          // Keep the measured phone row offset. Centre other short rows.
+                          top: shortPadDock ? (dockHeight - 36) / 2 : undefined,
                           left: intrinsicTabs ? 8 : compactTabs ? 4 : undefined,
                           width: dockWidth - (intrinsicTabs ? 16 : compactTabs ? 8 : 20),
                           gap: compactTabs ? 4 : undefined,

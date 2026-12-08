@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { ToolbarGlassMotion, toolbarShapeFrames, toolbarTrackValue } from './toolbarGlassMotion.ts'
 import { NAVIGATION_CHROME_CURVES, chromeDissolve } from './chromeCurves.ts'
 import { glassShapeTrack } from '../glass/shapeTrackRegistry.ts'
-import { shapeTrackFrame } from '../glass/shapeTrack.ts'
+import { shapeTrackFrame } from '../../../glass/dist/shapeTrack.js'
 import { menuTriggerReturnGeometry } from '../glass/menuTriggerGeometry.ts'
 import { sampleNavigationCurve } from './motionTokens.ts'
 

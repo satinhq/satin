@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { accessoryPose, accessoryOffset, type AccessoryTrack } from './accessoryTrack.ts'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
+import { accessoryPose, accessoryOffset, type AccessoryTrack } from '../../../../glass/dist/webgpu/accessoryTrack.js'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 
 const spec = {
   sampleWidth: 340,

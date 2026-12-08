@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from './regionRegistry.ts'
-import { Glass } from './regions.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../glass/dist/regions.js'
 
 it('moves foreground from submitted member geometry and replaces interrupted motion', () => {
   const registry = new GlassRegionRegistry()

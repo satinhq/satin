@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { resolveButtonBorderShape } from './buttonBorderShape.ts'
-import { glassRadius } from '../glass/regions.ts'
+import { glassRadius } from '../../../glass/dist/regions.js'
 
 it('keeps automatic and capsule on the shared capsule geometry', () => {
   expect(resolveButtonBorderShape()).toBe('capsule')

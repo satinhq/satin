@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.2
-      - name: Prepare and test all four packages
+      - name: Prepare and test release packages
         id: prepare
         env:
           SATIN_SCRATCH_ROOT: ${{ runner.temp }}/satin-release
@@ -74,7 +74,7 @@ jobs:
           import assert from 'node:assert/strict'
           import { readFileSync } from 'node:fs'
           import { createHash } from 'node:crypto'
-          import { execFileSync } from 'node:child_process'
+          import { execFileSync, spawnSync } from 'node:child_process'
           const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim().split('.').map(Number)
           assert(npmVersion[0] > 11 || npmVersion[0] === 11 && (npmVersion[1] > 5 || npmVersion[1] === 5 && npmVersion[2] >= 1))
           const raw = readFileSync('artifacts/manifest.json')
@@ -82,7 +82,7 @@ jobs:
           const manifest = JSON.parse(raw)
           assert.equal(manifest.schema, 1)
           assert.equal(manifest.commit, process.env.GITHUB_SHA)
-          assert.deepEqual(manifest.packages.map(pkg => pkg.name).sort(), ['@satinhq/kit', '@satinhq/lint', '@satinhq/push', 'create-satin'])
+          assert.deepEqual(manifest.packages.map(pkg => pkg.name), ['@satinhq/glass', '@satinhq/kit', '@satinhq/lint', '@satinhq/push', 'create-satin'])
           const version = process.env.GITHUB_REF_NAME.slice(1)
           assert(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))
           const tag = version.includes('-') ? 'beta' : 'latest'
@@ -96,11 +96,30 @@ jobs:
             assert.equal(packed.name, pkg.name)
             assert.equal(packed.version, version)
             assert.equal(packed.repository.url, 'git+https://github.com/satinhq/satin.git')
-            assert(!packed.publishConfig?.registry || packed.publishConfig.registry === 'https://registry.npmjs.org')
+            const registry = packed.publishConfig?.registry
+            assert(registry === undefined || ['https://registry.npmjs.org', 'https://registry.npmjs.org/'].includes(registry))
+            assert.doesNotMatch(JSON.stringify(packed), /"workspace:/u)
+            if (pkg.name === '@satinhq/kit') assert.equal(packed.dependencies['@satinhq/glass'], version)
+            if (pkg.name === '@satinhq/push') assert.equal(packed.dependencies['@satinhq/kit'], version)
           }
-          for (const pkg of manifest.packages) {
+          function registryIntegrity(pkg) {
+            const coordinate = `${pkg.name}@${pkg.version}`
+            const result = spawnSync('npm', ['view', coordinate, 'dist.integrity', '--json', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' })
+            if (result.error) throw result.error
+            if (result.status === 0) return JSON.parse(result.stdout)
+            const error = result.stdout ? JSON.parse(result.stdout).error : undefined
+            if (error?.code === 'E404') return null
+            throw new Error(`npm view failed for ${coordinate}: ${result.stderr}`)
+          }
+          // The first Glass publish may be manual. Retries only reuse identical registry bytes.
+          const missing = manifest.packages.filter(pkg => {
+            const integrity = registryIntegrity(pkg)
+            if (integrity === null) return true
+            assert.equal(integrity, pkg.integrity, `Published bytes differ for ${pkg.name}@${pkg.version}`)
+            return false
+          })
+          for (const pkg of missing) {
             execFileSync('npm', ['publish', `artifacts/${pkg.file}`, '--ignore-scripts', '--access', 'public', '--provenance', '--registry=https://registry.npmjs.org', '--tag', tag], { stdio: 'inherit' })
-            const integrity = execFileSync('npm', ['view', `${pkg.name}@${version}`, 'dist.integrity', '--json'], { encoding: 'utf8' })
-            assert.equal(JSON.parse(integrity), pkg.integrity)
+            assert.equal(registryIntegrity(pkg), pkg.integrity)
           }
           JS

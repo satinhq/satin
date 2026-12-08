@@ -7,7 +7,7 @@ import {
   submenuGlassFrames,
   submenuVisibleFrame,
 } from './submenuMotion.ts'
-import { shapeTrackFrame } from './shapeTrack.ts'
+import { shapeTrackFrame } from '../../../glass/dist/shapeTrack.js'
 
 const from = { x: 10, y: 114.8, width: 230, height: 42 }
 const to = { x: 0, y: 45.2, width: 250, height: 334 }

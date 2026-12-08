@@ -6,7 +6,7 @@ import {
   repeatStops,
   resolveStops,
   splitTop,
-} from './backgroundLayers.ts'
+} from '../../../../glass/dist/webgpu/backgroundLayers.js'
 
 // The perf fixture's and Preview's motion pages: WebKit's computed form of their stripes.
 const stripes =

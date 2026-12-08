@@ -6,9 +6,12 @@ import {
   menuMorphEndpoint,
   sampleMenuMorph,
   transitionMenuMorph,
-} from './menuMorphMotion.ts'
-import { sampleMenuCorner } from './menuCornerMotion.ts'
-import { CONTEXT_DISMISSAL_MS, contextDismissal } from './menuContextPresentation.ts'
+} from '../../../../glass/dist/lens/menuMorphMotion.js'
+import { sampleMenuCorner } from '../../../../glass/dist/lens/menuCornerMotion.js'
+import {
+  CONTEXT_DISMISSAL_MS,
+  contextDismissal,
+} from '../../../../glass/dist/lens/menuContextPresentation.js'
 
 describe('recorded native menu contour', () => {
   it('settles all axes at the measured open and close endpoints', () => {
@@ -39,6 +42,31 @@ describe('recorded native menu contour', () => {
       )
     }
   })
+  it.each(['open', 'close'] as const)(
+    'bounds each contour axis when %s is interrupted',
+    direction => {
+      const reverse = direction === 'open' ? 'close' : 'open'
+      const end = menuMorphEndpoint(reverse)
+      for (const at of [16, 35, 50, 90, 150, 250, 400]) {
+        const start = sampleMenuMorph(direction, at, 'phone').pose
+        for (let ms = 0; ms <= menuMorphDuration(reverse, 'phone'); ms += 4) {
+          const { pose } = transitionMenuMorph(
+            reverse,
+            ms,
+            start,
+            MENU_MORPH_ZERO,
+            'phone',
+            'dark',
+            true,
+          )
+          for (const axis of ['width', 'height', 'centerX', 'centerY'] as const) {
+            expect(pose[axis]).toBeGreaterThanOrEqual(Math.min(start[axis], end[axis]) - 1e-9)
+            expect(pose[axis]).toBeLessThanOrEqual(Math.max(start[axis], end[axis]) + 1e-9)
+          }
+        }
+      }
+    },
+  )
   it('rounds before the final rectangular panel, then removes the extra roundness', () => {
     expect(sampleMenuCorner('open', 200).pose.rounding).toBeGreaterThan(0.5)
     expect(sampleMenuCorner('open', 550).pose.rounding).toBe(0)

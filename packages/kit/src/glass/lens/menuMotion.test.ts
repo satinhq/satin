@@ -8,7 +8,7 @@ import {
   sampleMenuMotion,
   blendMenuFrames,
   menuRetargetTime,
-} from './menuMotion.ts'
+} from '../../../../glass/dist/lens/menuMotion.js'
 
 function absolute(shape: NonNullable<ReturnType<typeof sampleMenuMotion>['shape']['second']>) {
   return {

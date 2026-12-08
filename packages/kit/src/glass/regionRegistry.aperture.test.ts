@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest'
-import { GlassRegionRegistry } from './regionRegistry.ts'
-import { Glass } from './regions.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../glass/dist/regions.js'
 it('delivers ink hand-offs to the region that registered for them, until it unsubscribes', () => {
   const registry = new GlassRegionRegistry()
   const received: [string, number | undefined][] = []

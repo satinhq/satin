@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { summarizeScrollAnchorSamples } from './scrollAnchoring.ts'
+import { summarizeScrollAnchorSamples } from '../../../../glass/dist/lens/scrollAnchoring.js'
 
 describe('measured-reference scroll anchoring', () => {
   it('summarizes absolute residuals without hiding direction reversals', () => {

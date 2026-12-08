@@ -349,3 +349,41 @@ it('releases a contact and its global listeners when a screen is retained behind
   expect(remove.mock.calls.some(([type]) => type === 'pointerup')).toBe(true)
   expect(scroller.hasAttribute('data-satin-scroll-indicator-owned')).toBe(false)
 })
+
+it('writes nothing on an ancestor of the rows while the primary list scrolls', () => {
+  // WebKit restyles every row under an attribute that descendant rules read, so a scroll that
+  // rewrote the screen frame's state on each event cost a whole-list recalculation per frame.
+  const host = document.createElement('div')
+  document.body.append(host)
+  const registry = createScrollSurfaceRegistry()
+  function Owner() {
+    const frame = useRef<HTMLDivElement>(null)
+    const indicator = usePrimaryScrollIndicator(frame, registry, 'screen')
+    return <div ref={frame}>{indicator}</div>
+  }
+  const root = createRoot(host)
+  act(() => root.render(<Owner />))
+  releases.push(() => act(() => root.unmount()))
+  const frame = host.firstElementChild as HTMLElement
+  const scroller = document.createElement('div')
+  const row = document.createElement('div')
+  scroller.append(row)
+  frame.prepend(scroller)
+  releases.push(
+    registry.register({ id: 'page', axis: 'vertical', primary: true, element: scroller }),
+  )
+  const writes = new MutationObserver(() => {})
+  writes.observe(document.body, { attributes: true, subtree: true })
+  pointer(scroller, 'pointerdown')
+  for (let offset = 1; offset <= 5; offset++) {
+    scroller.scrollTop = offset * 40
+    scroller.dispatchEvent(new Event('scroll'))
+  }
+  const ancestorWrites = writes
+    .takeRecords()
+    .filter(record => record.target instanceof Element && record.target.contains(row))
+    .map(record => `${(record.target as Element).tagName} ${record.attributeName}`)
+  writes.disconnect()
+  expect(ancestorWrites).toEqual([])
+  expect(frame.dataset.satinScreenScroll).toBe('primary')
+})

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MirrorNode } from '../lens/Scene.tsx'
 
-vi.mock('./decodedImage.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/decodedImage.js', () => ({
   decodedGlassImage: async () => ({ naturalWidth: 100, naturalHeight: 100 }),
 }))
-const { rasterProductionSource, sameClipChain } = await import('./capture.ts')
+const { rasterProductionSourceTiles, sameClipChain, scratchTileHeight } = await import('./capture.ts')
 
 type Clip = NonNullable<MirrorNode['clips']>[number]
-const listClip: Clip = { x: 20, y: 180, width: 400, height: 4640, radii: [20, 20, 20, 20] }
+const listClip: Clip = { x: 20, y: 180, width: 400, height: 800, radii: [20, 20, 20, 20] }
 const cardClip: Clip = { x: 20, y: 40, width: 400, height: 100, radii: [12, 12, 12, 12] }
 
 /** A Canvas2D stand-in that tracks the save/restore stack and records, for every draw, the clip
@@ -66,17 +66,25 @@ function recordingContext() {
 }
 const clipPath = (clip: Clip) =>
   `round ${clip.x} ${clip.y} ${clip.width} ${clip.height} ${String(clip.radii)}`
-const measured = (nodes: MirrorNode[]) =>
-  ({ top: 0, left: 0, layout: { width: 440, height: 5000, contentHeight: 5000, nodes } }) as never
+const measured = (nodes: MirrorNode[], height = 1000) =>
+  ({ top: 0, left: 0, layout: { width: 440, height, contentHeight: height, nodes } }) as never
 
-async function draw(nodes: MirrorNode[]) {
+async function draw(nodes: MirrorNode[], height = 1000) {
   const recording = recordingContext()
   const canvas = {
     width: 0,
     height: 0,
     getContext: () => recording.context,
   } as unknown as HTMLCanvasElement
-  await rasterProductionSource(canvas, measured(nodes), 440, 5000, 1, false)
+  await rasterProductionSourceTiles({
+    scratch: canvas,
+    measured: measured(nodes, height),
+    width: 440,
+    height,
+    resolution: 1,
+    dark: false,
+    readback: false,
+  })
   return recording
 }
 
@@ -88,9 +96,9 @@ describe('capture clipping: one clip per run of nodes under the same ancestor cl
         id: `row-${index}`,
         color: '#fff',
         x: 20,
-        y: 180 + index * 58,
+        y: 180 + index * 20,
         width: 400,
-        height: 58,
+        height: 20,
         // Each element reads its chain separately: equal clips, different arrays.
         clips: [{ ...listClip, radii: [...listClip.radii] }],
       },
@@ -100,14 +108,14 @@ describe('capture clipping: one clip per run of nodes under the same ancestor cl
         color: '#000',
         text: `Row ${index}`,
         x: 36,
-        y: 198 + index * 58,
+        y: 182 + index * 20,
         width: 100,
-        height: 22,
+        height: 16,
         clips: [{ ...listClip, radii: [...listClip.radii] }],
       },
     ]
     const nodes: MirrorNode[] = [
-      { kind: 'rect', id: 'page', color: '#f2f2f7', x: 0, y: 0, width: 440, height: 5000 },
+      { kind: 'rect', id: 'page', color: '#f2f2f7', x: 0, y: 0, width: 440, height: 1000 },
       {
         kind: 'rect',
         id: 'card',
@@ -118,20 +126,21 @@ describe('capture clipping: one clip per run of nodes under the same ancestor cl
         height: 100,
         clips: [cardClip],
       },
-      ...Array.from({ length: 80 }, (_, index) => row(index)).flat(),
-      { kind: 'rect', id: 'footer', color: '#eee', x: 0, y: 4900, width: 440, height: 100 },
+      ...Array.from({ length: 30 }, (_, index) => row(index)).flat(),
+      { kind: 'rect', id: 'footer', color: '#eee', x: 0, y: 800, width: 440, height: 40 },
       // The same chain again after an unclipped node: a new run with the same clip.
-      ...row(80),
+      ...row(35),
     ]
+    const tileClip = 'rect 0 0 440 1000'
     const recording = await draw(nodes)
     const expected = nodes.map(node => ({
       kind: node.kind === 'text' ? `text ${node.text}` : 'rect',
-      clips: (node.clips ?? []).map(clipPath),
+      clips: [tileClip, ...(node.clips ?? []).map(clipPath)],
     }))
     expect(recording.draws).toEqual(expected)
     expect(recording.depth()).toBe(1)
-    // 163 clipped nodes, three runs: the card, the 80 rows, the row after the footer.
-    expect(recording.clipCalls()).toBe(3)
+    // 1 tile clip + 3 shared ancestor clip runs: the card, the 30 rows, the row after the footer.
+    expect(recording.clipCalls()).toBe(1 + 3)
   })
 
   it('nested clips and a changed clip start a new run', async () => {
@@ -178,14 +187,15 @@ describe('capture clipping: one clip per run of nodes under the same ancestor cl
         clips: [listClip],
       },
     ]
+    const tileClip = 'rect 0 0 440 1000'
     const recording = await draw(nodes)
     expect(recording.draws.map(entry => entry.clips)).toEqual([
-      [clipPath(listClip)],
-      [clipPath(inner), clipPath(listClip)],
-      [clipPath(inner), clipPath(listClip)],
-      [clipPath(listClip)],
+      [tileClip, clipPath(listClip)],
+      [tileClip, clipPath(inner), clipPath(listClip)],
+      [tileClip, clipPath(inner), clipPath(listClip)],
+      [tileClip, clipPath(listClip)],
     ])
-    expect(recording.clipCalls()).toBe(4)
+    expect(recording.clipCalls()).toBe(1 + 4)
     expect(recording.depth()).toBe(1)
   })
 
@@ -224,14 +234,15 @@ describe('capture clipping: one clip per run of nodes under the same ancestor cl
     ]
     const recording = await draw(nodes)
     expect(recording.draws).toHaveLength(2)
-    expect(recording.clipCalls()).toBe(1)
+    expect(recording.clipCalls()).toBe(1 + 1)
   })
 
   it('compares clip chains by value', () => {
     expect(sameClipChain([listClip], [{ ...listClip, radii: [20, 20, 20, 20] }])).toBe(true)
-    expect(sameClipChain([listClip], [{ ...listClip, height: 4641 }])).toBe(false)
+    expect(sameClipChain([listClip], [{ ...listClip, height: 801 }])).toBe(false)
     expect(sameClipChain([listClip], [{ ...listClip, radii: [20, 20, 20, 0] }])).toBe(false)
     expect(sameClipChain([listClip], [listClip, cardClip])).toBe(false)
     expect(sameClipChain([], [])).toBe(true)
+    expect(scratchTileHeight(1)).toBeGreaterThan(1000)
   })
 })

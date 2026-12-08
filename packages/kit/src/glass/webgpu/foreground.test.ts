@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { captureRegionForeground, cloneForegroundSvg, textLines } from './foreground.ts'
+import {
+  captureRegionForeground,
+  cloneForegroundSvg,
+  textLines,
+} from '../../../../glass/dist/webgpu/foreground.js'
 afterEach(() => vi.unstubAllGlobals())
 it('excludes transparent contact backgrounds and transparent ancestor subtrees from foreground', async () => {
   const drawn: { color: string; alpha: number }[] = []
@@ -191,13 +195,14 @@ it('captures a pressed trigger glyph at its resting opacity, not mid-highlight',
     getBoundingClientRect: () => rect,
     querySelectorAll: (selector: string) => (selector === '*' ? [dot] : []),
   }
-  // The light press highlight left the label at 0.2, releasing to 1.
+  // The capture may run during either half of the light toolbar highlight.
+  let animation = { id: '', effect: { getKeyframes: () => [{ opacity: 0.2 }, { opacity: 1 }] } }
   const dot = {
     tagName: 'SPAN',
     closest: () => null,
     getBoundingClientRect: () => rect,
     parentElement: root,
-    getAnimations: () => [{ effect: { getKeyframes: () => [{ opacity: 0.2 }, { opacity: 1 }] } }],
+    getAnimations: () => [animation],
     style: { backgroundColor: 'black', opacity: '0.2', visibility: 'visible', display: 'block' },
   }
   vi.stubGlobal('getComputedStyle', (node: { style?: unknown }) => node.style ?? {})
@@ -209,13 +214,21 @@ it('captures a pressed trigger glyph at its resting opacity, not mid-highlight',
   })
   await captureRegionForeground(root as unknown as HTMLElement, 3)
   await captureRegionForeground(root as unknown as HTMLElement, 3, 20, undefined, { resting: true })
-  expect(drawn).toEqual([0.2, 1])
+  animation = {
+    id: 'satin-glass-press-opacity',
+    effect: { getKeyframes: () => [{ opacity: 1 }, { opacity: 0 }] },
+  }
+  await captureRegionForeground(root as unknown as HTMLElement, 3, 20, undefined, { resting: true })
+  expect(drawn).toEqual([0.2, 1, 1])
 })
 
 // Owner Music video: a pressed interactive mini player lifted a grey square where its artwork is.
 it('draws an image inside interactive glass into the lifted foreground, above its placeholder fill', async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
-  const { captureRegionForeground: capture } = await import('./foreground.ts')
+  const { captureRegionForeground: capture } =
+    await import('../../../../glass/dist/webgpu/foreground.js')
   const calls: string[] = []
   const context = {
     fillStyle: '',
@@ -246,6 +259,7 @@ it('draws an image inside interactive glass into the lifted foreground, above it
     naturalWidth: 64,
     naturalHeight: 32,
     getAttribute: () => '/cover.jpg',
+    hasAttribute: () => false,
     decode: async () => {},
     closest: () => null,
     getBoundingClientRect: () => rect,

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
-import { liftLighting } from './rasterUniforms.ts'
-import { shaders } from './shaders.ts'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import { liftLighting } from '../../../../glass/dist/webgpu/rasterUniforms.js'
+import { shaders } from '../../../../glass/dist/webgpu/shaders.js'
 
 // A held Toggle/Slider thumb is the tab selection's lens with its own fitted parameters, not a
 // second material. Native (control-lift r3, 3x native reference stills) samples outward along the capsule

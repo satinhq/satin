@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { createRenderSpecs, createSurfaceClipPath, type RuntimeGeometry } from './renderSpecs.ts'
+import {
+  createRenderSpecs,
+  createSurfaceClipPath,
+  type RuntimeGeometry,
+} from '../../../glass/dist/renderSpecs.js'
 import { GLASS_OVERSCAN_X_PX, GLASS_OVERSCAN_Y_PX } from './lens/Scene.tsx'
-import { MENU_ENVELOPE, sampleMenuMotion } from './lens/menuMotion.ts'
+import { MENU_ENVELOPE, sampleMenuMotion } from '../../../glass/dist/lens/menuMotion.js'
 
 const geometry: RuntimeGeometry = {
   bottomInset: 34,

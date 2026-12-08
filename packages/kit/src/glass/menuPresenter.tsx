@@ -23,6 +23,7 @@ import {
   plainMenuSourceKind,
   contextMenuSeed,
   contextMenuReturnSeed,
+  readMenuViewportBounds,
 } from './menuTriggerGeometry.ts'
 import type { GlassAction, MenuEntry } from './menuTypes.ts'
 import { createMenuContact, type MenuContactSample } from '../menu/menuContact.ts'
@@ -70,6 +71,8 @@ import {
 } from '../safe-area/useSafeAreaMetrics.ts'
 import { bindMenuOutside, holdEmbeddedFrameInput } from '../menu/menuOutside.ts'
 import { focusFromFramework } from '../focus/programmaticFocus.ts'
+import { readLayoutViewport } from '../app/viewport.ts'
+import { useDarkAppearance } from '../app/appearance.ts'
 import { GlassEffect, GlassLayer, type GlassEffectProps } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { GLASS_MENU_MORPH } from './lens/interactivePress.ts'
@@ -353,7 +356,10 @@ export function useMenuPresenter({
     const viewport = window.visualViewport
     const left = viewport?.offsetLeft ?? 0,
       top = viewport?.offsetTop ?? 0
-    const width = viewport?.width ?? document.documentElement.clientWidth
+    const width =
+      viewport && viewport.width > 0
+        ? viewport.width
+        : document.documentElement.clientWidth || window.innerWidth
     const height = keyboard.visible ? keyboard.viewportHeight : metrics.layoutViewport.height
     const margin = content ? CONTEXT_MARGIN : phone ? MENU_PHONE_MARGIN : MENU_PAD_MARGIN
     return {
@@ -544,7 +550,7 @@ export function useMenuPresenter({
       const element = source.current.element
       if (!element.isConnected) return undefined
       const rect = element.getBoundingClientRect()
-      if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > window.innerHeight)
+      if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > readLayoutViewport().height)
         return undefined
       return {
         geometry: contextMenuReturnSeed(rect, panel.current?.getBoundingClientRect()),
@@ -557,12 +563,7 @@ export function useMenuPresenter({
     const snapshot = capture && glass ? snapshotMenuTrigger(glass) : undefined
     const geometry = menuTriggerReturnGeometry(
       anchor.current,
-      {
-        x: viewport?.offsetLeft ?? 0,
-        y: viewport?.offsetTop ?? 0,
-        width: viewport?.width ?? (document.documentElement.clientWidth || window.innerWidth),
-        height: viewport?.height ?? (document.documentElement.clientHeight || window.innerHeight),
-      },
+      readMenuViewportBounds(viewport),
       snapshot?.at,
     )
     if (!geometry) return undefined
@@ -623,6 +624,21 @@ export function useMenuPresenter({
     setClosing(false)
     setEmergeFrom(undefined)
   }, [])
+  // The app's appearance changed under an open or closing menu (an item that switches the app to
+  // light or dark, or the system switching). The menu ends now, in the frame the page restyles.
+  // No glass can draw again until the page is captured in its new appearance, and that capture
+  // waits for a menu's morph: the close froze, its rows already handed to the glass, for the
+  // whole morph and then vanished (the glass playground's Daylight item, about 0.8 s on the phone).
+  const dark = useDarkAppearance()
+  const appearanceShown = useRef(dark)
+  useLayoutEffect(() => {
+    if (appearanceShown.current === dark) return
+    appearanceShown.current = dark
+    if (!open && !preparing && !closingRef.current) return
+    if (panel.current?.contains(document.activeElement)) refocus.current = true
+    setOpen(false)
+    finishClose()
+  }, [dark])
   // Portals do not inherit their tab/screen visibility. Navigation removes the menu now;
   // a return morph would otherwise chase a trigger in a hidden or departing screen.
   useLayoutEffect(() => {
@@ -785,7 +801,7 @@ export function useMenuPresenter({
     })
   }, [close, shown])
   useEffect(() => {
-    if (!open) return
+    if (!open && !closing) return
     const viewport = window.visualViewport
     const scroll = (event: Event) => {
       if (contact.current.active) return
@@ -803,9 +819,18 @@ export function useMenuPresenter({
       )
         close()
     }
-    const initialWidth = viewport?.width ?? window.innerWidth
+    const currentWidth = () =>
+      viewport && viewport.width > 0
+        ? viewport.width
+        : document.documentElement.clientWidth || window.innerWidth
+    const initialWidth = currentWidth()
     const resized = () => {
-      if (Math.abs((viewport?.width ?? window.innerWidth) - initialWidth) > 1) close()
+      if (Math.abs(currentWidth() - initialWidth) <= 1) return
+      // A return morph belongs to the layout in which its panel was placed.
+      // Resizing invalidates both ends, including a close already in flight.
+      refocus.current = true
+      setOpen(false)
+      finishClose()
     }
     // Keyboard dismissal changes height and offset while the menu opens. Placement follows
     // keyboard geometry; only a width change (rotation/window resize) invalidates this menu.
@@ -819,7 +844,7 @@ export function useMenuPresenter({
       window.removeEventListener('resize', resized)
       document.removeEventListener('scroll', scroll, true)
     }
-  }, [open, close])
+  }, [open, closing, close, finishClose])
   const toggle = (next?: MenuSource) => {
     if (next) {
       source.current = next
@@ -834,6 +859,7 @@ export function useMenuPresenter({
       close()
       return
     }
+    traceStage('menu-show', traceStageStart())
     // Reversal keeps the source pair of the live aperture. A context menu is a new hold, not a
     // reversal: it lifts again (prepareOpening lands the previous lift).
     if (closing && emergeFrom && source.current?.kind !== 'context') {

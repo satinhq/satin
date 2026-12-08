@@ -264,6 +264,7 @@ function SliderControl({
       data-satin-horizontal-drag={disabled ? undefined : 'both'}
       aria-disabled={disabled || undefined}
       style={tint ? ({ '--satin-list-accent': tint } as CSSProperties) : undefined}
+      data-satin-glass-own-contact="true"
       onPointerDown={begin}
     >
       {/* The native range input carries keyboard and VoiceOver adjustment; it takes no touches. */}

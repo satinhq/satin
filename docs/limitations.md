@@ -19,7 +19,7 @@ What each part of Satin does today, and where it stops. Limits that come from iO
 
 ## Glass
 
-- **Glass needs WebGPU.** Lumen draws glass with WebGPU. Without it, released apps use a lighter material and development builds report the error.
+- **Refraction needs WebGPU.** Without it, released apps use a lighter material and development builds report the error.
 - **Some content is hidden from glass.** Glass can't show content the browser keeps private. See [Glass limitations](https://github.com/satinhq/satin/blob/main/docs/glass/limitations.md).
 
 ## Data, notifications and updates

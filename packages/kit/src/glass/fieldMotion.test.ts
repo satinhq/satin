@@ -4,7 +4,7 @@ import {
   sampleFieldAxis,
   sampleFieldMember,
   ZERO_FIELD_VELOCITY,
-} from './fieldMotion.ts'
+} from '../../../glass/dist/fieldMotion.js'
 
 const member = { centerX: 0, centerY: 10, halfWidth: 48, halfHeight: 26, radius: 26 }
 

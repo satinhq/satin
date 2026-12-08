@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 
 // Throwaway capture canvases are emptied as soon as they have been consumed. Left to the garbage
 // collector, WebKit destroys each one's cached image with a synchronous GPU-process round trip,
 // and a sweep of several stalled the main thread for about 200 ms at the start of a navigation.
 
 const captured: HTMLCanvasElement[] = []
-vi.mock('./foreground.ts', async original => ({
-  ...(await original<typeof import('./foreground.ts')>()),
+vi.mock('../../../../glass/dist/webgpu/foreground.js', async original => ({
+  ...(await original<typeof import('../../../../glass/dist/webgpu/foreground.js')>()),
   captureRegionForeground: vi.fn(async () => {
     const canvas = document.createElement('canvas')
     canvas.width = 300
@@ -17,7 +17,7 @@ vi.mock('./foreground.ts', async original => ({
     return canvas
   }),
 }))
-const { releaseCaptureCanvas, releaseCaptureCanvasesAfter } = await import('./captureRelease.ts')
+const { releaseCaptureCanvas, releaseCaptureCanvasesAfter } = await import('../../../../glass/dist/webgpu/captureRelease.js')
 const { captureProductionGlyphs } = await import('./capture.ts')
 
 it('empties a capture canvas', () => {

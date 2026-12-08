@@ -10,8 +10,8 @@ import {
   PresentationGlassBoundary,
 } from './GlassEffect.tsx'
 import { MaterialEffectContext, type MaterialEffectRegistration } from './liquidContext.ts'
-import { GlassRegionRegistry } from './regionRegistry.ts'
-import { Glass, type GlassRegion } from './regions.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
+import { Glass, type GlassRegion } from '../../../glass/dist/regions.js'
 import { ControlLens } from './ControlLens.tsx'
 
 const mounted: Array<() => void> = []

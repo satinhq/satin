@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   currentKeyboardHeight,
   installKeyboardAdapter,
+  installScrollKeyboardDismissal,
   onKeyboardMotion,
   readKeyboardLayoutHeight,
   subscribeKeyboardMetrics,
@@ -644,4 +645,133 @@ it("times a keyboard's motion from the visual viewport's report, not the window 
   stop()
   dispose()
   now.mockRestore()
+})
+
+it('guards zero-height visualViewport after Duo fold in geometry and interactive scroll-dismiss (REVIEW-10 S1)', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 0,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal(
+    'document',
+    Object.assign(new EventTarget(), {
+      activeElement: field,
+      compatMode: 'CSS1Compat',
+      documentElement: { clientWidth: 382, clientHeight: 678 },
+    }),
+  )
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  // Must NOT report a phantom 678 pt keyboard when visualViewport.height === 0.
+  expect(currentKeyboardHeight()).toBe(0)
+  expect(readKeyboardLayoutHeight(382, 678)).toBe(678)
+
+  // Interactive scroll-dismiss must NOT dismiss on a downward drag high on the screen when vv.height === 0.
+  let blurred = false
+  Object.assign(field, {
+    blur: () => {
+      blurred = true
+    },
+  })
+  const stopDismiss = installScrollKeyboardDismissal(
+    surface as unknown as HTMLElement,
+    'interactively',
+  )
+  surface.dispatchEvent(Object.assign(new Event('pointerdown'), { clientX: 100, clientY: 120 }))
+  surface.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 100, clientY: 160 }))
+  expect(blurred).toBe(false)
+  stopDismiss()
+  dispose()
+})
+
+it('treats visualViewport.height === 0 as no report and keeps an open keyboard (same width and across fold)', async () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 378,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const docEl = { clientWidth: 382, clientHeight: 678 }
+  vi.stubGlobal('window', page)
+  vi.stubGlobal(
+    'document',
+    Object.assign(new EventTarget(), {
+      activeElement: field,
+      compatMode: 'CSS1Compat',
+      documentElement: docEl,
+    }),
+  )
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  expect(currentKeyboardHeight()).toBe(300)
+
+  // Transient zero-height visualViewport while keyboard is open must NOT publish dismissal.
+  viewport.height = 0
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(300)
+
+  // Actual fold: layout width changes (867 -> 382) simultaneously with visualViewport.height === 0.
+  // The rotated branch must recover the remembered keyboard height instead of clearing it.
+  await Promise.resolve()
+  page.innerWidth = 867
+  docEl.clientWidth = 867
+  viewport.width = 867
+  viewport.height = 378
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(300)
+
+  await Promise.resolve()
+  page.innerWidth = 382
+  docEl.clientWidth = 382
+  viewport.width = 382
+  viewport.height = 0
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBeGreaterThan(0)
+
+  // Genuine dismissal back to full layoutHeight clears the keyboard.
+  viewport.height = 678
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(0)
+  dispose()
 })

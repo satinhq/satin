@@ -2,12 +2,12 @@
 import { frameworkStyleDeclarations } from '../../../test/domStyles.ts'
 import { expect, it } from 'vitest'
 import samples from './scopeThumbSlideSamples.json'
-import { SCOPE_THUMB, SCOPE_THUMB_HELD } from './controlLift.ts'
-import { regionSpec, selectionInk } from '../webgpu/regionScene.ts'
-import { SelectionThumb } from '../webgpu/selectionThumb.ts'
-import { retainedAppearanceSpec } from '../webgpu/raster.ts'
-import { Glass, type GlassRegion } from '../regions.ts'
-import { TAB_BAR_BLUR_SIGMA } from './tabSelectionMaterial.ts'
+import { SCOPE_THUMB, SCOPE_THUMB_HELD } from '../../../../glass/dist/lens/controlLift.js'
+import { regionSpec, selectionInk } from '../../../../glass/dist/webgpu/regionScene.js'
+import { SelectionThumb } from '../../../../glass/dist/webgpu/selectionThumb.js'
+import { retainedAppearanceSpec } from '../../../../glass/dist/webgpu/raster.js'
+import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
+import { TAB_BAR_BLUR_SIGMA } from '../../../../glass/dist/lens/tabSelectionMaterial.js'
 
 const rms = (errors: number[]) =>
   Math.sqrt(errors.reduce((sum, e) => sum + e * e, 0) / errors.length)

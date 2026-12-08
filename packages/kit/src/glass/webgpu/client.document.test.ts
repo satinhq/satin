@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Envelope } from '../worker/protocol.ts'
+import type { Envelope } from '../../../../glass/dist/worker/protocol.js'
 import { WebGPUClient } from './client.ts'
 const boundary = vi.hoisted(() => ({ requests: [] as Envelope[], fail: false, stop: vi.fn() }))
-vi.mock('./renderer.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/renderer.js', () => ({
   createWebGPURenderer: (emit: (value: unknown) => void) => ({
     receive: ({ data }: MessageEvent<Envelope>) => {
       boundary.requests.push(data)

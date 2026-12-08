@@ -1,3 +1,5 @@
+import type { MirrorNode, MirrorLayout, MirrorCaptureRange } from './mirrorTypes.ts'
+export type { MirrorNode, MirrorLayout, MirrorCaptureRange } from './mirrorTypes.ts'
 import { imageCapture, paintedImage } from '../../image/resource.ts'
 import { SymbolImage } from '../../symbols/Symbol.tsx'
 import {
@@ -40,58 +42,11 @@ import {
   REFERENCE_CONTENT_HEIGHT_PX,
   type ReferenceBackgroundMode,
 } from './referenceBackground.ts'
-import { GLASS_COMPACT_TAB_BAR_HEIGHT_PX, GLASS_TAB_BAR_BOTTOM_GAP_PX } from '../tokens.ts'
 import { canTrackMirrorExtents, scanMirrorTree } from './mirrorExtents.ts'
 import { reportGlassError } from '../errors.ts'
 
-export type ScreenId = 'general' | 'root'
-
-/* iOS 27 TabView platter geometry, remeasured against the measured-reference UIKit probe. */
-export const GLASS_DOCK_HEIGHT_PX = 62
-/* native reference rough-edges, iPhone 17 Pro Max: horizontal icon/label platter is 44 pt. */
-export function glassDockHeight(layoutWidth: number, layoutHeight: number) {
-  return layoutWidth > layoutHeight ? GLASS_COMPACT_TAB_BAR_HEIGHT_PX : GLASS_DOCK_HEIGHT_PX
-}
-export const GLASS_DOCK_WIDTH_PX = 360
-export const GLASS_DOCK_SIDE_INSET_PX = 21
-export const GLASS_DOCK_BOTTOM_GAP_PX = GLASS_TAB_BAR_BOTTOM_GAP_PX
-/* The pinned iPhone 17 Pro Max (440 x 956) tab platter is 398 pt wide (measured-reference). */
-const CALIBRATED_MAX_DOCK_WIDTH_PX = 398
-export const isCalibratedMaxLayout = (
-  layoutWidth: number,
-  screen: { width: number; height: number },
-) => layoutWidth === 440 && screen.width === 440 && screen.height === 956
-/** The tab platter's width: the one rule for the glass renderer and the tab slot it reads. */
-export function glassDockWidth(
-  layoutWidth: number,
-  screen: { width: number; height: number },
-  insets: { left: number; right: number } = { left: 0, right: 0 },
-  layoutHeight?: number,
-) {
-  const preferred = isCalibratedMaxLayout(layoutWidth, screen)
-    ? CALIBRATED_MAX_DOCK_WIDTH_PX
-    : layoutWidth > (layoutHeight ?? Math.min(screen.width, screen.height))
-      ? 642
-      : GLASS_DOCK_WIDTH_PX
-  return Math.max(
-    0,
-    Math.min(preferred, layoutWidth - insets.left - insets.right - GLASS_DOCK_SIDE_INSET_PX * 2),
-  )
-}
-export const GLASS_DOCK_RADIUS_PX = 30.8
-export const GLASS_CIRCLE_SIZE_PX = 44
-export const GLASS_CIRCLE_INLINE_INSET_PX = 16
-export const GLASS_CIRCLE_TOP_PX = 8
-// The selection material's 4.5 px source sigma uses taps through 3 sigma. Keep the
-// complete source neighbourhood outside even the leading/trailing pill.
-export const GLASS_OVERSCAN_X_PX = 64
-// The inherited 36 px margin was smaller than the measured native endpoint
-// bounce (109 CSS px beyond General's legal range). Keep headroom around that
-// observed target value so the endpoint correction cannot expose a retained
-// RenderTexture edge.
-export const GLASS_OVERSCAN_Y_PX = 128
-export { MARKER_INTERVAL_PX } from './mirrorConstants.ts'
-
+export * from './geometry.ts'
+import { type ScreenId } from './geometry.ts'
 const ROOT_SEARCH_TOP_PX =
   SETTINGS_ROOT_LARGE_TITLE_TOP_OFFSET_PX + SETTINGS_LARGE_TITLE_LINE_HEIGHT_PX + 8
 const SEARCH_FIELD_HEIGHT_PX = 36
@@ -137,50 +92,6 @@ export const SCENE_STYLE: SceneStyle = {
   '--settings-trailing-inset': `${SETTINGS_ROW_TRAILING_INSET_PX}px`,
 }
 
-export type MirrorNode = Readonly<{
-  clips?: readonly {
-    x: number
-    y: number
-    width: number
-    height: number
-    radii: readonly number[]
-  }[]
-  glassRegionId?: string
-  regionId?: string
-  imageReady?: Promise<HTMLImageElement | undefined>
-  imageSource?: string
-  imageFit?: string
-  /** DOM identity for capture failures; never used as a paint instruction. */
-  sourceElement?: string
-  color: string
-  fontFamily?: string
-  fontSize?: number
-  fontWeight?: string
-  height: number
-  icon?: IconName
-  id: string
-  kind: 'image' | 'chevron' | 'icon' | 'reference-background' | 'rect' | 'text' | 'background'
-  /** kind 'background': the element's computed background-image layers and their size, position and repeat lists. */
-  background?: Readonly<{ image: string; size: string; position: string; repeat: string }>
-  letterSpacing?: number
-  lineHeight?: number
-  radius?: number
-  referenceBackground?: ReferenceBackgroundMode
-  sourceOffsetY?: number
-  text?: string
-  width: number
-  x: number
-  y: number
-}>
-
-export type MirrorLayout = Readonly<{
-  contentHeight: number
-  measuredAt: number
-  nodes: readonly MirrorNode[]
-  screen: ScreenId
-  width: number
-}>
-
 function numeric(value: string, fallback = 0) {
   const parsed = Number.parseFloat(value)
   return Number.isFinite(parsed) ? parsed : fallback
@@ -214,13 +125,6 @@ function measuredText(
 }
 
 /** DOM geometry is authoritative. This function is only called after layout changes. */
-export type MirrorCaptureRange = {
-  top: number
-  bottom: number
-  /** Disjoint rows inside top..bottom: only these are measured. */
-  bands?: readonly { top: number; bottom: number }[]
-}
-
 /** A presentation's content plane lies under its scroll views, which are planes of their own: its
  * scan never enters them (a sheet's form is most of its elements). */
 function outsideNestedScrolls(host: HTMLElement) {
@@ -779,6 +683,7 @@ function measureConsumerNodes(
   // transform to move mid-read, so every measurement attempt was rejected.
   type Clip = NonNullable<MirrorNode['clips']>[number]
   const chains = new Map<Element, readonly Clip[]>()
+  const scrollClips = new WeakSet<Clip>()
   const clipChain = (parent: HTMLElement | null): readonly Clip[] => {
     if (!parent || !host.contains(parent)) return []
     const known = chains.get(parent)
@@ -790,9 +695,9 @@ function measureConsumerNodes(
     // live scroll offset (backdropClip). Baked in here, in content space at the capture-time
     // offset, it dropped every row outside the viewport the capture was measured at, so glass
     // over content scrolled in later refracted the page fill.
-    const hostScrollport =
-      parent === host &&
-      (['auto', 'scroll'].includes(paint.overflowX) || ['auto', 'scroll'].includes(paint.overflowY))
+    const scrolls =
+      ['auto', 'scroll'].includes(paint.overflowX) || ['auto', 'scroll'].includes(paint.overflowY)
+    const hostScrollport = parent === host && scrolls
     if (
       !hostScrollport &&
       // display:contents has computed overflow but generates no clipping box.
@@ -816,13 +721,15 @@ function measureConsumerNodes(
       // clip to the backdrop compositor. Rounded and nested clips still belong to
       // the captured pixels.
       if (capture !== 'plane' || parent !== host || radii.some(radius => radius !== 0)) {
-        own.push({
+        const entry: Clip = {
           x: clip.left - clipOrigin.left + host.scrollLeft,
           y: clip.top - clipOrigin.top + host.scrollTop,
           width: clip.width,
           height: clip.height,
           radii,
-        })
+        }
+        if (scrolls) scrollClips.add(entry)
+        own.push(entry)
       }
     }
     const chain = parent === host ? own : [...own, ...clipChain(parent.parentElement)]
@@ -884,11 +791,29 @@ function measureConsumerNodes(
       clips,
       glassRegionId,
       regionId: glassRegionId,
+      ...(element === host ? { hostBox: true } : {}),
       x: rect.left - origin.left + host.scrollLeft,
       y: rect.top - origin.top + host.scrollTop,
       width: rect.width,
       height: rect.height,
     }
+    // Elements completely outside any non-empty nested scroll clip (e.g. offscreen cards in a
+    // horizontal shelf) paint zero pixels in the captured backdrop; skip measuring and decoding
+    // them. Non-scrolling overflow:hidden/clip containers (such as collapsed or animating masks)
+    // remain measured so motion detection and layout stability contracts stay intact.
+    if (
+      clips.some(
+        clip =>
+          scrollClips.has(clip) &&
+          clip.width > 0 &&
+          clip.height > 0 &&
+          (box.x + box.width <= clip.x ||
+            box.x >= clip.x + clip.width ||
+            box.y + box.height <= clip.y ||
+            box.y >= clip.y + clip.height),
+      )
+    )
+      return
     if (
       (capture !== 'plane' || element !== host) &&
       style.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
@@ -918,18 +843,23 @@ function measureConsumerNodes(
         },
       })
     }
-    if (typeof HTMLImageElement !== 'undefined' && element instanceof HTMLImageElement) {
+    // An image that paints no content yet (a concealed first load) shows only its own box,
+    // measured above; its reveal is a new measurement (paintedImage).
+    const image =
+      typeof HTMLImageElement !== 'undefined' && element instanceof HTMLImageElement
+        ? element
+        : undefined
+    const imageReady = image && paintedImage(image)
+    if (image && imageReady) {
       nodes.push({
         ...box,
         id: `image-${nodes.length}`,
         kind: 'image',
         color: 'transparent',
         imageSource:
-          imageCapture(element)?.source ??
-          (element.dataset.satinImageState === 'error'
-            ? element.src
-            : element.currentSrc || element.src),
-        imageReady: paintedImage(element),
+          imageCapture(image)?.source ??
+          (image.dataset.satinImageState === 'error' ? image.src : image.currentSrc || image.src),
+        imageReady,
         imageFit: style.objectFit,
       })
     }

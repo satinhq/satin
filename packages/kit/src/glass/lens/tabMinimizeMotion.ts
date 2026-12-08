@@ -9,11 +9,6 @@ export type MinimizePlacement = {
   progress: number
 }
 
-/** First native change was bracketed by offsets 60 and 70 pt in slow drags.
- * The midpoint is an estimate; native/PWA trigger residuals remain an explicit gate.
- * Upward travel restores at the content boundary in the recorded fixture.
- */
-export const TAB_MINIMIZE_DISTANCE = 65
 export const TAB_MINIMIZE_DURATION = 850
 export function measuredMinimizeProgress(
   direction: MinimizeDirection,
@@ -30,100 +25,34 @@ export function measuredMinimizeProgress(
   }
   return 1
 }
+/** The largest minimized member: the 62 pt portrait bar's concentric 48 pt circle. */
+const MINIMIZED_CIRCLE_MAX_PX = 48
+
+/**
+ * The circle that each minimized member (the selected tab's shortcut, Search) settles into, in
+ * a bar `dockHeight` tall: its diameter and its inset from the bar's edges. Native iOS 27.2
+ * (TabView minimizing on scroll, Simulator): the 62 pt portrait bar's members become 48 pt
+ * circles 7 pt inside it, at x 28 and 314 of the 21-369 bar at 390 pt; the 44 pt landscape
+ * bar's members keep its full height, 44 pt circles on its ends (x 102 and 698 of 102-742).
+ */
+export function minimizedCircle(dockHeight: number) {
+  const size = Math.min(MINIMIZED_CIRCLE_MAX_PX, dockHeight)
+  return { size, inset: (dockHeight - size) / 2 }
+}
+
+/** The bar's shape at `progress` towards the leading circle, in the bar's own frame. */
 export function minimizePlacement(
   progress: number,
   width = 360,
   height = 62,
-  offsetX = 7,
+  offsetX = minimizedCircle(height).inset,
 ): MinimizePlacement {
+  const circle = minimizedCircle(height)
   return {
     progress,
     x: offsetX * progress,
-    y: 7 * progress,
-    width: width + (48 - width) * progress,
-    height: height + (48 - height) * progress,
-  }
-}
-
-/** Event-level state. Bounce does not accumulate into the next downward run. */
-export class TabMinimizeIntent {
-  compact = false
-  private anchor = 0
-  private previous = 0
-  private gesture = false
-  private scrolledDuringGesture = false
-  private restoredDuringGesture = false
-  private collapsedDuringGesture = false
-  beginGesture(offset = this.previous) {
-    this.gesture = true
-    this.scrolledDuringGesture = false
-    this.previous = Math.max(0, offset)
-    this.restoredDuringGesture = false
-    this.collapsedDuringGesture = false
-    this.anchor = this.previous
-  }
-  /** A tap cannot authorize a later restoration. WebKit cancels the pointer when it
-   * takes over a pan, so momentum remains authorized until the scroller's scrollend. */
-  endContact(offset = this.previous) {
-    // WebKit can update the live offset before delivering the matching scroll event.
-    if (offset !== this.previous) this.scrolledDuringGesture = true
-    if (!this.scrolledDuringGesture) this.endGesture()
-  }
-  endGesture() {
-    this.gesture = false
-  }
-  observe(
-    raw: number,
-    maximum: number,
-    placement: 'bottom' | 'top' = 'bottom',
-  ): MinimizeDirection | undefined {
-    // The native floating iPad tab bar keeps its labels while content scrolls.
-    if (placement === 'top') {
-      const direction = this.compact ? 'restore' : undefined
-      this.compact = false
-      this.rebase(raw)
-      return direction
-    }
-    const offset = Math.max(0, Math.min(maximum, raw))
-    const delta = offset - this.previous
-    this.previous = offset
-    if (this.gesture && delta !== 0) this.scrolledDuringGesture = true
-    if (raw <= 0 || raw > maximum) {
-      this.anchor = offset
-      if (this.compact && (raw <= 0 || !this.collapsedDuringGesture)) {
-        this.compact = false
-        return 'restore'
-      }
-      return
-    }
-    // Restoration, content reflow and tab activation can all emit trusted scroll events.
-    // Only movement owned by a scroll gesture may collapse the tab bar.
-    if (!this.gesture) {
-      this.anchor = offset
-      return
-    }
-    if (delta < 0) this.anchor = offset
-    if (
-      !this.restoredDuringGesture &&
-      !this.compact &&
-      offset - this.anchor >= TAB_MINIMIZE_DISTANCE
-    ) {
-      this.compact = true
-      this.collapsedDuringGesture = true
-      return 'collapse'
-    }
-  }
-  restore(offset: number) {
-    this.restoredDuringGesture = true
-    this.compact = false
-    this.anchor = Math.max(0, offset)
-    this.previous = this.anchor
-  }
-  /** A different scroller now drives the intent (navigation retargeted the content): keep the
-   * compact state, measure further scrolling from this scroller's offset. */
-  rebase(offset: number) {
-    this.endGesture()
-    this.anchor = Math.max(0, offset)
-    this.previous = this.anchor
+    y: circle.inset * progress,
+    width: width + (circle.size - width) * progress,
+    height: height + (circle.size - height) * progress,
   }
 }

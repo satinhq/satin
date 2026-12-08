@@ -1,16 +1,24 @@
 import type { Appearance } from '../lens/theme.ts'
 import type { SharedSourceImage } from '../worker/protocol.ts'
 import { cssColor } from './backdropLayers.ts'
+import { rasterProductionSourceTiles, reportUnavailablePhotos } from './capture.ts'
 import {
-  captureIncomplete,
-  captureMissingPhotos,
-  reportUnavailablePhotos,
-  rasterProductionSource,
-} from './capture.ts'
-import { releaseCaptureCanvas } from './captureRelease.ts'
-import { keepSourcePixels, pixelImage, takeSourcePixels } from './preparedSourcePixels.ts'
+  bandsCoverRows,
+  extractBandRows,
+  keepSourceBands,
+  keepSourcePixels,
+  pixelImage,
+  takeSourceBands,
+  takeSourcePixels,
+  type SourceBand,
+} from './preparedSourcePixels.ts'
 import type { ProductionGlassRuntime } from './production.ts'
-import { cropTopRows, planPinnedTop, type PinnedTop } from './productionPinnedTop.ts'
+import {
+  cropTopRows,
+  pinnedTopWindow,
+  planPinnedTop,
+  type PinnedTop,
+} from './productionPinnedTop.ts'
 import {
   measurePlane,
   type Plane,
@@ -96,8 +104,19 @@ export async function preparePinnedTops(
     const existing = runtime.pinnedTops.get(plane.id)
     const installed = captures.has(plane.id) ? runtime.planes.get(plane.id) : undefined
     const outgoingImage = installed ? runtime.planeImages.get(plane.id) : undefined
-    const outgoingBytes = outgoingImage ? takeSourcePixels(outgoingImage) : undefined
+    const outgoingBands = outgoingImage ? takeSourceBands(outgoingImage) : undefined
+    const outgoingBytes =
+      outgoingImage && !outgoingBands ? takeSourcePixels(outgoingImage) : undefined
     const viewport = Math.max(1, plane.host.clientHeight)
+    const wantedTop = pinnedTopWindow(viewport, plane.contentHeight, resolution)
+    const neededRows = outgoingImage
+      ? Math.min(outgoingImage.height, Math.round(wantedTop.bottom * resolution))
+      : 0
+    const hasBytes = outgoingImage
+      ? outgoingBands
+        ? neededRows > 0 && bandsCoverRows(outgoingBands, 0, neededRows, outgoingImage.width)
+        : !!outgoingBytes && outgoingBytes.byteLength >= neededRows * outgoingImage.width * 4
+      : false
     const plan = planPinnedTop({
       window: plane.window,
       viewport,
@@ -115,7 +134,7 @@ export async function preparePinnedTops(
         appearance: installed.appearance,
         text: installed.text,
         damaged: runtime.damaged.has(plane.id),
-        hasBytes: !!outgoingBytes,
+        hasBytes,
       },
       mayCapture:
         runtime.growPlanes.has(plane.id) || !!runtime.photoRecovery?.pending(plane.id, 'top'),
@@ -137,8 +156,7 @@ export async function preparePinnedTops(
       if (capturedGenerations)
         changes.generations.set(plane.id, capturedGenerations.get(plane.id) ?? 0)
       const rows = Math.min(outgoingImage!.height, Math.round(plan.window.bottom * resolution))
-      image = pixelImage(outgoingImage!.width, rows)
-      keepSourcePixels(image, cropTopRows(outgoingBytes!, outgoingImage!.width, rows))
+      image = cropTopImage(outgoingImage!, rows, outgoingBands, outgoingBytes)
     } else image = await capturePinnedTop(runtime, plane, plan.window, frame, appearance)
     if (!image) {
       ;(changes.pendingPhotos ??= new Set()).add(plane.id)
@@ -161,7 +179,28 @@ export async function preparePinnedTops(
   return changes
 }
 
-/** Capture the first `window.bottom` points of a plane's content from the page. */
+/** Crop the top `rows` device rows from either a banded or contiguous outgoing plane image. */
+function cropTopImage(
+  outgoing: ImageBitmap,
+  rows: number,
+  bands: readonly SourceBand[] | undefined,
+  bytes: Uint8Array | Uint8ClampedArray | undefined,
+): ImageBitmap | undefined {
+  if (bands) {
+    const cropped = extractBandRows(bands, 0, rows, outgoing.width)
+    if (!cropped) return undefined
+    const image = pixelImage(outgoing.width, rows)
+    keepSourceBands(image, [{ row: 0, rows, bytes: cropped }])
+    return image
+  }
+  if (!bytes) return undefined
+  const image = pixelImage(outgoing.width, rows)
+  keepSourcePixels(image, cropTopRows(bytes, outgoing.width, rows))
+  return image
+}
+
+/** Capture the first `window.bottom` points of a plane's content from the page using the unified
+ * tiled scratch-canvas rasterizer. */
 async function capturePinnedTop(
   runtime: ProductionGlassRuntime,
   plane: Plane,
@@ -173,51 +212,45 @@ async function capturePinnedTop(
   runtime.preparingPinnedWindows.set(plane.id, window)
   const top = await measurePlane(plane.host, frame, () => plane.id, false, undefined, window)
   if (!top) throw Error(`Glass pinned top: ${plane.id} is clipped out of the screen`)
-  const canvas = document.createElement('canvas')
-  try {
-    await rasterProductionSource(
-      canvas,
-      top.measured,
-      top.width,
-      top.height,
-      frame.resolution,
-      appearance === 'dark',
-      cssColor(top.fill),
-      runtime.photoRecovery?.unavailable(plane.id),
-    )
-    if (captureIncomplete(canvas)) {
-      // Teardown can finish while the raster awaits a page callback.
-      if (runtime.attached) {
-        const settled = runtime.photoRecovery.defer(plane.id, captureMissingPhotos(canvas), 'top')
-        reportUnavailablePhotos(top.measured, settled)
-        runtime.damaged.add(plane.id)
-        if (settled.size) {
-          // An earlier main capture in this revision must adopt the settled material too.
-          runtime.damageGenerations.set(
-            plane.id,
-            (runtime.damageGenerations.get(plane.id) ?? 0) + 1,
-          )
-          runtime.prepareAgain = true
-        }
-        if (!runtime.photoRecovery.pending(plane.id, 'top')) {
-          await rasterProductionSource(
-            canvas,
-            top.measured,
-            top.width,
-            top.height,
-            frame.resolution,
-            appearance === 'dark',
-            cssColor(top.fill),
-            runtime.photoRecovery.unavailable(plane.id),
-          )
-        } else return undefined
-      } else return undefined
+  const scratch = (runtime.scratchCanvas ??= document.createElement('canvas'))
+  const raster = (unavailable: ReadonlySet<string> | undefined) =>
+    rasterProductionSourceTiles({
+      scratch,
+      measured: top.measured,
+      width: top.width,
+      height: top.height,
+      resolution: frame.resolution,
+      dark: appearance === 'dark',
+      fill: cssColor(top.fill),
+      unavailable,
+      readback: true,
+    })
+  const deferTopMissing = (missing: readonly string[], preservePending = false) => {
+    const settled = runtime.photoRecovery.defer(plane.id, missing, 'top', preservePending)
+    reportUnavailablePhotos(top.measured, settled)
+    runtime.damaged.add(plane.id)
+    runtime.unseenDamage?.add(plane.id)
+    if (settled.size) {
+      // An earlier main capture in this revision must adopt the settled material too.
+      runtime.damageGenerations.set(plane.id, (runtime.damageGenerations.get(plane.id) ?? 0) + 1)
+      runtime.prepareAgain = true
     }
-    runtime.photoRecovery?.complete(plane.id, 'top')
-    const image = pixelImage(canvas.width, canvas.height)
-    await runtime.sourcePixels.prepare(image, canvas)
-    return image
-  } finally {
-    releaseCaptureCanvas(canvas)
   }
+  let result = await raster(runtime.photoRecovery?.unavailable(plane.id))
+  if (result.incomplete) {
+    // Teardown can finish while the raster awaits a page callback.
+    if (!runtime.attached) return undefined
+    deferTopMissing(result.missingPhotos)
+    if (runtime.photoRecovery.pending(plane.id, 'top')) return undefined
+    result = await raster(runtime.photoRecovery.unavailable(plane.id))
+    if (!runtime.attached) return undefined
+    if (result.incomplete) {
+      deferTopMissing(result.missingPhotos, true)
+      return undefined
+    }
+  }
+  runtime.photoRecovery?.complete(plane.id, 'top')
+  const image = pixelImage(result.width, result.height)
+  keepSourceBands(image, result.bands)
+  return image
 }

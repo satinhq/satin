@@ -134,6 +134,29 @@ Omit `selection` to let the TabView manage it. Supply `selection` and `onSelecti
 
 `tabViewStyle="sidebarAdaptable"` enables the supported sidebar adaptation. The compact preview shows the phone arrangement.
 
+## Minimize the tab bar while scrolling
+
+By default the tab bar stays full size while content scrolls. For apps where people
+mostly scroll through long content, such as a music library or a feed, set
+`tabBarMinimizeBehavior="onScrollDown"`. The bar then shrinks to the selected tab
+after a downward scroll of 64 points in one touch, and tapping that tab brings the
+full bar back.
+
+<!-- compile -->
+
+```tsx
+import { TabView } from '@satinhq/kit'
+
+export function App() {
+  return <TabView tabBarMinimizeBehavior="onScrollDown" />
+}
+```
+
+`'automatic'`, the default, uses the platform's default: the bar stays expanded.
+`'never'` keeps it expanded too. Only the bottom tab
+bar minimizes; the iPad top tab bar and the sidebar stay as they are. Changing the
+value while the bar is minimized brings the full bar back.
+
 ## Add a bottom accessory
 
 Pass persistent content, such as a mini player, to `bottomAccessory`. TabView
@@ -207,6 +230,7 @@ there is no public accessory-morph setting to configure.
 | `selection` | `TabId` | Optional controlled active tab. |
 | `onSelectionChange` | `(id: TabId) => void` | Receives a tab change. |
 | `tabViewStyle` | `'automatic' \| 'sidebarAdaptable'` | The adaptive style. |
+| `tabBarMinimizeBehavior` | `'automatic' \| 'onScrollDown' \| 'never'` | Whether the bottom tab bar minimizes while content scrolls. Defaults to `'automatic'`, the platform's default: the bar stays expanded. |
 | `bottomAccessoryMaterial` | `'glass' \| 'custom'` | Defaults to glass. Use custom when the app supplies its own material. |
 | `bottomAccessory` | `ReactNode` | Persistent accessory content. TabView owns placement, clearance and default capsule glass; the app supplies content and controls. |
 

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { TAB_CHROMA_BLUE, TAB_CHROMA_RIM } from './tabChromaRimModel.ts'
-import { TAB_MATERIAL_LUMINANCES } from './tabMaterialModel.ts'
+import { TAB_MATERIAL_LUMINANCES } from '../../../../glass/dist/lens/tabMaterialModel.js'
 
 it('keeps the chroma correction zero at every native flat calibration', () => {
   const anchors = [

@@ -4,6 +4,7 @@ import type { RuntimeGeometry, SurfaceRenderSpec } from '../renderSpecs.ts'
 import type { SharedSourceImage, WebGPURequest as Request } from '../worker/protocol.ts'
 import type { ProductionGlassRuntime } from './production.ts'
 import {
+  commitMaterialContext,
   visiblePlaneSetKey,
   type MaterialContext,
   type Plane,
@@ -25,6 +26,8 @@ export function commitPlaneSet(
     contentPlane: Plane
     captures: ReadonlyMap<string, PlaneCapture>
     reused: ReadonlySet<string>
+    /** Damaged planes whose installed capture the measurement found current. */
+    verified?: ReadonlySet<string>
     capture: { context: MaterialContext } | undefined
     contextKey: string
     contextOverlayKey?: string
@@ -38,15 +41,26 @@ export function commitPlaneSet(
   const { planes, contentPlane, captures, reused, capture, contextKey, geometry } = prepared
   const { resolution, appearance, text } = prepared
   const clearCapturedDamage = (id: string) => {
-    if ((runtime.damageGenerations?.get(id) ?? 0) === (prepared.damageGenerations?.get(id) ?? 0))
+    if ((runtime.damageGenerations?.get(id) ?? 0) === (prepared.damageGenerations?.get(id) ?? 0)) {
       runtime.damaged.delete(id)
-    else runtime.prepareAgain = true
+      runtime.unseenDamage?.delete(id)
+    } else runtime.prepareAgain = true
   }
-  if (capture) runtime.context = capture.context
+  if (capture) {
+    runtime.context = capture.context
+    commitMaterialContext(capture.context, runtime.contextCanvas)
+  }
   const entryGeometry = (plane: Plane) => ({
     origin: { ...plane.origin },
     window: plane.window,
     bands: plane.bands,
+    tiles: plane.tiles && {
+      first: plane.tiles.first,
+      fingerprints: plane.tiles.fingerprints,
+      rows: plane.tiles.rows,
+      key: plane.tiles.key,
+      stamp: plane.tiles.stamp,
+    },
     width: plane.width,
     height: plane.height,
     resolution,
@@ -58,12 +72,14 @@ export function commitPlaneSet(
   })
   const unretain: string[] = []
   const restore: { slot: string; key: string }[] = []
+  const restoredImages = new Map<string, ImageBitmap>()
   for (const [id, { signature }] of captures) {
     runtime.planes.set(id, {
       signature,
       key: `backdrop:${id}:${++runtime.captureRevision}`,
       revision: runtime.captureRevision,
       ...entryGeometry(planes.find(plane => plane.id === id)!),
+      verifiable: planes.find(plane => plane.id === id)!.verifiable,
     })
     clearCapturedDamage(id)
     // A retained plane captured again (its content changed while covered): the worker frees the old image and texture.
@@ -71,8 +87,9 @@ export function commitPlaneSet(
     if (old) unretain.push(`${old}:front`)
   }
   for (const id of reused) {
-    const { imageBytes, ...plane } = runtime.resident.take(id)!
+    const { imageBytes, image, ...plane } = runtime.resident.take(id)!
     runtime.planeBytes.set(id, imageBytes)
+    if (image) restoredImages.set(id, image)
     runtime.planes.set(id, {
       ...plane,
       ...entryGeometry(planes.find(candidate => candidate.id === id)!),
@@ -80,6 +97,7 @@ export function commitPlaneSet(
     clearCapturedDamage(id)
     restore.push({ slot: `plane:${id}`, key: `${plane.key}:front` })
   }
+  clearVerifiedDamage(runtime, prepared.verified ?? new Set(), prepared.damageGenerations)
   // Unchanged planes follow their current viewport origin (a navigation atlas copies from it).
   for (const plane of planes) {
     const entry = runtime.planes.get(plane.id)
@@ -102,12 +120,14 @@ export function commitPlaneSet(
     const entry = runtime.planes.get(id)!
     runtime.planes.delete(id)
     const imageBytes = runtime.planeBytes.get(id) ?? Infinity
-    if (!runtime.damaged.delete(id) && runtime.resident.retain(id, { ...entry, imageBytes }))
+    const image = runtime.client?.documentOwned ? runtime.planeImages?.get(id) : undefined
+    runtime.unseenDamage?.delete(id)
+    if (!runtime.damaged.delete(id) && runtime.resident.retain(id, { ...entry, imageBytes, image }))
       retain.push(`${entry.key}:front`)
     // The capture canvas is not kept for a retained plane (the worker holds its image). The
     // caller releases it once this batch is posted (see releaseCaptureCanvas).
     const dropped = runtime.planeCanvases.get(id)
-    if (dropped) droppedCanvases.push(dropped.canvas)
+    if (dropped?.canvas) droppedCanvases.push(dropped.canvas)
     runtime.planeCanvases.delete(id)
     runtime.planeBytes.delete(id)
     runtime.damageGenerations?.delete(id)
@@ -119,7 +139,24 @@ export function commitPlaneSet(
   }
   runtime.installedSource = { ...runtime.planes.get(contentPlane.id)! }
   runtime.contentPlane = contentPlane.id
-  return { removed, retain, restore, unretain, droppedCanvases }
+  return { removed, retain, restore, unretain, droppedCanvases, restoredImages }
+}
+
+/** Planes whose damage changed no node's paint keep their installed capture: their damage is
+ * cleared, unless more arrived after the preparation that measured them started. */
+export function clearVerifiedDamage(
+  runtime: ProductionGlassRuntime,
+  verified: ReadonlySet<string>,
+  damageGenerations: ReadonlyMap<string, number> | undefined,
+) {
+  for (const id of verified) {
+    if ((runtime.damageGenerations?.get(id) ?? 0) !== (damageGenerations?.get(id) ?? 0)) {
+      runtime.prepareAgain = true
+      continue
+    }
+    runtime.damaged.delete(id)
+    runtime.unseenDamage?.delete(id)
+  }
 }
 
 /** The batch's images: new plane captures, then new chrome glyphs, then glyph slots that take a

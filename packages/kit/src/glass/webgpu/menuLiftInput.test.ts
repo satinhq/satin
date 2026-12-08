@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { MenuLiftInput, type MenuLiftSurface } from './menuLiftInput.ts'
-import type { SurfaceInput } from './pendingSurfaceInput.ts'
+import { MenuLiftInput, type MenuLiftSurface } from '../../../../glass/dist/webgpu/menuLiftInput.js'
+import type { SurfaceInput } from '../../../../glass/dist/webgpu/pendingSurfaceInput.js'
 
 afterEach(() => {
   vi.useRealTimers()

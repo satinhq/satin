@@ -27,6 +27,8 @@ export function prepareSceneRoutes(options: {
   const codec = createRouteCodec(options.registry)
   const tabKey = 'selected-tab'
   const rules = codec.pushRules(Object.keys(navigators))
+  // Targets the currently committed/visible tab stored in the scene (rather than an uncommitted
+  // pending tab transition), so a deep link without an explicit tab stays visible on screen.
   const current = () => {
     const saved = readSceneValue(scene, tabKey, tabSelectionSchema)
     return Object.hasOwn(navigators, saved) ? saved : options.defaultTab

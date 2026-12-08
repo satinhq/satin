@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { WebGPURaster } from './raster.ts'
-import type { RasterSetup } from '../worker/protocol.ts'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
+import type { RasterSetup } from '../../../../glass/dist/worker/protocol.js'
 
 it.each(['transfer', 'retained'] as const)(
   'presents the restored scroll rows on every %s install, before a later scroll message',

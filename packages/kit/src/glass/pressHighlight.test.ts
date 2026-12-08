@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { glassPressHighlight } from './pressHighlight.ts'
-import { InteractivePress } from './lens/interactivePress.ts'
-import { GLASS_CONTACT_PHYSICS } from './contactPhysics.ts'
+import { InteractivePress } from '../../../glass/dist/lens/interactivePress.js'
+import { GLASS_CONTACT_PHYSICS } from '../../../glass/dist/contactPhysics.js'
 
 afterEach(() => {
   document.body.replaceChildren()

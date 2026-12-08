@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { act, useState } from 'react'
+import { act, StrictMode, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { Image, AsyncImage } from './Image.tsx'
-import { imageCapture } from './resource.ts'
+import { imageCapture, paintedImage } from './resource.ts'
 import { ContentAdmission } from './ContentAdmission.tsx'
 import { getGlassErrors } from '../glass/errors.ts'
-import { rasterProductionSource } from '../glass/webgpu/capture.ts'
+import { rasterProductionSourceTiles } from '../glass/webgpu/capture.ts'
 import { ScrollSurface } from '../scroll/ScrollSurface.tsx'
 import { prepareClonedImages, prepareRevealedImages } from '../motion/transitionImages.ts'
 
@@ -324,12 +324,10 @@ it.each(['fit', 'fill'] as const)(
       expect(image.style.contain).toBe('size')
       expect(image.style.containIntrinsicSize).toBe('320px 160px')
       expect(image.style.objectFit).toBe(contentMode === 'fill' ? 'cover' : 'contain')
-      // A one-pixel placeholder changes a flex/grid item's intrinsic contribution
-      // when loaded. The reserved placeholder must have the declared dimensions.
-      expect(image.src).toMatch(/^data:image\/svg\+xml,/)
-      const markup = decodeURIComponent(image.src.slice(image.src.indexOf(',') + 1))
-      expect(markup).toContain('width="320"')
-      expect(markup).toContain('height="160"')
+      // A first remote load shows nothing while it loads; size containment keeps the declared
+      // intrinsic contribution whatever the unloaded image reports.
+      expect(image.src).toBe(`https://reserved.test/${contentMode}.jpg`)
+      expect(image.hasAttribute('data-satin-image-concealed')).toBe(true)
       expect(image.dataset.satinImageState).toBe('pending')
     } finally {
       await act(() => root.unmount())
@@ -480,17 +478,311 @@ it('commits the selected source once before displayed decode, so React cannot re
   const url = 'https://single-source-owner.test/art.jpg'
   try {
     await act(() => root.render(<Image src={url} alt="Album" width={1000} height={1000} />))
+    // The first load starts in the mount commit, beside the decoder (React assigns an img's src
+    // again in that commit, while the load is in flight). Nothing may assign it after the decode.
+    expect(host.querySelector('img')!.src).toBe(url)
+    const assigned = () =>
+      assign.mock.calls.filter(([name, source]) => name === 'src' && source === url).length
+    const atMount = assigned()
     await act(() => resolveResource())
     expect(host.querySelector('img')!.src).toBe(url)
-    expect(
-      assign.mock.calls.filter(([name, source]) => name === 'src' && source === url),
-    ).toHaveLength(1)
+    expect(assigned()).toBe(atMount)
     expect(displayedDecode).toHaveBeenCalledTimes(1)
     expect(host.querySelector('img')!.dataset.satinImageState).toBe('ready')
   } finally {
     await act(() => root.unmount())
     host.remove()
     assign.mockRestore()
+    displayedDecode.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('loads first artwork with one request under no-store and shows it only after its node decodes', async () => {
+  // WebKit's rule for a no-store image, measured on iPhone: a load that starts while another load
+  // of the URL is in flight shares that request; a load that starts after it finished requests
+  // the URL again. The detached decoder and the displayed node must start together.
+  // A relative URL, as apps write them: the node must not switch to the decoder's absolute string.
+  const url = '/media/no-store-cover.jpg'
+  const absolute = new URL(url, document.baseURI).href
+  const network = { requests: 0, inFlight: new Set<string>(), finished: new Set<string>() }
+  const start = (source: string) => {
+    if (source.startsWith('data:') || network.inFlight.has(source)) return
+    network.requests++
+    network.inFlight.add(source)
+  }
+  let respond!: () => void
+  const response = new Promise<void>(resolve => {
+    respond = () => {
+      network.inFlight.delete(absolute)
+      network.finished.add(absolute)
+      resolve()
+    }
+  })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'Image',
+    class {
+      #src = ''
+      get src() {
+        return this.#src
+      }
+      set src(value: string) {
+        this.#src = new URL(value, document.baseURI).href
+        start(this.#src)
+      }
+      decode() {
+        return response
+      }
+    },
+  )
+  const sources: string[] = []
+  const setAttribute = HTMLImageElement.prototype.setAttribute
+  const assign = vi.spyOn(HTMLImageElement.prototype, 'setAttribute').mockImplementation(function (
+    this: HTMLImageElement,
+    name: string,
+    value: string,
+  ) {
+    if (name === 'src') {
+      sources.push(value)
+      start(new URL(value, document.baseURI).href)
+    }
+    return setAttribute.call(this, name, value)
+  })
+  let decodeDisplayed!: () => void
+  const displayedDecode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        decodeDisplayed = resolve
+      }),
+  )
+  const phases: string[] = []
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const render = (alt: string) =>
+    act(() =>
+      root.render(
+        <StrictMode>
+          <AsyncImage
+            src={url}
+            alt={alt}
+            width={300}
+            height={300}
+            style={{ background: 'gray' }}
+            onLoad={event =>
+              phases.push(
+                event.currentTarget.hasAttribute('data-satin-image-concealed')
+                  ? 'load while concealed'
+                  : 'load',
+              )
+            }
+            onPhaseChange={phase => phases.push(phase.phase)}
+          />
+        </StrictMode>,
+      ),
+    )
+  try {
+    await render('Cover')
+    const image = host.querySelector('img')!
+    expect(image.src).toBe(absolute)
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(true)
+    expect(image.style.objectPosition).toBe('-99999px -99999px')
+    // The node keeps the box an app styles as its placeholder.
+    expect(image.style.background).toBe('gray')
+    // Glass and transition clones see what the DOM shows: no image content yet, so nothing to wait
+    // for and nothing that failed (a capture draws the grey box and reports no error).
+    expect(paintedImage(image)).toBeUndefined()
+    await act(async () => {
+      respond()
+      image.dispatchEvent(new Event('load'))
+    })
+    // The bytes arrived and the detached decoder holds them, but this node has not decoded them:
+    // still nothing shows, also through a render that reads the now-filled shared cache.
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(true)
+    await render('New cover')
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(true)
+    expect(image.style.objectPosition).toBe('-99999px -99999px')
+    expect(phases).toEqual(['empty'])
+    await act(async () => decodeDisplayed())
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(false)
+    expect(image.style.objectPosition).toBe('')
+    expect(image.getAttribute('decoding')).toBe('sync')
+    expect(image.dataset.satinImageState).toBe('ready')
+    expect(image.src).toBe(absolute)
+    // One src string from the first commit on: any change would start a new load in WebKit.
+    expect(new Set(sources)).toEqual(new Set([absolute]))
+    // The app's onLoad arrives once, from the commit that shows the image.
+    expect(phases).toEqual(['empty', 'load', 'success'])
+    expect(displayedDecode).toHaveBeenCalledTimes(1)
+    expect(network.requests).toBe(1)
+  } finally {
+    await act(() => root.unmount())
+    host.remove()
+    assign.mockRestore()
+    displayedDecode.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('reports one error per request, and shows a loaded image whose own decode rejects', async () => {
+  // A broken first load fails twice over: the displayed node's native error, then the decoder's
+  // rejection. The app hears it once per request, also after the source is replaced.
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const rejectDecoder = new Map<string, (error: Error) => void>()
+  vi.stubGlobal(
+    'Image',
+    class {
+      src = ''
+      decode() {
+        if (!this.src.includes('/broken-')) return Promise.resolve()
+        return new Promise<void>((_, reject) => rejectDecoder.set(this.src, reject))
+      }
+    },
+  )
+  // WebKit can reject decode() for an SVG it loaded and draws.
+  let refuseDisplayedDecode!: () => void
+  const displayedDecode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(
+    () =>
+      new Promise<void>((_, reject) => {
+        refuseDisplayedDecode = () => reject(new DOMException('decode refused', 'EncodingError'))
+      }),
+  )
+  const events: string[] = []
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const render = (src: string) =>
+    act(() =>
+      root.render(
+        <StrictMode>
+          <AsyncImage
+            src={src}
+            alt="Cover"
+            width={80}
+            height={60}
+            onLoad={() => events.push('load')}
+            onError={() => events.push('error')}
+            onPhaseChange={phase => events.push(phase.phase)}
+          />
+        </StrictMode>,
+      ),
+    )
+  const fail = async (src: string) => {
+    await render(src)
+    const image = host.querySelector('img')!
+    await act(async () => {
+      image.dispatchEvent(new Event('error'))
+      rejectDecoder.get(src)!(new Error('Artwork unavailable'))
+    })
+  }
+  try {
+    await fail('https://outcome.test/broken-a.jpg')
+    expect(events).toEqual(['empty', 'failure', 'error'])
+    await fail('https://outcome.test/broken-b.jpg')
+    expect(events).toEqual(['empty', 'failure', 'error', 'empty', 'failure', 'error'])
+
+    events.length = 0
+    const valid = 'https://outcome.test/vector.svg#cover'
+    await render(valid)
+    const image = host.querySelector('img')!
+    Object.defineProperty(image, 'complete', { configurable: true, value: true })
+    Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 80 })
+    await act(async () => {
+      image.dispatchEvent(new Event('load'))
+      refuseDisplayedDecode()
+    })
+    expect(image.src).toBe(valid)
+    expect(image.dataset.satinImageState).toBe('ready')
+    expect(events).toEqual(['empty', 'load', 'success'])
+
+    // A loaded image whose own decode never settles is shown after a bound, not hidden forever.
+    events.length = 0
+    displayedDecode.mockImplementation(() => new Promise<void>(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    Object.defineProperty(image, 'complete', { configurable: true, value: false })
+    await render('https://outcome.test/stalled.png')
+    Object.defineProperty(image, 'complete', { configurable: true, value: true })
+    await act(async () => image.dispatchEvent(new Event('load')))
+    await act(() => vi.advanceTimersByTimeAsync(999))
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(true)
+    expect(events).toEqual(['empty'])
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(image.hasAttribute('data-satin-image-concealed')).toBe(false)
+    expect(events).toEqual(['empty', 'load', 'success'])
+  } finally {
+    vi.useRealTimers()
+    await act(() => root.unmount())
+    host.remove()
+    displayedDecode.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('gives each request on a node its own load, after its own decode', async () => {
+  // A → B → A on one node is three requests, and so is a request option change on a loaded URL.
+  // Each load reaches the app once, and only after that request's own decode has revealed it.
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'Image',
+    class {
+      src = ''
+      decode() {
+        return this.src.includes('/b.') ? new Promise<void>(() => {}) : Promise.resolve()
+      }
+    },
+  )
+  let holdDecode = false
+  let finishDecode = () => {}
+  const displayedDecode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(() =>
+    holdDecode
+      ? new Promise<void>(resolve => {
+          finishDecode = resolve
+        })
+      : Promise.resolve(),
+  )
+  const loads: string[] = []
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const render = (src: string, crossOrigin?: 'anonymous') =>
+    act(() =>
+      root.render(
+        <StrictMode>
+          <AsyncImage
+            src={src}
+            alt="Cover"
+            width={80}
+            height={60}
+            crossOrigin={crossOrigin}
+            onLoad={event => loads.push(event.currentTarget.src)}
+          />
+        </StrictMode>,
+      ),
+    )
+  const a = 'https://generation.test/a.png'
+  const b = 'https://generation.test/b.png'
+  try {
+    await render(a)
+    const image = host.querySelector('img')!
+    await act(async () => image.dispatchEvent(new Event('load')))
+    expect(loads).toEqual([a])
+    // B never loads before the node returns to A, whose new load is reported too.
+    await render(b)
+    await render(a)
+    await act(async () => image.dispatchEvent(new Event('load')))
+    expect(loads).toEqual([a, a])
+
+    // New request options: the new load waits for the new request's decode.
+    holdDecode = true
+    await render(a, 'anonymous')
+    await act(async () => image.dispatchEvent(new Event('load')))
+    expect(loads).toEqual([a, a])
+    await act(async () => finishDecode())
+    expect(loads).toEqual([a, a, a])
+  } finally {
+    await act(() => root.unmount())
+    host.remove()
     displayedDecode.mockRestore()
     vi.unstubAllGlobals()
   }
@@ -639,9 +931,9 @@ it('settles failed local artwork as a placeholder without reporting a glass capt
       ),
     )
     const captured = imageCapture(host.querySelector('img')!)!
-    const capture = rasterProductionSource(
-      {} as HTMLCanvasElement,
-      {
+    const capture = rasterProductionSourceTiles({
+      scratch: {} as HTMLCanvasElement,
+      measured: {
         top: 0,
         left: 0,
         layout: {
@@ -663,11 +955,12 @@ it('settles failed local artwork as a placeholder without reporting a glass capt
           ],
         },
       } as never,
-      80,
-      80,
-      1,
-      false,
-    ).catch(() => {})
+      width: 80,
+      height: 80,
+      resolution: 1,
+      dark: false,
+      readback: false,
+    }).catch(() => {})
     await act(async () => {
       rejectAsset()
       await capture
@@ -815,17 +1108,20 @@ it('preserves successful AsyncImage phases when reachability recovers', async ()
           <AsyncImage
             src="https://recovery.test/retry.jpg"
             alt="Retry"
+            width={80}
+            height={80}
+            onError={() => retryPhases.push('error')}
             onPhaseChange={phase => retryPhases.push(phase.phase)}
           />
         </ReachabilityProvider>,
       ),
     )
     expect(phases).toEqual(['empty', 'success'])
-    expect(retryPhases).toEqual(['empty', 'failure'])
+    expect(retryPhases).toEqual(['empty', 'failure', 'error'])
     await act(() => window.dispatchEvent(new Event('offline')))
     await act(() => window.dispatchEvent(new Event('online')))
     expect(phases).toEqual(['empty', 'success'])
-    expect(retryPhases).toEqual(['empty', 'failure', 'empty', 'success'])
+    expect(retryPhases).toEqual(['empty', 'failure', 'error', 'empty', 'success'])
     expect(
       [...host.querySelectorAll('img')].every(image => image.dataset.satinImageState === 'ready'),
     ).toBe(true)

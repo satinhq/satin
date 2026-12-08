@@ -1,5 +1,5 @@
 {
-  "nativeFixture": "Stock native list deletion, explicit height sweep",
+  "nativeFixture": "System list with row deletion, explicit height sweep",
   "contentSizeCategory": "UICTContentSizeCategoryM",
   "status": "LAYOUT_CALIBRATION_NOT_PIXEL_PARITY",
   "sources": [

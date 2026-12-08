@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import type { SurfaceRenderSpec } from '../glass/renderSpecs.ts'
+import type { SurfaceRenderSpec } from '../../../glass/dist/renderSpecs.js'
 import { PadSearchBarMotion } from './padSearchBarMotion.ts'
 const captured = vi.hoisted(() => ({ frames: [] as Keyframe[] }))
-vi.mock('../motion/animate.ts', () => ({
+vi.mock('../../../glass/dist/motion/animate.js', () => ({
   animateElement: (_element: HTMLElement, frames: Keyframe[]) => {
     captured.frames = frames
     return { playState: 'running', cancel: vi.fn(), finished: Promise.resolve(), startTime: null }

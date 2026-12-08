@@ -28,6 +28,8 @@ import type { SymbolName } from '../symbols/Symbol.tsx'
 import {
   Children,
   isValidElement,
+  memo,
+  startTransition,
   useCallback,
   useContext,
   useId,
@@ -38,10 +40,16 @@ import {
   type ReactNode,
   type CSSProperties,
 } from 'react'
-import { glassDockWidth } from '../glass/lens/Scene.tsx'
+import { tabBarChromeStyle, tabBarIdiom, tabBarLayout } from './tabBarLayout.ts'
+import type { TabBarMinimizeBehavior } from './tabMinimization.ts'
 import { TabBar, type TabBarItem } from '../glass/TabBar.tsx'
 import { TabBarAccessoryContext } from '../glass/tabBarModel.ts'
-import { TabActivityContext, TabRegistrationContext, TabSidebarContext } from './context.ts'
+import {
+  TabActivityContext,
+  TabRegistrationContext,
+  TabSidebarContext,
+  TabViewControlContext,
+} from './context.ts'
 import { resolveTabSelection, retainTabs } from './model.ts'
 
 export type TabProps<Id extends string = string> = Readonly<{
@@ -65,6 +73,8 @@ export type TabViewProps<Id extends string = string> = Readonly<{
   children: ReactNode
   selection?: Id
   defaultSelection?: Id
+  /** Reports tab selection requests at tap time (not commits); may be superseded before commit,
+   * and in controlled mode may be called again with the same id when a starved switch is promoted. */
   onSelectionChange?: (id: Id) => void
   bottomAccessory?: ReactNode
   /** One app action beside the tabs. Mutually exclusive with a search-role tab. */
@@ -72,9 +82,25 @@ export type TabViewProps<Id extends string = string> = Readonly<{
   /** Regular capsule glass by default. Use custom when the accessory supplies its own material. */
   bottomAccessoryMaterial?: 'glass' | 'custom'
   tabViewStyle?: 'automatic' | 'sidebarAdaptable'
+  /** Whether the bottom tab bar minimizes while content scrolls. `automatic` (the default) uses
+   * the platform's default: the bar stays expanded. `never` keeps it expanded too. `onScrollDown`
+   * shrinks it to the selected tab after a downward scroll; tapping that tab brings the bar back.
+   * The top tab bar on iPad never minimizes. */
+  tabBarMinimizeBehavior?: TabBarMinimizeBehavior
 }>
 
-function RetainedTab({
+/** Minimum elapsed time before a starved tab transition promotes to flushSync so the tab-bar
+ * spring gets smooth frames first. Never triggers without confirmed render-restart starvation. */
+const TAB_TRANSITION_STARVATION_MS = 180
+/** Last-resort wall-clock backstop (well above any unstarved cold tab mount) so saturated
+ * urgent rendering or sparse restarts cannot hold a switch until React's ~5 s expiry. */
+const TAB_TRANSITION_BACKSTOP_MS = 1000
+/** Distinct render attempts (>= 8 ms apart) confirming React 19 urgent preemption is restarting
+ * the transition rather than a single unstarved slow tab mount. */
+const STARVATION_RENDER_ATTEMPTS = 4
+const STARVATION_ATTEMPT_GAP_MS = 8
+
+const RetainedTab = memo(function RetainedTab({
   active,
   presented,
   id,
@@ -84,6 +110,7 @@ function RetainedTab({
   panelId,
   tabId,
   label,
+  searchTabId,
 }: {
   active: boolean
   presented: boolean
@@ -93,6 +120,7 @@ function RetainedTab({
   panelId: string
   tabId: string | undefined
   label: string
+  searchTabId: string | null
   register: (id: string, action: () => void) => () => void
 }) {
   const panel = useRef<HTMLDivElement>(null)
@@ -129,12 +157,12 @@ function RetainedTab({
           aria-hidden={!presented || undefined}
           inert={!presented}
         >
-          {children}
+          <PadSearchTabContext value={searchTabId}>{children}</PadSearchTabContext>
         </div>
       </TabRegistrationContext>
     </TabActivityContext>
   )
-}
+})
 
 /** Lazy, retained tabs. Hidden app effects remain app-owned; Satin work pauses. */
 export function TabView<Id extends string = string>({
@@ -146,7 +174,11 @@ export function TabView<Id extends string = string>({
   trailingAction,
   bottomAccessoryMaterial = 'glass',
   tabViewStyle = 'automatic',
+  tabBarMinimizeBehavior = 'automatic',
 }: TabViewProps<Id>) {
+  const control = useContext(TabViewControlContext)
+  const externalSyncSeq = control?.externalSyncSeq ?? 0
+  const onCommitSelection = control?.commitSelection as ((id: Id) => void) | undefined
   const [searchOwner, setSearchOwner] = useState<string | null>(null)
   const searchPresentation = useMemo(
     () => ({ owner: searchOwner, setOwner: setSearchOwner }),
@@ -223,6 +255,88 @@ export function TabView<Id extends string = string>({
   )
   const [presented, setPresented] = useState(requested)
   const selected = resolveTabSelection(selectableTabs, presented)
+  type PendingTabSwitch = {
+    id: Id
+    startedAt: number
+    lastRenderAt: number
+    attempts: number
+    promoted: boolean
+    starvationTimer?: ReturnType<typeof setTimeout>
+    backstopTimer?: ReturnType<typeof setTimeout>
+  }
+  // Used solely for object-identity (===) matching against pendingRef.current; its mutable
+  // starvation/timer fields are never read by JSX output.
+  const [settledRecord, setSettledRecord] = useState<PendingTabSwitch | null>(null)
+  const previousRequested = useRef(requested)
+  const previousSettledRecord = useRef<PendingTabSwitch | null>(null)
+  const previousExternalSync = useRef(externalSyncSeq)
+  const pendingRef = useRef<PendingTabSwitch | null>(null)
+  const lastRequested = () => pendingRef.current?.id ?? requested
+
+  const clearPending = () => {
+    const current = pendingRef.current
+    if (!current) return
+    clearTimeout(current.starvationTimer)
+    clearTimeout(current.backstopTimer)
+    pendingRef.current = null
+  }
+
+  const forceCommitPending = (record: PendingTabSwitch) => {
+    if (pendingRef.current !== record) return
+    clearPending()
+    flushSync(() => {
+      setSettledRecord(record)
+      if (selection === undefined) setInternal(record.id)
+      else (onCommitSelection ?? onSelectionChange)?.(record.id)
+    })
+  }
+
+  // Detect confirmed React 19 transition starvation without an urgent tap render:
+  // select() sets settledRecord inside startTransition, so urgent renders see the previous
+  // settledRecord while transition-priority attempts see settledRecord === pending. An unstarved
+  // slow tab renders TabView once (attempts === 1) while time-slicing children; 60 Hz urgent
+  // updates discard the WIP tree and re-enter TabView repeatedly.
+  const pending = pendingRef.current
+  if (pending && settledRecord === pending) {
+    const now = performance.now()
+    if (pending.attempts === 0 || now - pending.lastRenderAt >= STARVATION_ATTEMPT_GAP_MS) {
+      pending.attempts++
+      pending.lastRenderAt = now
+    }
+    if (
+      !pending.promoted &&
+      pending.attempts >= STARVATION_RENDER_ATTEMPTS &&
+      now - pending.startedAt >= TAB_TRANSITION_STARVATION_MS
+    ) {
+      pending.promoted = true
+      clearTimeout(pending.starvationTimer)
+      pending.starvationTimer = setTimeout(() => {
+        pending.starvationTimer = undefined
+        forceCommitPending(pending)
+      }, 0)
+    }
+  }
+
+  // Clear pending state when the newest transition commits (settledRecord === pendingRef.current),
+  // an external scene sync arrives, or a controlled parent changes selection outside our transition
+  // (requested changed while settledRecord did not advance). Note: in uncontrolled mode an urgent
+  // change to selectableTabs (e.g. sidebar flip or tab disabled/removed) also satisfies
+  // requestedChanged && !settledAdvanced and clears starvation/backstop timers while setInternal
+  // still commits; an urgent controlled parent re-asserting the current selection is invisible
+  // because requested does not change.
+  useLayoutEffect(() => {
+    const requestedChanged = previousRequested.current !== requested
+    const settledAdvanced = previousSettledRecord.current !== settledRecord
+    const externalSynced = previousExternalSync.current !== externalSyncSeq
+    previousRequested.current = requested
+    previousSettledRecord.current = settledRecord
+    previousExternalSync.current = externalSyncSeq
+
+    const newestSettled = pendingRef.current !== null && settledRecord === pendingRef.current
+    const externalChange = externalSynced || (requestedChanged && !settledAdvanced)
+    if (newestSettled || externalChange) clearPending()
+  }, [requested, settledRecord, externalSyncSeq])
+  useLayoutEffect(() => () => clearPending(), [])
   const [initialSelection] = useState(selected)
   const [visited, setVisited] = useState<readonly Id[]>([])
   const mounted = retainTabs(visited, tabs, requested)
@@ -277,8 +391,13 @@ export function TabView<Id extends string = string>({
         ? lastSidebarTab
         : undefined
   if (canShowSidebar && promotedSidebarTab !== lastSidebarTab) setLastSidebarTab(promotedSidebarTab)
-  const barItems = items.filter(
-    item => !sidebarOnly.has(item.id as Id) || (canShowSidebar && item.id === promotedSidebarTab),
+  const barItems = useMemo(
+    () =>
+      items.filter(
+        item =>
+          !sidebarOnly.has(item.id as Id) || (canShowSidebar && item.id === promotedSidebarTab),
+      ),
+    [items, sidebarOnly, canShowSidebar, promotedSidebarTab],
   )
   const bottomChrome = useRef<HTMLDivElement>(null)
   const accessoryContact = useCallback(
@@ -294,14 +413,44 @@ export function TabView<Id extends string = string>({
   function select(id: string) {
     const target = tabs.find(tab => tab.id === id && !tab.disabled)
     if (!target) return
-    if (id === selected && requested === selected) {
+    if (id === selected && lastRequested() === selected) {
       actions.current.get(id)?.()
       return
     }
+    if (pendingRef.current?.id === target.id) return
+    clearPending()
+    const record: PendingTabSwitch = {
+      id: target.id,
+      startedAt: performance.now(),
+      lastRenderAt: 0,
+      attempts: 0,
+      promoted: false,
+    }
+    pendingRef.current = record
     prepareKeyboardForNavigation()
-    if (selection === undefined) setInternal(target.id)
-    onSelectionChange?.(target.id)
+    // Time-slice mounting/activating the incoming tab with zero urgent tap render so pointerup
+    // returns immediately and the tab bar's spring thumb holds 60 fps independent of tab cost.
+    startTransition(() => {
+      setSettledRecord(record)
+      if (selection === undefined) setInternal(target.id)
+      onSelectionChange?.(target.id)
+    })
+    // Last-resort backstop: if saturated urgent work or sparse restarts prevent the render-restart
+    // detector from reaching its threshold, commit after 1 s instead of React's ~5 s expiry.
+    record.backstopTimer = setTimeout(() => {
+      record.backstopTimer = undefined
+      if (pendingRef.current === record) record.promoted = true
+      forceCommitPending(record)
+    }, TAB_TRANSITION_BACKSTOP_MS)
   }
+  // Keep TabBar props referentially stable across unrelated TabView re-renders (presentation
+  // still re-registers when selected changes). Assign in a layout effect so an interrupted
+  // transition render never publishes an uncommitted closure.
+  const selectRef = useRef(select)
+  useLayoutEffect(() => {
+    selectRef.current = select
+  })
+  const stableSelect = useCallback((id: string) => selectRef.current(id), [])
   const sidebarRow = (item: TabBarItem) => (
     <Pressable
       key={item.id}
@@ -420,21 +569,21 @@ export function TabView<Id extends string = string>({
               ref={bottomChrome}
               data-satin-tab-bottom-chrome={readDeviceIdiom() === 'phone' ? 'phone' : 'pad'}
               data-satin-tab-has-action={hasTrailingAction || undefined}
-              // Search's compact hit target uses the full dock, even when its resting bar hugs
-              // two or three items. Only an actual accessory makes that resting bar full-width.
+              // On a phone the chrome is always the full-width bar (`tabBarLayout`), even when
+              // the resting bar hugs its items: the minimized circles, the Search target and the
+              // accessory are placed from it, as the glass places them.
               style={
-                hasTrailingAction ||
-                ((bottomAccessory != null || searchTab) && readDeviceIdiom() === 'phone')
-                  ? {
-                      width: glassDockWidth(
-                        metrics.layoutViewport.width,
-                        metrics.screen,
-                        metrics.insets,
-                        metrics.layoutViewport.height,
-                      ),
-                      marginInline: 'auto',
-                      transform: `translateX(${(metrics.insets.left - metrics.insets.right) / 2}px)`,
-                    }
+                readDeviceIdiom() === 'phone' || hasTrailingAction
+                  ? (tabBarChromeStyle(
+                      tabBarLayout({
+                        layoutWidth: metrics.layoutViewport.width,
+                        layoutHeight: metrics.layoutViewport.height,
+                        insets: metrics.insets,
+                        idiom: tabBarIdiom(),
+                        trailingMember: hasTrailingAction || searchTab !== undefined,
+                      }),
+                      metrics.layoutViewport.width,
+                    ) as CSSProperties)
                   : undefined
               }
             >
@@ -479,9 +628,10 @@ export function TabView<Id extends string = string>({
                     style={showSidebar && overlaySidebar ? { visibility: 'hidden' } : undefined}
                     items={barItems}
                     selected={selected}
-                    onSelect={select}
+                    onSelect={stableSelect}
                     onShowSidebar={canShowSidebar ? () => changeSidebar(true) : undefined}
                     trailingAction={trailingAction}
+                    minimizeBehavior={tabBarMinimizeBehavior}
                   />
                 </TabBarAccessoryContext>
               )}
@@ -497,7 +647,8 @@ export function TabView<Id extends string = string>({
                     onClick={() => {
                       restoreCompactTabBar(bottomChrome.current)
                       // A selected Search shortcut reforms the bar without reselecting its stack.
-                      if (selected !== searchTab.id) select(searchTab.id)
+                      if (selected !== searchTab.id || lastRequested() !== searchTab.id)
+                        select(searchTab.id)
                     }}
                   />
                 </TabTrailingSlot>
@@ -521,13 +672,10 @@ export function TabView<Id extends string = string>({
               id={tab.id}
               active={tab.id === requested}
               presented={tab.id === selected}
+              searchTabId={tab.role === 'search' && tab.id === selected ? tab.id : null}
               register={register}
             >
-              <PadSearchTabContext
-                value={tab.role === 'search' && tab.id === selected ? tab.id : null}
-              >
-                {mounted.includes(tab.id) ? tab.children : null}
-              </PadSearchTabContext>
+              {mounted.includes(tab.id) ? tab.children : null}
             </RetainedTab>
           ))}
         </SafeAreaInset>

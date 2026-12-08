@@ -4,6 +4,7 @@ import {
   type OwnedGesture,
 } from '../press/gestureArbitration.ts'
 import type { GlassInteraction } from './rendererContract.ts'
+import { lagMark, lagTraceEnabled } from './webgpu/lagTrace.ts'
 
 /**
  * The one contact path of interactive glass in the document.
@@ -56,6 +57,16 @@ export type GlassContactOptions = Readonly<{
 /** Touches already taken by a glass: the innermost interactive glass owns a contact. */
 const claimedEvents = new WeakSet<Event>()
 
+/** The longest a touch-down's own time may lie before its handler; older stamps are not trusted. */
+const TOUCH_TIME_WINDOW_MS = 100
+
+/** An event's own time on the epoch clock, if it has one. */
+function eventTime(event: unknown) {
+  return event instanceof Event && event.timeStamp > 0
+    ? performance.timeOrigin + event.timeStamp
+    : undefined
+}
+
 export class GlassContact {
   private readonly options: GlassContactOptions
   private pointerId: number | undefined
@@ -65,6 +76,16 @@ export class GlassContact {
   private touchTarget: EventTarget | null = null
   private enabledControl: HTMLElement | undefined
   private disabledObserver: MutationObserver | undefined
+  /**
+   * The contact's clock. Inputs carry the touch's own time (when the finger touched, moved or
+   * lifted, not when the handler ran), so the time an event waited for the main thread is part of
+   * the press, as it is natively. The touch-down decides for the whole contact: a missing,
+   * future or stale (over 100 ms) down stamp puts every input of the contact on handler time,
+   * so one contact never mixes the two clocks. Each input is at least as late as the previous one
+   * this glass sent (the renderer ignores an input older than one it has seen).
+   */
+  private ownTime = false
+  private lastEpoch = -Infinity
 
   constructor(options: GlassContactOptions) {
     this.options = options
@@ -136,6 +157,7 @@ export class GlassContact {
     phase: 'releasing' | 'rest',
     event?: Pick<PointerEvent, 'clientX' | 'clientY'>,
     cause: GlassContactEnd = phase === 'rest' ? 'clear' : event ? 'up' : 'cancel',
+    timed: unknown = event,
   ) {
     if (this.pointerId === undefined) return
     this.pointerId = undefined
@@ -157,16 +179,31 @@ export class GlassContact {
     document?.removeEventListener('pointerup', this.handleUp, true)
     document?.removeEventListener('pointercancel', this.handleCancel, true)
     document?.defaultView?.removeEventListener('blur', this.handleBlur)
-    this.send(phase, event, cause)
+    this.send(phase, event, cause, timed)
   }
 
+  /** `timed` is the event whose own time the input carries (a Touch has none: its TouchEvent). */
   private send(
     phase: GlassContactPhase,
     event: Pick<PointerEvent, 'clientX' | 'clientY'> | undefined,
     end?: GlassContactEnd,
+    timed: unknown = event,
   ) {
     const point = event ? { x: event.clientX, y: event.clientY } : undefined
-    this.options.send(phase, point, performance.timeOrigin + performance.now(), end)
+    const now = performance.timeOrigin + performance.now()
+    const stamp = eventTime(timed)
+    if (phase === 'pressed')
+      this.ownTime = stamp !== undefined && stamp <= now && now - stamp <= TOUCH_TIME_WINDOW_MS
+    const own = this.ownTime && stamp !== undefined && stamp <= now ? stamp : now
+    const epoch = Math.max(own, this.lastEpoch)
+    this.lastEpoch = epoch
+    if (lagTraceEnabled())
+      lagMark({
+        stage: 'press-contact',
+        at: now,
+        values: { phase, end, eventAt: epoch, stamp, ownTime: this.ownTime },
+      })
+    this.options.send(phase, point, epoch, end)
   }
 
   private readonly handleMove = (event: PointerEvent) => {
@@ -179,9 +216,9 @@ export class GlassContact {
   }
 
   private readonly handleCancel = (event: PointerEvent) => {
-    // A cancel's coordinates are not a finger position (WebKit can report 0, 0).
+    // A cancel's coordinates are not a finger position (WebKit can report 0, 0); its time is.
     if (!this.handoff && event.pointerId === this.pointerId)
-      this.end('releasing', undefined, 'cancel')
+      this.end('releasing', undefined, 'cancel', event)
   }
 
   private disabled(control: HTMLElement) {
@@ -216,7 +253,7 @@ export class GlassContact {
   private readonly handleTouchMove = (event: TouchEvent) => {
     this.checkEnabled()
     const touch = this.owningTouch(event)
-    if (touch) this.send('dragging', touch)
+    if (touch) this.send('dragging', touch, undefined, event)
   }
 
   private readonly handleTouchEnd = (event: TouchEvent) => {
@@ -226,6 +263,7 @@ export class GlassContact {
         'releasing',
         event.type === 'touchend' ? touch : undefined,
         event.type === 'touchend' ? 'up' : 'cancel',
+        event,
       )
   }
 

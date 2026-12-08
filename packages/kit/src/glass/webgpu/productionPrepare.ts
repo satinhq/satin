@@ -6,14 +6,17 @@ import { tabGlyphContextStyle } from '../lens/tabGlyphColours.ts'
 import type { Appearance } from '../lens/theme.ts'
 import type { RuntimeGeometry, RuntimeOptions, SurfaceRenderSpec } from '../renderSpecs.ts'
 import type { WebGPURequest as Request } from '../worker/protocol.ts'
-import { cssColor, discoverBackdropHosts } from './backdropLayers.ts'
+import { backdropOwner, cssColor, discoverBackdropHosts } from './backdropLayers.ts'
+import { deferredHeldContent, menuClosing } from './heldContent.ts'
+import { topLayerDialogOf } from '../topLayer.ts'
 import { confirmHeldSources, heldPresentations } from '../presentationFrame.ts'
 import {
-  captureIncomplete,
-  captureMissingPhotos,
   reportUnavailablePhotos,
   captureProductionGlyphs,
-  rasterProductionSource,
+  productionSourceHeight,
+  rasterProductionSourceTiles,
+  type CaptureRows,
+  type TiledRasterResult,
 } from './capture.ts'
 import { CAPTURE_CONTEXT } from './captureContext.ts'
 import {
@@ -24,12 +27,24 @@ import {
 import { captureRegionForeground } from './foreground.ts'
 import { inkForRevision } from './keptGlyphs.ts'
 import { discardChangedPinnedTops, preparePinnedTops } from './productionPinnedTopPrepare.ts'
-import { keepSourceBands, pixelImage, takeSourceBands } from './preparedSourcePixels.ts'
+import {
+  extractBandRows,
+  keepSourceBands,
+  keepSourceReuse,
+  pixelImage,
+  takeSourceBands,
+  takeSourcePixels,
+  type SourceBand,
+} from './preparedSourcePixels.ts'
+import { CAPTURE_TILE_PIXELS, texelCount } from '../captureWindow.ts'
+import { markProvisionalTiles, resignedTiles, tileRuns } from './captureTiles.ts'
 import type { ProductionGlassRuntime } from './production.ts'
 import {
   backdropLayers,
+  commitMaterialContext,
   composeMaterialContext,
   findVisibleContentPlane,
+  flushMaterialRowTiming,
   materialContextAreas,
   measurePlane,
   TAB_CONTEXT_RADIUS,
@@ -44,6 +59,7 @@ import {
   type PlaneCaptureFrame,
 } from './productionPlanes.ts'
 import {
+  clearVerifiedDamage,
   commitPlaneSet,
   sourceImages,
   surfaceInstalls,
@@ -51,11 +67,28 @@ import {
 } from './productionInstalls.ts'
 import { placeSurfaceCanvases } from './productionViewport.ts'
 import { glassNow, glassTiming, traceStage, traceStageStart } from './profile.ts'
+import { readLayoutViewport } from '../../app/viewport.ts'
 import { lagTraceEnabled } from './lagTrace.ts'
 import { readScrollEdges } from './scrollEdgeBackdrop.ts'
-import type { CaptureBand, SampleRect } from './captureDemand.ts'
+import type { SampleRect } from './captureDemand.ts'
+import { PREPARE_POLICY, mergePrepareReason, type PrepareReason } from './preparePolicy.ts'
 
 type RuntimeElements = RuntimeOptions['elements']
+
+/** Opens the renderer's content-install barrier right at atomic commit time so the
+ * outgoing tab and its spring thumb animate freely while the incoming tab prepares. */
+export function beginPendingContentInstall(
+  runtime: Pick<
+    ProductionGlassRuntime,
+    'contentSwitchPending' | 'contentInstall' | 'nextTransport' | 'fire'
+  >,
+) {
+  if (!runtime.contentSwitchPending) return false
+  runtime.contentSwitchPending = false
+  runtime.contentInstall = runtime.nextTransport()
+  runtime.fire({ type: 'content-begin', revision: runtime.contentInstall })
+  return true
+}
 
 export async function commitPreparedContent(
   runtime: Pick<ProductionGlassRuntime, 'contentInstall' | 'post'>,
@@ -111,15 +144,28 @@ export async function commitPreparedAppearance(
 
 /** One preparation at a time. Requests during a run coalesce into one follow-up run,
  * so continuous DOM updates cannot starve the glass of a committed source. */
-export async function prepareSources(runtime: ProductionGlassRuntime) {
+export async function prepareSources(
+  runtime: ProductionGlassRuntime,
+  explicitReason?: PrepareReason,
+) {
   if (runtime.preparing) {
+    if (explicitReason)
+      runtime.pendingPrepareReason = mergePrepareReason(
+        runtime.pendingPrepareReason,
+        explicitReason,
+      )
     runtime.prepareAgain = true
     if (lagTraceEnabled()) glassTiming('prepare-coalesced')
     return runtime.preparing
   }
   const revision = ++runtime.revision
-  if (lagTraceEnabled()) glassTiming('prepare-requested', glassNow(), String(revision))
+  const reason = explicitReason
+    ? mergePrepareReason(runtime.pendingPrepareReason, explicitReason)
+    : (runtime.pendingPrepareReason ?? 'attach')
+  runtime.pendingPrepareReason = undefined
+  if (lagTraceEnabled()) glassTiming('prepare-requested', glassNow(), `${revision}:${reason}`)
   const navigationRevision = runtime.navigationRevision
+  const switchGeneration = runtime.contentSwitchGeneration
   // This run measures every plane at its scroll offset now: it serves any recentre asked so far.
   runtime.pendingRecentre = false
   // Superseded work (hidden, detached, navigation, geometry) is dropped quietly at every await.
@@ -132,10 +178,12 @@ export async function prepareSources(runtime: ProductionGlassRuntime) {
     !runtime.lifecycleHidden
   // A real failure is reported loudly, then the same renderer rebuilds every source once.
   const run = async () => {
+    let committed = false
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          return await prepareRevision(runtime, revision, current)
+          committed = await prepareRevision(runtime, revision, current)
+          return
         } catch (error) {
           if (!current()) return
           // An image changed source mid-capture: measure the page again, without waiting for
@@ -144,13 +192,22 @@ export async function prepareSources(runtime: ProductionGlassRuntime) {
             runtime.prepareAgain = true
             return
           }
-          if (attempt) throw error
+          if (attempt) {
+            runtime.releasePendingContentSwitch(switchGeneration)
+            throw error
+          }
           runtime.fail('source preparation; rebuilding same WebGPU renderer', error, true)
           runtime.replaceFailedSourcePixels()
           glassTiming('source-rebuild')
         }
       }
     } finally {
+      // Carry an aborted urgent run's urgency forward (including when cut off by backgrounding,
+      // so the next resume refresh replaces stale content urgently; a plain resume with no
+      // interrupted urgent run remains background).
+      if (!committed && runtime.attached && PREPARE_POLICY[reason].urgency === 'urgent') {
+        runtime.pendingPrepareReason = mergePrepareReason(runtime.pendingPrepareReason, reason)
+      }
       clearPreparation(runtime)
     }
   }
@@ -160,7 +217,7 @@ export async function prepareSources(runtime: ProductionGlassRuntime) {
     if (runtime.prepareAgain) {
       runtime.prepareAgain = false
       // A recentre that arrived during this run must not wait for the scroll to end.
-      runtime.schedulePrepare(runtime.pendingRecentre, runtime.pendingRecentre)
+      runtime.schedulePrepare(runtime.pendingRecentre ? 'window-recentre' : 'coalesced-followup')
     }
   })
   return runtime.preparing
@@ -193,9 +250,11 @@ async function prepareRevision(
   runtime: ProductionGlassRuntime,
   revision: number,
   current: () => boolean,
-) {
+): Promise<boolean> {
   const started = glassNow()
-  if (!current()) return
+  const viewport = readLayoutViewport()
+  if (!current()) return false
+  runtime.flushSourceDamage()
   const damageGenerations = new Map(runtime.damageGenerations)
   const fontGeneration = runtime.fontGeneration ?? 0
   const menuGeneration = runtime.menuGeneration
@@ -219,8 +278,11 @@ async function prepareRevision(
     if (performance.now() - runtime.coveredSince < 250) {
       glassTiming('prepare-deferred-retarget', started)
       clearTimeout(runtime.coveredRetry)
-      runtime.coveredRetry = setTimeout(() => runtime.schedulePrepare(), 260) as unknown as number
-      return
+      runtime.coveredRetry = setTimeout(
+        () => runtime.schedulePrepare('covered-retry'),
+        260,
+      ) as unknown as number
+      return false
     }
   }
   runtime.coveredSince = 0
@@ -252,7 +314,15 @@ async function prepareRevision(
     // Presentations held for their first glass while these planes are measured: once the renderer
     // holds this backdrop, their nested glass may be drawn over it (presentationFrame.ts).
     const held = heldPresentations()
+    // While a menu morphs, the content of a presentation held for its first glass that no glass
+    // samples is left out: it is captured once the morph has ended (heldContent.ts).
+    const deferred = deferredHeldContent(runtime.options.regions)
+    const isDeferred = (host: HTMLElement) => {
+      const dialog = deferred.size ? topLayerDialogOf(host) : null
+      return !!dialog && deferred.has(dialog) && host !== elements.contentHost
+    }
     for (const host of discoverBackdropHosts(scene, elements.contentHost)) {
+      if (isDeferred(host)) continue
       const found = await measurePlane(
         host,
         frame,
@@ -285,6 +355,8 @@ async function prepareRevision(
     runtime.photoRecovery.retain(new Set(planes.map(plane => plane.id)))
     const captures = new Map<string, PlaneCapture>()
     const reused = new Set<string>()
+    /** Damaged planes whose measurement draws exactly what is installed. */
+    const verified = new Set<string>()
     const pendingPhotos = new Set<string>()
     let capture: { context: MaterialContext } | undefined
     const overlay = contextBackdrop(scene.ownerDocument)
@@ -299,31 +371,59 @@ async function prepareRevision(
         keepPendingPlane(runtime, plane)
         continue
       }
+      const installedPlane = runtime.planes.get(plane.id)
       if (
-        !runtime.damaged.has(plane.id) &&
-        runtime.planes.get(plane.id)?.signature === plane.signature &&
-        runtime.context
-      )
-        continue
+        installedPlane?.signature === plane.signature &&
+        (runtime.context || runtime.planeCanvases.get(plane.id)?.signature === plane.signature)
+      ) {
+        if (!runtime.damaged.has(plane.id)) continue
+        // Damage that changed no node's paint (a style written on `body`, a dialog inserted beside
+        // the plane's content) leaves the installed capture current: the signature holds every
+        // node as the raster draws it, and rasterInputs the rest of what the raster reads. Pixels
+        // no node describes (a decoded image, a loaded font) are not judged by it (unseenDamage),
+        // nor is a capture that holds a photo whose drawing was not confirmed (verifiable).
+        if (
+          !runtime.unseenDamage?.has(plane.id) &&
+          installedPlane.verifiable !== undefined &&
+          installedPlane.verifiable === rasterInputs(runtime, plane.id, text)
+        ) {
+          verified.add(plane.id)
+          continue
+        }
+      }
+      if (installsUnderMorph(runtime)) return dropped(runtime, revision, opened, 'menu morph')
       const retained = runtime.resident.usable(plane.id, appearance, text)
       if (!runtime.damaged.has(plane.id) && retained?.signature === plane.signature) {
         reused.add(plane.id)
         continue
       }
       const domStarted = glassNow()
-      const source = await rasterPlane(runtime, plane, resolution, dark)
+      if (plane.tiles?.kept.length && !tileRaster(runtime, plane, resolution)) {
+        // Tiles were kept unmeasured from a capture that no longer holds them: measure in full.
+        const remeasured = await measurePlane(
+          plane.host,
+          frame,
+          planeId,
+          plane.hidden,
+          (id, host) => ({ ...runtime.windowHint(id, host), tiles: undefined }),
+          undefined,
+          captureChosen,
+        )
+        if (!current()) return dropped(runtime, revision, opened)
+        if (!remeasured) continue
+        Object.assign(plane, remeasured)
+      }
+      // Planned before the raster replaces the installed capture: kept rows are sliced from it.
+      const tiles = tileRaster(runtime, plane, resolution)
+      const rasterized = await rasterPlane(runtime, plane, resolution, dark, tiles)
       if (!current()) return dropped(runtime, revision, opened)
-      if (!source) {
+      if (!rasterized) {
         pendingPhotos.add(plane.id)
         keepPendingPlane(runtime, plane)
         continue
       }
       if (runtime.photoRecovery.pending(plane.id, 'main')) pendingPhotos.add(plane.id)
-      const bitmap = await planeImage(
-        runtime,
-        source,
-        plane.bands && { bands: plane.bands, resolution },
-      )
+      const bitmap = await planeImage(runtime, rasterized)
       opened.push(bitmap)
       runtime.planeBytes.set(plane.id, imageBytes(bitmap))
       glassTiming('dom-source', domStarted, plane.id)
@@ -362,14 +462,30 @@ async function prepareRevision(
       glassTiming('capture-reused', started)
       if (cached) capture = { context: cached }
     } else {
-      // A plane whose canvas no longer holds its capture (it shared storage, or it returned from
-      // retention) is re-rastered for this readback only; the worker keeps its upload.
+      // In document-owned mode, a plane returning from retention still has its bands attached to
+      // its retained ImageBitmap: restore `planeCanvases` directly and skip re-rastering.
+      // Otherwise (worker mode or shared storage) re-raster for this readback only.
       for (const plane of planes)
         if (
           !plane.hidden &&
           !pendingPhotos.has(plane.id) &&
           runtime.planeCanvases.get(plane.id)?.signature !== plane.signature
         ) {
+          if (runtime.client.documentOwned && reused.has(plane.id)) {
+            const retained = runtime.resident.get(plane.id)
+            const retainedBands = retained?.image ? takeSourceBands(retained.image) : undefined
+            if (retained?.image && retainedBands) {
+              runtime.planeCanvases.set(plane.id, {
+                signature: retained.signature,
+                scale: retained.resolution,
+                bands: retainedBands,
+                width: retained.image.width,
+                height: retained.image.height,
+                fill: plane.fill,
+              })
+              continue
+            }
+          }
           const source = await rasterPlane(runtime, plane, resolution, dark)
           if (!current()) return dropped(runtime, revision, opened)
           if (!source || runtime.photoRecovery.pending(plane.id, 'main')) {
@@ -377,6 +493,9 @@ async function prepareRevision(
             keepPendingPlane(runtime, plane)
           }
         }
+      const dockTabCount = runtime.client.documentOwned
+        ? elements.chrome.dock.querySelectorAll('[role="tab"]').length
+        : undefined
       const composed = composeMaterialContext(
         runtime.contextCanvas,
         planes,
@@ -384,7 +503,12 @@ async function prepareRevision(
         contentPlane,
         geometry,
         frame,
-        materialContextAreas(runtime.currentSpecs(), elements.scroller, geometry.height),
+        materialContextAreas(
+          runtime.currentSpecs(),
+          elements.scroller,
+          geometry.height,
+          dockTabCount,
+        ),
         overlay?.alpha,
       )
       capture = { context: composed.context }
@@ -396,12 +520,15 @@ async function prepareRevision(
     if (capture && contextBytes)
       runtime.resident.storeContext(contextKey, capture.context, contextBytes)
     const context = capture?.context ?? runtime.context!
-    const baseSpecs = runtime.currentSpecs()
+    const baseSpecs = withoutDeferredOwners(runtime.currentSpecs(), deferred)
     const specs = baseSpecs.map(spec =>
       spec.id === 'dock' && runtime.minimizeDom ? runtime.minimizeDom.current(spec) : spec,
     )
     const dock = specs.find(spec => spec.id === 'dock')
-    if (dock) applyTabGlyphContext(dock, elements, context, geometry, appearance)
+    if (dock) {
+      applyTabGlyphContext(dock, elements, context, geometry, appearance)
+      flushMaterialRowTiming(context, 'prepare-dock')
+    }
     // Glyph ink is keyed by the controls' own content and computed paint; unchanged glyphs keep
     // their worker slot. Which ink this revision installs: inkForRevision.
     const backdropChanges = captures.size > 0 || reused.size > 0
@@ -481,6 +608,17 @@ async function prepareRevision(
       runtime.appRegions.needsBackdrop,
       [...glyphSignatures],
     ])
+    // Measurement, image decode and rasterization can span a viewport resize. Even a
+    // reused capture must be validated before it releases waiting region draws.
+    const liveViewport = readLayoutViewport()
+    if (viewport.width !== liveViewport.width || viewport.height !== liveViewport.height) {
+      runtime.prepareAgain = true
+      return dropped(runtime, revision, opened, 'viewport resized')
+    }
+    // Photo recovery can retain a plane from the old viewport while its image is
+    // decoded again. Its retry will install the resized set together.
+    if (runtime.sourceViewportChanged && pendingPhotos.size)
+      return dropped(runtime, revision, opened, 'resized photo pending')
     if (
       !captures.size &&
       !glyphs.size &&
@@ -501,12 +639,32 @@ async function prepareRevision(
         runtime.menuSurface.cancel()
       }
       // The renderer already holds this tab's backdrop: its regions need not stay held.
+      const switching = beginPendingContentInstall(runtime)
       runtime.appRegions.releaseHeldRegions()
+      if (capture) {
+        runtime.context = capture.context
+        runtime.contextGeometry = contextGeometry
+        commitMaterialContext(capture.context, runtime.contextCanvas)
+      }
+      clearVerifiedDamage(runtime, verified, damageGenerations)
+      runtime.deferredContent = deferred
+      runtime.sourceViewport = viewport
       confirmHeldSources(held)
       runtime.coverageInstalled()
       await runtime.appRegions.sourceChanged(appearance)
-      if (!(await commitPreparedAppearance(runtime, appearance, current))) return
-      if (!(await commitPreparedContent(runtime, current))) return
+      if (switching) {
+        // Ordered on the worker's FIFO channel before content-commit below; no reply needed.
+        runtime.fire({
+          type: 'source-scroll',
+          y: elements.scroller.scrollTop,
+          x: elements.scroller.scrollLeft,
+          trigger: runtime.triggerValues(elements.scroller.scrollTop, 'commit-trigger'),
+          layer: runtime.scrollerPlane,
+        })
+      }
+      if (!(await commitPreparedAppearance(runtime, appearance, current))) return false
+      if (!(await commitPreparedContent(runtime, current))) return false
+      runtime.viewportPresented?.(viewport)
       runtime.options.onSourceReady?.(elements.scroller)
       runtime.windowsCommitted()
       glassTiming('production-reused', started, () =>
@@ -524,9 +682,10 @@ async function prepareRevision(
         planes: planes.map(plane => plane.id),
         planeInfo: planes.map(planeDiagnostics),
       })
-      return
+      return true
     }
     if (!current()) return dropped(runtime, revision, opened)
+    if (installsUnderMorph(runtime)) return dropped(runtime, revision, opened, 'menu morph')
     if (fontGeneration !== (runtime.fontGeneration ?? 0)) runtime.prepareAgain = true
     // Measurement and readback awaited while Search (or any glass) could move. Never
     // install obsolete bands and rely on a later coverage acknowledgement to repair them.
@@ -551,6 +710,7 @@ async function prepareRevision(
       contentPlane,
       captures,
       reused,
+      verified,
       capture,
       contextKey,
       contextOverlayKey: overlayKey,
@@ -561,6 +721,7 @@ async function prepareRevision(
       damageGenerations,
     })
     const { removed, retain, restore, unretain } = committed
+    runtime.deferredContent = deferred
     droppedCanvases.push(...committed.droppedCanvases)
     const installed = runtime.installedSource!
     const batch = runtime.nextTransport()
@@ -579,7 +740,12 @@ async function prepareRevision(
       unkeep.push(...kept.unkeep)
     }
     // The captures whose bytes stay on the page, and the pinned tops this revision leaves.
-    for (const id of [...removed, ...reused]) runtime.planeImages.delete(id)
+    for (const id of removed) runtime.planeImages.delete(id)
+    for (const id of reused) {
+      const restored = committed.restoredImages.get(id)
+      if (restored) runtime.planeImages.set(id, restored)
+      else runtime.planeImages.delete(id)
+    }
     for (const [id, { bitmap }] of captures) runtime.planeImages.set(id, bitmap)
     runtime.pinnedTops = pinned.next
     runtime.pinnedOrphans.clear()
@@ -623,6 +789,8 @@ async function prepareRevision(
     runtime.installedNavigation = undefined
     const edges = readScrollEdges(scene, dark)
     runtime.installedEdges = JSON.stringify(edges)
+    runtime.sourceViewport = viewport
+    beginPendingContentInstall(runtime)
     runtime.appRegions.sourceWillChange(batch)
     const sent: Promise<unknown>[] = [
       runtime.post(
@@ -667,8 +835,9 @@ async function prepareRevision(
     )
     // The regions' scene follows the renderer's acknowledgement of the batch above; if the renderer
     // rejects it, held regions stay held (RegionBridge.sourceInstalled).
-    sent.push(runtime.appRegions.sourceInstalled(sent[0], appearance))
-    const trigger = runtime.triggerValues(elements.scroller.scrollTop)
+    const regionsInstalled = runtime.appRegions.sourceInstalled(sent[0], appearance)
+    sent.push(regionsInstalled)
+    const trigger = runtime.triggerValues(elements.scroller.scrollTop, 'commit-trigger')
     const installs: Request[] = placeSurfaceCanvases(
       baseSpecs,
       geometry,
@@ -704,16 +873,40 @@ async function prepareRevision(
         resolution,
       }),
     )
+    const lastSourceInstall = installs.findLastIndex(
+      install => install.type === 'source' || install.type === 'layer-source',
+    )
+    const deferSettle = runtime.appRegions.needsBackdrop && lastSourceInstall >= 0
     // One GPU fence and one present for the whole batch: per-install fences serialized
     // the worker queue for tens of milliseconds and starved concurrent motion frames.
+    // When appRegions also commits a canonical transaction in this batch, the last source
+    // install presents immediately (`settle: 'deferred'`) and defers only the completion
+    // fence to that transaction so the shared GPU queue fences once.
     installs.forEach((install, i) => {
-      const last = i === installs.length - 1
-      sent.push(runtime.post(last ? install : ({ ...install, settle: false } as Request)))
+      if (install.type !== 'source' && install.type !== 'layer-source') {
+        sent.push(runtime.post(install))
+        return
+      }
+      const isLastSource = i === lastSourceInstall
+      const req =
+        isLastSource && deferSettle
+          ? ({ ...install, settle: 'deferred' } as Request)
+          : isLastSource
+            ? install
+            : ({ ...install, settle: false } as Request)
+      sent.push(runtime.post(req))
     })
     // Queued after the installs: a run that ended while they were in flight still settles on its end state.
     for (const track of [menuTrack, barTrack])
       if (track) runtime.fire({ type: 'region-track', track })
     sent.push(runtime.post({ type: 'source-scroll', y: elements.scroller.scrollTop }))
+    if (deferSettle) {
+      sent.push(
+        regionsInstalled.then(committed => {
+          if (!committed && current()) return runtime.post({ type: 'settle-installs' })
+        }),
+      )
+    }
     runtime.searchGeometry()
     // Visibility restoration already presented retained planes. This completes only
     // the background source refresh.
@@ -737,9 +930,9 @@ async function prepareRevision(
     const acknowledgeStarted = traceStageStart()
     await acknowledged
     traceStage('prepare-acknowledge', acknowledgeStarted)
-    if (!current()) return
-    if (!(await commitPreparedAppearance(runtime, appearance, current))) return
-    if (!(await commitPreparedContent(runtime, current))) return
+    if (!current()) return false
+    if (!(await commitPreparedAppearance(runtime, appearance, current))) return false
+    if (!(await commitPreparedContent(runtime, current))) return false
     if (installsMenu && menuGeneration === runtime.menuGeneration && runtime.options.menuEnabled) {
       runtime.menuReady = true
       runtime.menuSurface.cancel()
@@ -757,6 +950,7 @@ async function prepareRevision(
       }),
     )
     runtime.options.onSourceReady?.(elements.scroller)
+    runtime.viewportPresented?.(viewport)
     runtime.options.onPresented?.(true)
     runtime.record({
       kind: 'prepared',
@@ -767,6 +961,7 @@ async function prepareRevision(
       planes: planes.map(plane => plane.id),
       planeInfo: planes.map(planeDiagnostics),
     })
+    return true
   } catch (error) {
     // A failed transfer leaves the worker's slots unknown: the next revision resends everything.
     for (const bitmap of opened) bitmap.close()
@@ -784,48 +979,181 @@ async function prepareRevision(
   }
 }
 
-/** The image of a plane's capture canvas that the renderer installs.
- *
- * A document-owned renderer gets the canvas's bytes, read back on the page (SourcePixels.prepare):
- * no bitmap is taken from the canvas. A bitmap of an accelerated canvas made the canvas cost about
- * 5 ms per megabyte to release or redraw, and staging that bitmap in the upload worker held back
- * every frame of the page meanwhile; with neither, a capture is done inside the animation frame
- * that started it, before the frame's paint. A worker-owned renderer still gets a bitmap, which is
- * what crosses to its thread. */
-async function planeImage(
+/** What a plane's raster reads that its signature does not hold: the fonts loaded so far, the text
+ * size, and the photos it draws as unavailable (photoRecovery.ts). A tiled plane has them in its
+ * tiles' key and fingerprints; an untiled one (a banded plane) does not. Decoded image pixels are
+ * not here: an image that decodes reports damage that is always drawn (unseenDamage). */
+function rasterInputs(runtime: ProductionGlassRuntime, id: string, text: string) {
+  const unavailable = [...(runtime.photoRecovery?.unavailable(id) ?? [])].sort()
+  return JSON.stringify([runtime.fontGeneration ?? 0, text, unavailable])
+}
+
+/** The raster inputs a plane's new capture can be judged by later (PlaneEntry.verifiable), or
+ * undefined when it holds a photo whose drawing was not confirmed: one left out or still missing,
+ * or one the blank probe cannot judge (it matches the fill where the probe looks). Rows kept from
+ * the installed capture carry that capture's confirmation. */
+function verifiableRaster(
   runtime: ProductionGlassRuntime,
-  source: HTMLCanvasElement,
-  banded?: { bands: readonly CaptureBand[]; resolution: number },
+  plane: Plane,
+  result: TiledRasterResult,
+  keptTiles: PlaneTilePlan | undefined,
 ) {
+  const inputs = rasterInputs(runtime, plane.id, runtime.lastText ?? '')
+  const unavailable = runtime.photoRecovery?.unavailable(plane.id) ?? new Set<string>()
+  const omitted = [...result.omittedImages].some(source => !unavailable.has(source))
+  if (result.incomplete || omitted || result.unjudgedImages.size) return undefined
+  if (keptTiles?.kept.length && runtime.planes.get(plane.id)?.verifiable !== inputs)
+    return undefined
+  return inputs
+}
+
+/** While a menu closes in a runtime with chrome surfaces (a tab bar), a preparation installs
+ * nothing: a new plane set reinstalls the tab bar and parks every region's submissions, the morph's
+ * included, until their scene follows. The preparation is dropped before it draws, and the first
+ * one after the close does its work (ProductionGlassRuntime.installAfterMorph). This includes
+ * captures for coverage and for a list's window, which otherwise run under motion. The capture that
+ * releases a menu item's sheet installs nothing and is not dropped (heldContent.ts). Glass waiting
+ * for coverage meanwhile stays held, within its visible readiness budget. */
+function installsUnderMorph(runtime: ProductionGlassRuntime) {
+  if (!menuClosing() || !runtime.chromeSurfaces()) return false
+  runtime.installAfterMorph = true
+  return true
+}
+
+/** Chrome surfaces exclude the planes of every open dialog (backdropExclusions). A dialog whose
+ * content this preparation left out has no plane to exclude: naming it would change the surfaces'
+ * install for no pixel, and reinstall the tab bar under the morphing menu. The preparation that
+ * captures that content names it again. */
+function withoutDeferredOwners(
+  specs: readonly SurfaceRenderSpec[],
+  deferred: ReadonlySet<Element>,
+): SurfaceRenderSpec[] {
+  if (!deferred.size) return [...specs]
+  const owners = new Set([...deferred].flatMap(dialog => backdropOwner(dialog) ?? []))
+  return specs.map(spec =>
+    spec.backdropExclusions
+      ? {
+          ...spec,
+          backdropExclusions: spec.backdropExclusions.filter(owner => !owners.has(owner)),
+        }
+      : spec,
+  )
+}
+
+type KeptRowRun = { readonly source: number; readonly row: number; readonly rows: number }
+
+/** Incremental tile-reuse plan for a scrolling plane capture. */
+type PlaneTilePlan = {
+  /** Contiguous runs kept from the installed capture (device pixels). */
+  kept: readonly KeptRowRun[]
+  /** Kept tile bytes sliced from the previous capture (document-owned mode). */
+  keptBands?: readonly SourceBand[]
+  /** Contiguous device-row runs to paint through the unified tiled scratch rasterizer. */
+  paint: readonly CaptureRows[]
+  /** The installed capture's source key (`${installed.key}:front`). */
+  from: string
+}
+
+type RasterizedPlane = {
+  result: TiledRasterResult
+  bands: readonly SourceBand[]
+  canvas?: HTMLCanvasElement
+  plan?: PlaneTilePlan
+}
+
+/** Build the renderer image from a unified tiled scratch-canvas raster result.
+ *
+ * A document-owned renderer stages the per-tile bands directly (zero full-plane canvas allocation
+ * and zero second readback) plus GPU row-reuse metadata when scrolling kept unchanged tiles. A
+ * worker-owned renderer takes an ImageBitmap from the verified full-res destination canvas. */
+async function planeImage(runtime: ProductionGlassRuntime, rasterized: RasterizedPlane) {
+  const { result, bands, canvas, plan } = rasterized
   if (!runtime.client.documentOwned) {
     const bitmapStarted = traceStageStart()
-    const bitmap = await createImageBitmap(source)
+    const bitmap = await createImageBitmap(canvas!)
     traceStage('capture-bitmap', bitmapStarted, () => `${bitmap.width}x${bitmap.height}`)
     return bitmap
   }
   const pixelsStarted = traceStageStart()
-  const image = pixelImage(source.width, source.height)
-  if (banded) {
-    // Only the bands were drawn and need readback; FrameGraph initializes upload gaps.
-    const context = source.getContext('2d', CAPTURE_CONTEXT)
-    if (!context)
-      throw Error(`Glass capture canvas ${source.width}x${source.height} has no 2D context`)
-    const readbackStarted = glassNow()
-    keepSourceBands(
-      image,
-      banded.bands.map(band => {
-        const row = Math.max(0, Math.floor(band.top * banded.resolution))
-        const rows = Math.min(source.height, Math.ceil(band.bottom * banded.resolution)) - row
-        return { row, rows, bytes: context.getImageData(0, row, source.width, rows).data }
-      }),
-    )
-    glassTiming('source-readback', readbackStarted, () => `${source.width}x${source.height} banded`)
-    traceStage('source-pixels', pixelsStarted, () => `${image.width}x${image.height} banded`)
-    return image
-  }
-  await runtime.sourcePixels.prepare(image, source)
-  traceStage('source-pixels', pixelsStarted, () => `${image.width}x${image.height}`)
+  const image = pixelImage(result.width, result.height)
+  keepSourceBands(image, bands)
+  if (plan?.keptBands?.length) keepSourceReuse(image, { from: plan.from, rows: plan.kept })
+  traceStage('source-pixels', pixelsStarted, () => `${image.width}x${image.height} tiled`)
   return image
+}
+
+/** Extract owned per-tile `SourceBand` slices for each kept tile from the previous capture image.
+ * Returns undefined if any kept row is unavailable or has mismatched width. */
+function sliceKeptTileBands(
+  previous: ImageBitmap | undefined,
+  pixelWidth: number,
+  keptTiles: readonly KeptRowRun[],
+): SourceBand[] | undefined {
+  if (!previous || previous.width !== pixelWidth) return undefined
+  const previousBands = takeSourceBands(previous)
+  const previousBytes = !previousBands ? takeSourcePixels(previous) : undefined
+  if (!previousBands && !previousBytes) return undefined
+  const rowBytes = pixelWidth * 4
+  const out: SourceBand[] = []
+  for (const { source, row, rows } of keptTiles) {
+    if (previousBands) {
+      const bytes = extractBandRows(previousBands, source, rows, pixelWidth)
+      if (!bytes) return undefined
+      out.push({ row, rows, bytes })
+    } else if (previousBytes) {
+      const start = source * rowBytes
+      const end = (source + rows) * rowBytes
+      if (end > previousBytes.byteLength) return undefined
+      out.push({ row, rows, bytes: previousBytes.slice(start, end) })
+    }
+  }
+  return out
+}
+
+/** Which rows of a tiled plane's capture are kept from its installed capture and which are drawn.
+ * Undefined draws the whole capture: the plane is not tiled, keeps no tile, or the installed
+ * capture's bytes/summary are no longer held. */
+function tileRaster(
+  runtime: ProductionGlassRuntime,
+  plane: Plane,
+  resolution: number,
+): PlaneTilePlan | undefined {
+  const tiles = plane.tiles
+  const installed = runtime.planes.get(plane.id)
+  const entry = runtime.planeCanvases.get(plane.id)
+  if (!tiles?.kept.length || !installed?.tiles || !entry) return undefined
+  if (entry.signature !== installed.signature || installed.signature.startsWith('pending:'))
+    return undefined
+  const held = installed.tiles
+  const rowOf = (index: number, first: number) => (index - first) * CAPTURE_TILE_PIXELS
+  const kept = tileRuns(tiles.kept).map(run => ({
+    source: rowOf(run.first, held.first),
+    row: rowOf(run.first, tiles.first),
+    rows: tiles.rows
+      .slice(run.first - tiles.first, run.first - tiles.first + run.count)
+      .reduce((sum, rows) => sum + rows, 0),
+  }))
+  const keptPerTile: KeptRowRun[] = tiles.kept.map(index => ({
+    source: rowOf(index, held.first),
+    row: rowOf(index, tiles.first),
+    rows: tiles.rows[index - tiles.first]!,
+  }))
+  const pixelWidth = texelCount(plane.width, resolution)
+  let keptBands: SourceBand[] | undefined
+  if (runtime.client.documentOwned) {
+    keptBands = sliceKeptTileBands(runtime.planeImages.get(plane.id), pixelWidth, keptPerTile)
+    if (!keptBands) return undefined
+  }
+  const drawn = tiles.rows
+    .map((_, offset) => tiles.first + offset)
+    .filter(index => !tiles.kept.includes(index))
+  const paint = tileRuns(drawn).map(run => ({
+    row: rowOf(run.first, tiles.first),
+    rows: tiles.rows
+      .slice(run.first - tiles.first, run.first - tiles.first + run.count)
+      .reduce((sum, rows) => sum + rows, 0),
+  }))
+  return { kept, keptBands, paint, from: `${installed.key}:front` }
 }
 
 /** Bytes a plane's image keeps on the page: its bands, or all of it. */
@@ -843,56 +1171,180 @@ function keepPendingPlane(runtime: ProductionGlassRuntime, plane: Plane) {
   plane.signature = installed.signature
   plane.window = installed.window
   plane.bands = installed.bands
+  plane.tiles = installed.tiles && { ...installed.tiles, kept: [], measured: false }
   plane.width = installed.width
   plane.height = installed.height
 }
 
-/** Photo rasters use a second reusable canvas; pending pixels never overwrite the last complete one. */
+/** Rasterize one plane through the unified tile-based scratch-canvas rasterizer.
+ *
+ * Every capture (full, banded, incremental kept-tile, urgent or background) runs through the
+ * single reusable tile-sized `runtime.scratchCanvas`. In document-owned mode, per-tile RGBA bands
+ * are staged directly for GPU upload and retained on `planeCanvases` for CPU material-context
+ * downsampling (zero full-plane or 1x summary canvas allocation and zero GPU blits). In worker
+ * mode, each tile blits into a full-res destination canvas and verifies probes on that destination. */
 async function rasterPlane(
   runtime: ProductionGlassRuntime,
   plane: Plane,
   resolution: number,
   dark: boolean,
-) {
+  keptTiles?: PlaneTilePlan,
+): Promise<RasterizedPlane | undefined> {
   const entry = runtime.planeCanvases.get(plane.id)
-  const photos = plane.measured.layout.nodes.some(
-    node => node.kind === 'image' && !node.regionId && node.imageSource,
-  )
-  const canvas = photos
-    ? runtime.photoRecovery.canvas(plane.id)
-    : (entry?.canvas ?? document.createElement('canvas'))
-  const raster = (unavailable: ReadonlySet<string>) =>
-    rasterProductionSource(
-      canvas,
-      plane.measured,
-      plane.width,
-      plane.height,
+  const pixelWidth = texelCount(plane.width, resolution)
+  const pixelHeight = texelCount(productionSourceHeight(plane.measured, plane.height), resolution)
+  const documentOwned = runtime.client.documentOwned
+  let spare = false
+  let canvas: HTMLCanvasElement | undefined
+  if (!documentOwned) {
+    const photos = plane.measured.layout.nodes.some(
+      node => node.kind === 'image' && !node.regionId && node.imageSource,
+    )
+    const moved = !!keptTiles?.kept.some(run => run.source !== run.row)
+    const resized =
+      !entry?.canvas || entry.canvas.width !== pixelWidth || entry.canvas.height !== pixelHeight
+    spare = photos || moved || (!!keptTiles?.kept.length && resized)
+    canvas = spare
+      ? runtime.photoRecovery.canvas(plane.id)
+      : (entry?.canvas ?? document.createElement('canvas'))
+  }
+  if (plane.tiles?.kept.length && !plane.tiles.measured && !keptTiles)
+    throw Error(`Glass plane ${plane.id} keeps unmeasured tiles that no capture holds`)
+  const fill = cssColor(plane.fill)
+  const paint: readonly CaptureRows[] = keptTiles
+    ? keptTiles.paint
+    : plane.bands
+      ? plane.bands
+          .map(band => {
+            const row = Math.max(0, Math.floor(band.top * resolution))
+            const rows = Math.min(pixelHeight, Math.ceil(band.bottom * resolution)) - row
+            return { row, rows }
+          })
+          .filter(band => band.rows > 0)
+      : [{ row: 0, rows: pixelHeight }]
+  const scratch = (runtime.scratchCanvas ??= document.createElement('canvas'))
+
+  const prepareWorkerDestination = () => {
+    if (!canvas) return undefined
+    const canvasResized = canvas.width !== pixelWidth || canvas.height !== pixelHeight
+    if (canvasResized) {
+      canvas.width = pixelWidth
+      canvas.height = pixelHeight
+    }
+    const ctx = canvas.getContext('2d', CAPTURE_CONTEXT)
+    if (!ctx) return undefined
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    if (keptTiles?.kept.length && entry?.canvas) {
+      if (entry.canvas !== canvas || canvasResized) {
+        ctx.fillStyle = fill
+        ctx.fillRect(0, 0, pixelWidth, pixelHeight)
+        for (const run of keptTiles.kept) {
+          ctx.drawImage(
+            entry.canvas,
+            0,
+            run.source,
+            pixelWidth,
+            run.rows,
+            0,
+            run.row,
+            pixelWidth,
+            run.rows,
+          )
+        }
+      }
+    } else {
+      ctx.fillStyle = fill
+      ctx.fillRect(0, 0, pixelWidth, pixelHeight)
+    }
+    return canvas
+  }
+
+  const raster = async (unavailable: ReadonlySet<string>) => {
+    const destination = prepareWorkerDestination()
+    return rasterProductionSourceTiles({
+      scratch,
+      measured: plane.measured,
+      width: plane.width,
+      height: plane.height,
       resolution,
       dark,
-      cssColor(plane.fill),
+      fill,
       unavailable,
-    )
-  await raster(runtime.photoRecovery.unavailable(plane.id))
-  if (!runtime.attached) return undefined
-  if (!captureIncomplete(canvas)) runtime.photoRecovery.complete(plane.id)
-  else {
-    const missing = captureMissingPhotos(canvas)
-    const settled = runtime.photoRecovery.defer(plane.id, missing)
+      paint,
+      readback: documentOwned,
+      destination,
+    })
+  }
+
+  const deferMissing = (missing: readonly string[], preservePending = false) => {
+    const settled = runtime.photoRecovery.defer(plane.id, missing, 'main', preservePending)
     reportUnavailablePhotos(plane.measured, settled)
     runtime.damaged.add(plane.id)
+    runtime.unseenDamage?.add(plane.id)
+  }
+
+  let result = await raster(runtime.photoRecovery.unavailable(plane.id))
+  if (!runtime.attached) return undefined
+  if (!result.incomplete) runtime.photoRecovery.complete(plane.id)
+  else {
+    const missing = result.missingPhotos
+    deferMissing(missing)
     if (runtime.photoRecovery.pending(plane.id, 'main')) {
       if (entry) return undefined
       // A first capture has no previous pixels. Publish silent material until readiness settles.
-      await raster(new Set([...runtime.photoRecovery.unavailable(plane.id), ...missing]))
-    } else await raster(runtime.photoRecovery.unavailable(plane.id))
+      result = await raster(new Set([...runtime.photoRecovery.unavailable(plane.id), ...missing]))
+    } else result = await raster(runtime.photoRecovery.unavailable(plane.id))
     if (!runtime.attached) return undefined
+    if (result.incomplete) {
+      // A second photo dropped during the re-raster: defer it while preserving earlier pending
+      // flags. Keep previous capture if one exists; on a first capture install full-row fill.
+      deferMissing(result.missingPhotos, true)
+      if (entry) return undefined
+    }
   }
+  // Tiles drawn without some of their photos hold pixels no fingerprint describes: never kept.
+  if (plane.tiles) {
+    const unavailable = runtime.photoRecovery.unavailable(plane.id)
+    const omitted = new Set([...result.omittedImages].filter(src => !unavailable.has(src)))
+    const drawn = plane.tiles.rows
+      .map((_, offset) => plane.tiles!.first + offset)
+      .filter(index => !keptTiles?.kept.length || !plane.tiles!.kept.includes(index))
+    const fingerprints = markProvisionalTiles(
+      plane.tiles,
+      plane.measured.layout.nodes,
+      omitted,
+      drawn,
+      resolution,
+    )
+    if (fingerprints !== plane.tiles.fingerprints) {
+      plane.tiles = { ...plane.tiles, fingerprints }
+      plane.signature = resignedTiles(plane.signature, fingerprints)
+    }
+  }
+  plane.verifiable = verifiableRaster(runtime, plane, result, keptTiles)
   const signature = runtime.photoRecovery.pending(plane.id, 'main')
     ? `pending:${plane.signature}`
     : plane.signature
-  if (photos) runtime.photoRecovery.swap(plane.id, entry?.canvas)
-  runtime.planeCanvases.set(plane.id, { canvas, signature })
-  return canvas
+  const bands = keptTiles?.keptBands?.length
+    ? [...keptTiles.keptBands, ...result.bands].sort((a, b) => a.row - b.row)
+    : result.bands
+  if (spare) runtime.photoRecovery.swap(plane.id, entry?.canvas)
+  runtime.planeCanvases.set(
+    plane.id,
+    documentOwned
+      ? {
+          signature,
+          scale: resolution,
+          bands,
+          width: result.width,
+          height: result.height,
+          fill: plane.fill,
+        }
+      : { canvas, signature, scale: resolution },
+  )
+  return { result, bands, canvas, plan: keptTiles }
 }
 
 /** Each tab's glyph colours follow the material context under its slot of the dock. */
@@ -919,6 +1371,16 @@ function applyTabGlyphContext(
     ))
       tab.style.setProperty(property, value)
   })
+}
+
+const rgbTriplet = /^rgb\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)\s*\)$/i
+/** Canvas2D rasterizes sRGB to 8-bit channels; round fractional rgb() strings in the glyph key so
+ * sub-LSB backdrop luminance jitter never misses KeptGlyphs or triggers a redundant ink capture. */
+function quantizeGlyphColor(value: string) {
+  const trimmed = value.trim()
+  const match = rgbTriplet.exec(trimmed)
+  if (!match) return trimmed
+  return `rgb(${Math.round(Number(match[1]))} ${Math.round(Number(match[2]))} ${Math.round(Number(match[3]))})`
 }
 
 /** Everything a surface's glyph ink depends on: its controls' content and computed paint, the
@@ -949,13 +1411,28 @@ export function glyphSignature(
       : geometry.tabBarCentres,
     controls.map(control => {
       const style = getComputedStyle(control)
+      const selectedIcon = style.getPropertyValue('--tab-selected-icon').trim()
+      const selectedLabel = style.getPropertyValue('--tab-selected-label').trim()
+      // captureProductionGlyphs paints dock tabs exclusively with --tab-selected-icon/label
+      // (falling back to style.color), never the unselected style.color when those custom
+      // properties are set. Including unselected style.color falsely busted dock ink on every
+      // backdrop change under tinted tab bars.
+      const colours =
+        spec.id === 'dock'
+          ? [
+              quantizeGlyphColor(selectedIcon || style.color),
+              quantizeGlyphColor(selectedLabel || style.color),
+            ]
+          : [
+              quantizeGlyphColor(style.color),
+              quantizeGlyphColor(selectedIcon),
+              quantizeGlyphColor(selectedLabel),
+            ]
       return [
         control.textContent,
         [...control.querySelectorAll('svg')].map(svg => svg.outerHTML),
         style.font,
-        style.color,
-        style.getPropertyValue('--tab-selected-icon'),
-        style.getPropertyValue('--tab-selected-label'),
+        ...colours,
         inkBoxes(control),
       ]
     }),
@@ -1028,8 +1505,9 @@ function dropped(
   revision: number,
   opened: ImageBitmap[] = [],
   reason?: string,
-) {
+): false {
   for (const bitmap of opened) bitmap.close()
   opened.length = 0
   runtime.record({ kind: 'superseded', revision, at: performance.now(), reason })
+  return false
 }

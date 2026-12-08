@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { drainGPUErrors, gpuScope, registerGPUReporter, shaderModule } from './errors.ts'
+import { drainGPUErrors, gpuScope, registerGPUReporter, shaderModule } from '../../../../glass/dist/webgpu/errors.js'
 it('reports scoped allocation failures and balances scopes after a synchronous exception', async () => {
   const device = {
     pushErrorScope: vi.fn(),

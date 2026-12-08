@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
-import { popoverArrowUniform, presentationUniforms } from './presentationMaterial.ts'
-import { shaders } from './shaders.ts'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import {
+  popoverArrowUniform,
+  presentationUniforms,
+} from '../../../../glass/dist/webgpu/presentationMaterial.js'
+import { shaders } from '../../../../glass/dist/webgpu/shaders.js'
 
 const popover = (popoverArrow?: SurfaceRenderSpec['popoverArrow']) =>
   ({

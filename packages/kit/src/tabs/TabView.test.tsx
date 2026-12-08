@@ -2,10 +2,12 @@ import { resetPointerClickSuppression } from '../press/activation.ts'
 // @vitest-environment happy-dom
 import { registerCompactTabBar } from './compactBar.ts'
 import { installKeyboardAdapter } from '../keyboard/adapter.ts'
-import { act, useEffect, useState } from 'react'
+import { act, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Tab, TabSection, TabView } from './TabView.tsx'
+import { TabRegistrationContext } from './context.ts'
 import { GlassEffect } from '../public/glass.tsx'
 import { Image } from '../image/Image.tsx'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
@@ -20,6 +22,15 @@ import { createScrollSurfaceRegistry } from '../scroll/registry.ts'
 import { reconcileWindowGeometry } from '../safe-area/useSafeAreaMetrics.ts'
 import type { TabBarProps } from '../glass/TabBar.tsx'
 
+const tabBarRenders = vi.hoisted(
+  () =>
+    [] as Array<{
+      items: TabBarProps['items']
+      onSelect: TabBarProps['onSelect']
+      selected: string
+    }>,
+)
+
 vi.mock('../glass/TabBar.tsx', () => ({
   TabBar: ({
     items,
@@ -30,26 +41,29 @@ vi.mock('../glass/TabBar.tsx', () => ({
     inert,
     style,
     ...props
-  }: TabBarProps) => (
-    <>
-      <nav inert={inert} style={style} aria-hidden={props['aria-hidden']}>
-        {onShowSidebar && <button aria-label="Show Tab Sidebar" onClick={onShowSidebar} />}
-        {items.map(item => (
-          <button
-            key={item.id}
-            id={item.tabId}
-            aria-controls={item.panelId}
-            disabled={item.disabled}
-            data-selected={item.id === selected}
-            onClick={() => onSelect(item.id)}
-          >
-            {item.id}
-          </button>
-        ))}
-      </nav>
-      {trailingAction}
-    </>
-  ),
+  }: TabBarProps) => {
+    tabBarRenders.push({ items, onSelect, selected })
+    return (
+      <>
+        <nav inert={inert} style={style} aria-hidden={props['aria-hidden']}>
+          {onShowSidebar && <button aria-label="Show Tab Sidebar" onClick={onShowSidebar} />}
+          {items.map(item => (
+            <button
+              key={item.id}
+              id={item.tabId}
+              aria-controls={item.panelId}
+              disabled={item.disabled}
+              data-selected={item.id === selected}
+              onClick={() => onSelect(item.id)}
+            >
+              {item.id}
+            </button>
+          ))}
+        </nav>
+        {trailingAction}
+      </>
+    )
+  },
 }))
 const layout = vi.hoisted(() => ({ horizontal: 'compact', vertical: 'regular' }))
 const viewport = vi.hoisted(() => ({ width: 402, height: 874 }))
@@ -73,6 +87,7 @@ vi.mock('../reachability/react.tsx', async importOriginal => ({
 }))
 let root: Root, element: HTMLDivElement
 beforeEach(() => {
+  tabBarRenders.length = 0
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   element = document.createElement('div')
   document.body.append(element)
@@ -926,4 +941,525 @@ it('lets an accessory own its material without nesting glass', () => {
   expect(
     element.querySelectorAll('[data-satin-accessory-content] [data-satin-glass-effect]'),
   ).toHaveLength(1)
+})
+
+it('tapping back to the outgoing tab mid-transition cancels the switch without reselecting (M1)', () => {
+  const popA = vi.fn()
+  function TabAContent() {
+    const register = useContext(TabRegistrationContext)
+    useEffect(() => register?.(popA), [register])
+    return <div>Tab A content</div>
+  }
+  render(
+    <TabView>
+      <Tab id="a" label="A">
+        <TabAContent />
+      </Tab>
+      <Tab id="b" label="B">
+        <div>Tab B content</div>
+      </Tab>
+    </TabView>,
+  )
+  const buttonA = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    button => button.textContent === 'a',
+  )!
+  const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    button => button.textContent === 'b',
+  )!
+  // Tap B then A within the same act() before B's transition commits: A must NOT run its
+  // reselect action (pop-to-root / scroll-to-top) and A must remain the active, presented tab.
+  act(() => {
+    buttonB.click()
+    buttonA.click()
+  })
+  expect(popA).not.toHaveBeenCalled()
+  expect(panel('a')!.dataset.satinTabActive).toBe('true')
+  expect(panel('a')!.dataset.satinTabPresented).toBe('true')
+  expect(panel('b')!.dataset.satinTabActive).toBe('false')
+
+  // Once idle on A, an intentional reselect still triggers popA.
+  act(() => {
+    buttonA.click()
+  })
+  expect(popA).toHaveBeenCalledTimes(1)
+})
+
+it('reselects cleanly after a controlled TabView rejects a pending selection', () => {
+  const popA = vi.fn()
+  const onChange = vi.fn()
+  function TabAContent() {
+    const register = useContext(TabRegistrationContext)
+    useEffect(() => register?.(popA), [register])
+    return <div>Tab A content</div>
+  }
+  render(
+    <TabView selection="a" onSelectionChange={onChange}>
+      <Tab id="a" label="A">
+        <TabAContent />
+      </Tab>
+      <Tab id="b" label="B">
+        <div>Tab B content</div>
+      </Tab>
+    </TabView>,
+  )
+  const buttonA = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    button => button.textContent === 'a',
+  )!
+  const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    button => button.textContent === 'b',
+  )!
+  act(() => {
+    buttonB.click()
+  })
+  expect(onChange).toHaveBeenCalledWith('b')
+  act(() => {
+    buttonA.click()
+  })
+  expect(popA).toHaveBeenCalledTimes(1)
+})
+
+it('bounds React 19 transition starvation under continuous 60 Hz urgent updates (S2)', async () => {
+  let tick = 0
+  const listeners = new Set<() => void>()
+  const store = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    get: () => tick,
+    emit: () => {
+      tick++
+      for (const listener of listeners) listener()
+    },
+  }
+  function busy(ms: number) {
+    const end = performance.now() + ms
+    while (performance.now() < end) {}
+  }
+  function SlowRow({ index }: { index: number }) {
+    busy(1)
+    return <div>Row {index}</div>
+  }
+  function SlowTab() {
+    return (
+      <div>
+        {Array.from({ length: 100 }, (_, index) => (
+          <SlowRow key={index} index={index} />
+        ))}
+      </div>
+    )
+  }
+  function StreamingPane() {
+    const value = useSyncExternalStore(store.subscribe, store.get)
+    useEffect(() => {
+      const id = setInterval(() => store.emit(), 16)
+      return () => clearInterval(id)
+    }, [])
+    return <div>Streaming #{value}</div>
+  }
+  // Mount without act() wrapping the tap so React 19 concurrent scheduling actually runs.
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    root.render(
+      <TabView>
+        <Tab id="a" label="A">
+          <StreamingPane />
+        </Tab>
+        <Tab id="b" label="B">
+          <SlowTab />
+        </Tab>
+      </TabView>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+      button => button.textContent === 'b',
+    )!
+    const started = performance.now()
+    buttonB.click()
+    let elapsed = -1
+    while (performance.now() - started < 2000) {
+      if (panel('b')?.dataset.satinTabActive === 'true') {
+        elapsed = performance.now() - started
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    // Without starvation promotion, React 19 starves this switch for ~5,000 ms.
+    expect(elapsed).toBeGreaterThan(0)
+    expect(elapsed).toBeLessThan(800)
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+}, 5000)
+
+it('does not interrupt a slow unstarved cold tab with flushSync (M1 REVIEW-8)', async () => {
+  let slowRenders = 0
+  function busy(ms: number) {
+    const end = performance.now() + ms
+    while (performance.now() < end) {}
+  }
+  function SlowRow({ index }: { index: number }) {
+    busy(1.5)
+    return <div>Row {index}</div>
+  }
+  function SlowTab() {
+    slowRenders++
+    return (
+      <div>
+        {Array.from({ length: 160 }, (_, index) => (
+          <SlowRow key={index} index={index} />
+        ))}
+      </div>
+    )
+  }
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    root.render(
+      <TabView>
+        <Tab id="a" label="A">
+          <div>Tab A</div>
+        </Tab>
+        <Tab id="b" label="B">
+          <SlowTab />
+        </Tab>
+      </TabView>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+      button => button.textContent === 'b',
+    )!
+    // Track macrotask ticks interleaved during the ~240 ms time-sliced render.
+    let interleavedTicks = 0
+    const ticker = setInterval(() => {
+      interleavedTicks++
+    }, 15)
+    buttonB.click()
+    const started = performance.now()
+    while (performance.now() - started < 2000) {
+      if (panel('b')?.dataset.satinTabActive === 'true') break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    clearInterval(ticker)
+    expect(panel('b')?.dataset.satinTabActive).toBe('true')
+    // Must complete in a single concurrent render (never discarded/restarted by flushSync)
+    // while yielding to interleaved frames/timers throughout the ~240 ms mount.
+    expect(slowRenders).toBe(1)
+    expect(interleavedTicks).toBeGreaterThanOrEqual(4)
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+}, 5000)
+
+it('falls back via the 1 s backstop when sparse urgent restarts never hit 4 attempts (REVIEW-9)', async () => {
+  let tick = 0
+  const listeners = new Set<() => void>()
+  const store = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    get: () => tick,
+    emit: () => {
+      tick++
+      for (const listener of listeners) listener()
+    },
+  }
+  function busy(ms: number) {
+    const end = performance.now() + ms
+    while (performance.now() < end) {}
+  }
+  function SlowRow({ index }: { index: number }) {
+    busy(2)
+    return <div>Row {index}</div>
+  }
+  function VerySlowTab() {
+    // ~460 ms total render; urgent ticks every 380 ms restart it before it can finish,
+    // so after 1 s it has only 2-3 attempts (< 4) and relies on the 1 s backstop instead of 5 s.
+    return (
+      <div>
+        {Array.from({ length: 230 }, (_, index) => (
+          <SlowRow key={index} index={index} />
+        ))}
+      </div>
+    )
+  }
+  function SparseStreamingPane() {
+    const value = useSyncExternalStore(store.subscribe, store.get)
+    useEffect(() => {
+      const id = setInterval(() => store.emit(), 380)
+      return () => clearInterval(id)
+    }, [])
+    return <div>Sparse #{value}</div>
+  }
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    root.render(
+      <TabView>
+        <Tab id="a" label="A">
+          <SparseStreamingPane />
+        </Tab>
+        <Tab id="b" label="B">
+          <VerySlowTab />
+        </Tab>
+      </TabView>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+      button => button.textContent === 'b',
+    )!
+    const started = performance.now()
+    buttonB.click()
+    let elapsed = -1
+    while (performance.now() - started < 3000) {
+      if (panel('b')?.dataset.satinTabActive === 'true') {
+        elapsed = performance.now() - started
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    // Without the 1 s backstop, sparse 380 ms restarts against a 460 ms tab wait past 2 s / 5 s.
+    expect(elapsed).toBeGreaterThanOrEqual(950)
+    expect(elapsed).toBeLessThan(2400)
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+}, 6000)
+
+it('handles rapid three-tap sequences (B,C,B and B,A,B) without false reselect (S3)', async () => {
+  const popA = vi.fn()
+  const popB = vi.fn()
+  function busy(ms: number) {
+    const end = performance.now() + ms
+    while (performance.now() < end) {}
+  }
+  function SlowRow({ index }: { index: number }) {
+    busy(1)
+    return <div>Row {index}</div>
+  }
+  function TabContent({ onPop, rows = 0 }: { onPop: () => void; rows?: number }) {
+    const register = useContext(TabRegistrationContext)
+    useEffect(() => register?.(onPop), [register, onPop])
+    return (
+      <div>
+        {rows > 0
+          ? Array.from({ length: rows }, (_, index) => <SlowRow key={index} index={index} />)
+          : 'ready'}
+      </div>
+    )
+  }
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    root.render(
+      <TabView>
+        <Tab id="a" label="A">
+          <TabContent onPop={popA} rows={120} />
+        </Tab>
+        <Tab id="b" label="B">
+          <TabContent onPop={popB} rows={20} />
+        </Tab>
+        <Tab id="c" label="C">
+          <TabContent onPop={vi.fn()} rows={140} />
+        </Tab>
+      </TabView>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const btn = (id: string) =>
+      [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+        button => button.textContent === id,
+      )!
+    // Sequence 1 (B, C, B): tap fast B (20 ms), tap slow C (140 ms) while B renders, wait until
+    // B commits alone (if React splits lanes) or C is in flight, then tap B before C commits.
+    btn('b').click()
+    await new Promise(resolve => setTimeout(resolve, 8))
+    btn('c').click()
+    const waitB = performance.now()
+    while (performance.now() - waitB < 80) {
+      if (panel('b')?.dataset.satinTabActive === 'true') break
+      await new Promise(resolve => setTimeout(resolve, 4))
+    }
+    btn('b').click()
+    const t0 = performance.now()
+    while (performance.now() - t0 < 1500) {
+      if (panel('b')?.dataset.satinTabActive === 'true') break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(panel('b')?.dataset.satinTabActive).toBe('true')
+    expect(popB).not.toHaveBeenCalled()
+
+    // Sequence 2 (B, A, B): from idle B, tap slow A (120 ms) then tap B mid-transition.
+    // Must stay on B without running popB.
+    btn('a').click()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    btn('b').click()
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(panel('b')?.dataset.satinTabActive).toBe('true')
+    expect(popB).not.toHaveBeenCalled()
+    expect(popA).not.toHaveBeenCalled()
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+}, 6000)
+
+it('keeps TabBar items and onSelect referentially stable across TabView re-renders', () => {
+  render(
+    <TabView>
+      <Tab id="a" label="A">
+        <div>Tab A</div>
+      </Tab>
+      <Tab id="b" label="B">
+        <div>Tab B</div>
+      </Tab>
+    </TabView>,
+  )
+  tabBarRenders.length = 0
+  const buttonB = [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    button => button.textContent === 'b',
+  )!
+  act(() => {
+    buttonB.click()
+  })
+  expect(tabBarRenders.length).toBeGreaterThanOrEqual(2)
+  const first = tabBarRenders[0]!
+  for (const entry of tabBarRenders) {
+    expect(entry.items).toBe(first.items)
+    expect(entry.onSelect).toBe(first.onSelect)
+  }
+})
+
+it('treats an urgent controlled parent selection change during a starved pending tap as external (REVIEW-11 S1)', async () => {
+  let tick = 0
+  const listeners = new Set<() => void>()
+  const store = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    get: () => tick,
+    bump: () => {
+      tick++
+      for (const listener of listeners) listener()
+    },
+  }
+  const popC = vi.fn()
+  const onChange = vi.fn()
+  let setExternalTab!: (id: 'a' | 'b' | 'c') => void
+  function busy(ms: number) {
+    const end = performance.now() + ms
+    while (performance.now() < end) {}
+  }
+  function BusyRow({ index }: { index: number }) {
+    busy(1.5)
+    return <div>Row {index}</div>
+  }
+  function Ticker() {
+    const value = useSyncExternalStore(store.subscribe, store.get)
+    return <span>{value}</span>
+  }
+  function TabC() {
+    const register = useContext(TabRegistrationContext)
+    useEffect(() => register?.(popC), [register])
+    return <div>Tab C</div>
+  }
+  function ControlledHarness() {
+    const [tab, setTab] = useState<'a' | 'b' | 'c'>('a')
+    setExternalTab = setTab
+    return (
+      <>
+        <Ticker />
+        <TabView
+          selection={tab}
+          onSelectionChange={id => {
+            onChange(id)
+            setTab(id as 'a' | 'b' | 'c')
+          }}
+        >
+          <Tab id="a" label="A">
+            <div>Tab A</div>
+          </Tab>
+          <Tab id="b" label="B">
+            <div>
+              {Array.from({ length: 40 }, (_, index) => (
+                <BusyRow key={index} index={index} />
+              ))}
+            </div>
+          </Tab>
+          <Tab id="c" label="C">
+            <TabC />
+          </Tab>
+        </TabView>
+      </>
+    )
+  }
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  let timer: ReturnType<typeof setInterval> | undefined
+  try {
+    root.render(<ControlledHarness />)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const btn = (id: string) =>
+      [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+        button => button.textContent === id,
+      )!
+    // Start continuous urgent updates to starve B, tap B, then urgently move controlled selection to C.
+    timer = setInterval(() => store.bump(), 14)
+    btn('b').click()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    // Commit the urgent external selection to C and tap C in the exact same task, before any
+    // rebased transition can commit (REVIEW-13 S1-test). Without clearing pendingRef on external
+    // requested change, lastRequested() still reads 'b' so this tap requests 'c' instead of popping.
+    flushSync(() => setExternalTab('c'))
+    btn('c').click()
+    expect(popC).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('b')
+    // Wait past the 1 s backstop: B must NOT override C via forced commit or backstop.
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    clearInterval(timer)
+    timer = undefined
+    expect(panel('c')?.dataset.satinTabActive).toBe('true')
+    expect(panel('c')?.dataset.satinTabPresented).toBe('true')
+    expect(onChange).toHaveBeenCalledTimes(1)
+  } finally {
+    if (timer) clearInterval(timer)
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+}, 6000)
+
+it('does not schedule an urgent TabView/TabBar render synchronously on tap (REVIEW-13 M1-guard)', async () => {
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    root.render(
+      <TabView defaultSelection="a">
+        <Tab id="a" label="A">
+          <div>Tab A</div>
+        </Tab>
+        <Tab id="b" label="B">
+          <div>Tab B</div>
+        </Tab>
+      </TabView>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const btn = (id: string) =>
+      [...element.querySelectorAll<HTMLButtonElement>('nav button')].find(
+        button => button.textContent === id,
+      )!
+    const beforeTap = tabBarRenders.length
+    btn('b').click()
+    // Drain microtasks once: any urgent SyncLane render (such as useTransition's isPending=true)
+    // flushes here, while a module-level startTransition has not run its first slice yet.
+    await Promise.resolve()
+    expect(tabBarRenders.length).toBe(beforeTap)
+
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(panel('b')?.dataset.satinTabActive).toBe('true')
+    expect(panel('b')?.dataset.satinTabPresented).toBe('true')
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
 })

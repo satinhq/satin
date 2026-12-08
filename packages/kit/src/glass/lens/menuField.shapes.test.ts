@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { glassFieldDistance, roundedRectDistance, type GlassFieldMember } from '../fieldGeometry.ts'
+import { glassFieldDistance, roundedRectDistance, type GlassFieldMember } from '../../../../glass/dist/fieldGeometry.js'
 import {
   MENU_FIELD,
   MENU_FIELD_CURVES,
@@ -8,8 +8,8 @@ import {
   menuSeed,
   scaledMenuTrigger,
   triggerElongation,
-} from './menuField.ts'
-import { menuMorphDuration, sampleMenuMorph } from './menuMorphMotion.ts'
+} from '../../../../glass/dist/lens/menuField.js'
+import { menuMorphDuration, sampleMenuMorph } from '../../../../glass/dist/lens/menuMorphMotion.js'
 
 // Triggers of the native controls reference (iPhone 17 Pro Max Simulator, iOS 27.0, points):
 // phase-morph-shapes-notes.md.

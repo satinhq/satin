@@ -26,12 +26,14 @@ export function MaterialEffectRoot({
   chrome,
   enabled,
   capabilitySettled,
+  launchContentReady,
   onLaunchReady,
 }: PropsWithChildren<{
   scene: RefObject<HTMLDivElement | null>
   chrome: HTMLElement | null
   enabled: boolean
   capabilitySettled: boolean
+  launchContentReady?: Promise<void>
   onLaunchReady?: (ready: boolean) => void
 }>) {
   const automaticFallback = useSyncExternalStore(
@@ -263,6 +265,7 @@ export function MaterialEffectRoot({
                 scroller,
                 content: scroller,
                 tabs: tabs?.value,
+                launchContentReady,
                 onReady,
                 onSourceReady,
                 onError,

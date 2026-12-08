@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
-import { Glass } from '../regions.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../../glass/dist/regions.js'
 import type { WebGPUClient } from './client.ts'
 import { RegionBridge } from './regionBridge.ts'
 
@@ -17,7 +17,7 @@ const captures = vi.hoisted(() => ({
   hold: undefined as undefined | (() => void),
   holding: false,
 }))
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => {
     const canvas = document.createElement('canvas')
     captures.captured.push(canvas)
@@ -25,7 +25,7 @@ vi.mock('./foreground.ts', () => ({
     return canvas
   }),
 }))
-vi.mock('./captureRelease.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/captureRelease.js', () => ({
   CAPTURE_RELEASE_FALLBACK_MS: 5000,
   releaseCaptureCanvases: vi.fn((canvases: HTMLCanvasElement[]) => {
     captures.released.push(...canvases.splice(0))

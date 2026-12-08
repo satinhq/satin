@@ -1,7 +1,10 @@
-import { tabGlyphContextStyle } from './tabGlyphColours.ts'
-import selectionRecipes from './selectionParameters.json'
+import { tabGlyphContextStyle } from '../../../../glass/dist/lens/tabGlyphColours.js'
+import selectionRecipes from '../../../../glass/dist/lens/selectionParameters.json'
 import { describe, expect, it } from 'vitest'
-import { stableTabSelection, tabSelectionCapsule } from './tabSelectionMaterial.ts'
+import {
+  stableTabSelection,
+  tabSelectionCapsule,
+} from '../../../../glass/dist/lens/tabSelectionMaterial.js'
 
 describe('resting tab selection material', () => {
   it('keeps the measured contour correction finite and narrower than one point', () => {

@@ -395,6 +395,8 @@ it('burns the launch fuse across the reload even if a second worker is waiting',
   }
   expect(await prepareColdLaunchUpdate('/app/', vi.fn())).toBe('reloading')
   // A fresh module is the next document, but sessionStorage survives the reload.
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   const fresh = await import('./coldLaunchUpdate.ts')
   expect(fresh.consumeJustUpdated('/app/')).toEqual({ previous: 'build-a', current: 'build-b' })
@@ -586,6 +588,8 @@ it('retries a denied activation at a later suspension, including on the reload s
   expect(await prepareColdLaunchUpdate('/app/', vi.fn(), options)).toBe('reloading')
   // The successor suppresses a second cold-launch reload but remains updateable
   // when the user later suspends it after another deployment.
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   const fresh = await import('./coldLaunchUpdate.ts')
   expect(fresh.consumeJustUpdated('/app/')?.current).toBe('build-b')

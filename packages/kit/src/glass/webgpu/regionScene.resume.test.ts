@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest'
-import { GLASS_RENDERER_PROTOCOL } from '../rendererContract.ts'
-import { regionSpec, RegionScene } from './regionScene.ts'
-import { Glass, type GlassRegion } from '../regions.ts'
-import type { LayerDevice } from './layers.ts'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
+import { GLASS_RENDERER_PROTOCOL } from '../../../../glass/dist/rendererContract.js'
+import { regionSpec, RegionScene } from '../../../../glass/dist/webgpu/regionScene.js'
+import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 
 // The bottom accessory's held run, hidden halfway: the renderer's first resumed frame must pose
 // it where the run is now (its end, after time passed while hidden), never at the last pose a

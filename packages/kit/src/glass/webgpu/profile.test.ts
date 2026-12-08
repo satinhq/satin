@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest'
 it('retains cold-start and readiness evidence after the rolling navigation buffer fills', async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
-  const { receiveGlassTiming, glassProfile } = await import('./profile.ts')
+  const { receiveGlassTiming, glassProfile } = await import('../../../../glass/dist/webgpu/profile.js')
   receiveGlassTiming({ stage: 'requestDevice', realm: 'worker', at: 1000, ms: 12 })
   receiveGlassTiming({ stage: 'first-present-complete', realm: 'worker', at: 1250, ms: 0 })
   receiveGlassTiming({ stage: 'production-prepared', realm: 'main', at: 1100, ms: 180 })
@@ -16,8 +18,10 @@ it('retains cold-start and readiness evidence after the rolling navigation buffe
 })
 
 it('does not build timing details when the diagnostic sink is disabled', async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
-  const { glassTiming, setGlassTimingSink, glassProfile } = await import('./profile.ts')
+  const { glassTiming, setGlassTimingSink, glassProfile } = await import('../../../../glass/dist/webgpu/profile.js')
   let built = 0,
     enabled = false
   const sent: string[] = []

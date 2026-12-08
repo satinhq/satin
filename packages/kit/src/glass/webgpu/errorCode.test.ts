@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { glassFailureCode } from './errorCode.ts'
+import { glassFailureCode } from '../../../../glass/dist/webgpu/errorCode.js'
 it('keeps worker-local device loss retryable through production startup reporting', () => {
   expect(
     glassFailureCode(

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { TAB_INTERACTIVE_MOTION, TabMotion } from './tabMotion.ts'
+import { TAB_INTERACTIVE_MOTION, TabMotion } from '../../../../glass/dist/lens/tabMotion.js'
 
 it('clears every optical response after release, cancellation and reduced motion', () => {
   for (const ending of ['release', 'cancel', 'reduced'] as const) {

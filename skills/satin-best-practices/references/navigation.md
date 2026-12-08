@@ -107,6 +107,8 @@ press timers or row transforms in app code.
   `TabSection`.
 - iPhone always shows bottom tabs, including landscape. Decide by `useHorizontalSizeClass()` for
   layout, never by screen width.
+- The bottom tab bar stays full size while content scrolls. `tabBarMinimizeBehavior="onScrollDown"`
+  on `TabView` shrinks it to the selected tab on a downward scroll; tapping that tab restores it.
 - In a split view, the sidebar root's toolbar stays in the sidebar and a detail screen's toolbar
   stays in the detail column. The framework reserves room for the sidebar toggle; never add
   sidebar-dependent padding.

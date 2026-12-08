@@ -51,7 +51,7 @@ export async function prepareNavigation(
       document.removeEventListener('scroll', runtime.navigationInput, true)
     runtime.navigationInput = undefined
     cancelAnimationFrame(runtime.navigationFrame)
-    runtime.schedulePrepare()
+    runtime.schedulePrepare('post-navigation-settle')
     return
   }
   if (state.routes.length < 2) {

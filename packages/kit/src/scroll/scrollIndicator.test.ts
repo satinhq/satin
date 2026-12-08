@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { installScrollIndicator } from './scrollIndicator.ts'
+import { mirrorRevision } from '../glass/lens/mirrorExtents.ts'
 
 afterEach(() => {
   document.body.replaceChildren()
@@ -53,7 +54,9 @@ it('ranges the indicator below the bar and above the bottom insets wherever the 
   expect(range()).toEqual(['119px', '65px'])
   // At the end of the content the thumb rests on the track's bottom.
   const trackLength = 956 - 119 - 65
-  const position = parseFloat(thumb.style.transform.split(',')[1]!)
+  const position = thumb.style.transform
+    ? parseFloat(thumb.style.transform.split(',')[1]!)
+    : Number(thumb.getAnimations?.()[0]?.currentTime ?? NaN)
   expect(position + parseFloat(thumb.style.height)).toBeCloseTo(trackLength)
   // Scaling a sheet must not apply its transform twice to the indicator's CSS geometry.
   Object.defineProperty(frame, 'clientHeight', { value: 956 })
@@ -127,4 +130,101 @@ it('keeps a paused contact visible, resumes it, then retires ownership after rel
   // Input arms the ancestor; its own actual chained scroll is what shows its track.
   expect(visible()).toBe('true')
   release()
+})
+
+it('keeps the thumb animation in place during fade-out and excludes only the thumb from mirrorRevision', () => {
+  vi.useFakeTimers()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  const frame = document.createElement('div')
+  const scroller = document.createElement('div')
+  const track = document.createElement('span')
+  const thumb = document.createElement('span')
+  thumb.dataset.satinScrollIndicatorThumb = 'true'
+  const badge = document.createElement('span')
+  track.append(thumb)
+  frame.append(scroller, track, badge)
+  document.body.append(frame)
+
+  let thumbAnim:
+    | {
+        playState: string
+        currentTime: number
+        effect: { target: Element }
+        pause: ReturnType<typeof vi.fn>
+        cancel: ReturnType<typeof vi.fn>
+        finished: Promise<void>
+      }
+    | undefined
+  thumb.animate = vi.fn(() => {
+    const anim = {
+      playState: 'paused',
+      currentTime: 0,
+      effect: { target: thumb },
+      pause: vi.fn(),
+      cancel: vi.fn(() => {
+        thumbAnim = undefined
+      }),
+      finished: Promise.resolve(),
+    }
+    thumbAnim = anim
+    return anim as unknown as Animation
+  })
+  const extraAnimations: Animation[] = []
+  const prevGetAnimations = document.getAnimations
+  document.getAnimations = vi.fn(() => [
+    ...(thumbAnim ? [thumbAnim as unknown as Animation] : []),
+    ...extraAnimations,
+  ])
+
+  const box = { top: 0, bottom: 800, height: 800 } as DOMRect
+  Object.defineProperty(frame, 'clientHeight', { value: 800 })
+  frame.getBoundingClientRect = () => box
+  scroller.getBoundingClientRect = () => box
+  let offset = 0
+  Object.defineProperties(scroller, {
+    clientHeight: { get: () => 800 },
+    scrollHeight: { get: () => 3200 },
+    scrollTop: { get: () => offset },
+  })
+
+  const release = installScrollIndicator(scroller, { frame, track, thumb })
+  try {
+    scroller.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch' }),
+    )
+    offset = 1200
+    scroller.dispatchEvent(new Event('scroll'))
+    expect(thumbAnim).toBeDefined()
+    const scrolledTime = thumbAnim!.currentTime
+    expect(scrolledTime).toBeGreaterThan(0)
+    // With document.getAnimations returning the paused thumb animation, mirrorRevision ignores it.
+    expect(mirrorRevision(frame).animating).toBe(false)
+
+    // Another paused, scrubbed animation inside the same host MUST still report animating: true.
+    extraAnimations.push({
+      playState: 'paused',
+      effect: { target: badge },
+    } as unknown as Animation)
+    expect(mirrorRevision(frame).animating).toBe(true)
+    extraAnimations.length = 0
+
+    // When hiding starts the 0.3 s opacity fade, the thumb animation MUST NOT be cancelled or
+    // reset to 0, otherwise the thumb snaps to the top of its track while fading out.
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, pointerType: 'touch' }))
+    vi.advanceTimersByTime(1500)
+    expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
+    expect(thumbAnim).toBeDefined()
+    expect(thumbAnim!.cancel).not.toHaveBeenCalled()
+    expect(thumbAnim!.currentTime).toBe(scrolledTime)
+    expect(mirrorRevision(frame).animating).toBe(false)
+  } finally {
+    release()
+    document.getAnimations = prevGetAnimations
+  }
 })

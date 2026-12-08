@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from './nativeScroll.ts'
 import { createReadingPosition, refreshTranslation, scrollTopInset } from './readingPosition.ts'
 import type { ReadingAnchor } from './types.ts'
 import { createInsertionMotion } from './insertionMotion.ts'
@@ -114,7 +115,7 @@ export function createScrollPositionController(
     settingOffset = true
     writtenOffset = destination
     try {
-      surface.scrollTop = destination
+      setProgrammaticScrollTop(surface, destination)
       lastOffset = surface.scrollTop
     } finally {
       settingOffset = false

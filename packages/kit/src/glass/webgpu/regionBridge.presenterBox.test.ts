@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
-import { Glass } from '../regions.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../../glass/dist/regions.js'
 import type { WebGPUClient } from './client.ts'
 import { RegionBridge } from './regionBridge.ts'
 import { observePresenterViewport } from './presenterViewport.ts'
@@ -10,9 +10,9 @@ import {
   setKeyboardCarrierPose,
   clearKeyboardCarrierPose,
 } from '../../safe-area/keyboardCarrierGeometry.ts'
-import { animateElement, animateLayout } from '../../motion/animate.ts'
+import { animateElement, animateLayout } from '../../../../glass/dist/motion/animate.js'
 
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 

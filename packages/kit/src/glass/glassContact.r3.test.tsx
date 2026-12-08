@@ -4,17 +4,17 @@ import { join } from 'node:path'
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { GlassInteraction } from './rendererContract.ts'
+import type { GlassInteraction } from '../../../glass/dist/rendererContract.js'
 
 // Label animations are not under test here (happy-dom rejects cancelled animations).
 vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {}, glassPressScale: () => 1 }))
 const { GlassBackground, GlassButton, GlassEffect } = await import('./GlassEffect.tsx')
 const { MaterialEffectContext } = await import('./liquidContext.ts')
-const { GlassRegionRegistry } = await import('./regionRegistry.ts')
-const { Glass } = await import('./regions.ts')
+const { GlassRegionRegistry } = await import('../../../glass/dist/regionRegistry.js')
+const { Glass } = await import('../../../glass/dist/regions.js')
 const { GLASS_BACK_SWIPE, GLASS_CONTACT_PHYSICS, glassContactKind } =
-  await import('./contactPhysics.ts')
-const { interactivePressScale } = await import('./lens/interactivePress.ts')
+  await import('../../../glass/dist/contactPhysics.js')
+const { interactivePressScale } = await import('../../../glass/dist/lens/interactivePress.js')
 const { Pressable } = await import('../press/Pressable.tsx')
 const { cancelPointerPressForOwnedGesture } = await import('../press/gestureArbitration.ts')
 const { horizontalDragBlocksBack } = await import('../navigation/horizontalDrag.ts')

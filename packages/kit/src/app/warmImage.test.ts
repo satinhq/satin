@@ -16,6 +16,8 @@ describe('idle image warming', () => {
   let fetchImage: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
+    // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+    Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
     vi.resetModules()
     page = new EventTarget()
     revoke = vi.fn((url: string) => {

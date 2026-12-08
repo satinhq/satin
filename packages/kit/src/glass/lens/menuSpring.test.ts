@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { menuSpring, menuSpringSettle } from './menuSpring.ts'
-import { menuMorphDuration, sampleMenuMorph } from './menuMorphMotion.ts'
+import { menuSpring, menuSpringSettle } from '../../../../glass/dist/lens/menuSpring.js'
+import { menuMorphDuration, sampleMenuMorph } from '../../../../glass/dist/lens/menuMorphMotion.js'
 
 it('returns the analytic velocity of its displacement and holds before its delay', () => {
   const spring = { delay: 20, omega: 15, zeta: 0.7, velocity: 5 }

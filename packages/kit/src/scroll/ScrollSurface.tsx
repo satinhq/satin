@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from './nativeScroll.ts'
 import { SearchEnvironment } from '../search/SearchEnvironment.tsx'
 import { ExpandedNavigationTitle } from '../navigation/NavigationTitleSlots.tsx'
 import { observeToolbarMinimization } from '../navigation/toolbarMinimization.ts'
@@ -180,11 +181,6 @@ export const ScrollSurface = forwardRef<ScrollSurfaceHandle, ScrollSurfaceProps>
     const nested = useContext(NestedScrollContext)
     const listNavigation = useContext(ListNavigationContext)
     const chrome = useScreenContentNavigation()
-    // `undefined` until the surface has measured whether it starts the screen's content.
-    const [candidate, setCandidate] = useState<boolean>()
-    const preference: boolean | 'automatic' = ownsScreen
-      ? (primary ?? (axis === 'vertical' && !nested && candidate ? 'automatic' : false))
-      : false
     const isPrimary = useSyncExternalStore(
       registry.subscribe,
       () => registry.getPrimary()?.id === id,
@@ -360,12 +356,6 @@ export const ScrollSurface = forwardRef<ScrollSurfaceHandle, ScrollSurfaceProps>
       return element && tabActive ? installScrollPressOwnership(element, axis) : undefined
     }, [axis, tabActive])
 
-    useLayoutEffect(() => {
-      const element = elementRef.current
-      if (element && primary === undefined && axis === 'vertical' && !nested)
-        setCandidate(startsScreenContent(element))
-    }, [axis, nested, primary])
-
     // A List's layout margins follow its own width, as UIKit's do: a frame up to 402 pt wide insets
     // its inset-grouped cards 16 pt, a wider one 20 pt (iOS 27 native reference, Forms framed 300-440 pt).
     useLayoutEffect(() => {
@@ -394,16 +384,30 @@ export const ScrollSurface = forwardRef<ScrollSurfaceHandle, ScrollSurfaceProps>
       // Initial positioning precedes registration so an existing navigation
       // snapshot wins. Later restoration explicitly refreshes the reading anchor.
       if (positionOptions.current.defaultScrollAnchor === 'bottom') {
-        element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
+        setProgrammaticScrollTop(element, Math.max(0, element.scrollHeight - element.clientHeight))
       }
+      // Resolve automatic primary synchronously before registration so `registry.register()`
+      // elects primary and stamps `data-satin-primary="true"` in the first layout pass—before
+      // parent `RetainedTab` dispatches `satin:tab-activate`—preventing a fallback retarget
+      // that aborts the first backdrop capture on every newly mounted tab.
+      const resolvedPrimary: boolean | 'automatic' = ownsScreen
+        ? (primary ??
+          (axis === 'vertical' && !nested && startsScreenContent(element) ? 'automatic' : false))
+        : false
       return registry.register({
         axis,
         element,
         id,
-        primary: preference,
+        primary: resolvedPrimary,
         onRestore: () => controller.current?.adoptRestoredOffset(),
         followsEnd: () => controller.current?.followsEnd() ?? false,
-        captureReadingPosition: () => controller.current?.captureReadingPosition(),
+        // Only a vertical view with targets or position options has a reading-position
+        // controller. Any other view saves its live offset, or its snapshot would always be the
+        // top and the pop that uncovers its screen would scroll it there.
+        captureReadingPosition: () =>
+          controller.current
+            ? controller.current.captureReadingPosition()
+            : readScrollOffset(element),
         ownsScroll: () => controller.current?.ownsScroll() ?? false,
         canRestoreReadingPosition: () => controller.current?.canRestoreReadingPosition() ?? true,
         restoreReadingAnchor: anchor =>
@@ -417,7 +421,7 @@ export const ScrollSurface = forwardRef<ScrollSurfaceHandle, ScrollSurfaceProps>
             ],
         }),
       })
-    }, [axis, chain, id, preference, registry])
+    }, [axis, chain, id, nested, ownsScreen, primary, registry])
 
     useLayoutEffect(() => {
       if (axis !== 'vertical' || !positioning || !elementRef.current || !contentRef.current) return

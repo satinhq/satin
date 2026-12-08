@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
-import { lagMarks, setLagTrace } from './lagTrace.ts'
-import { planeCompositeUniforms } from './rasterUniforms.ts'
-import { traceCapture, traceResult, traceSourcePlane, traceSubmitted } from './sampleTrace.ts'
+import { lagMarks, setLagTrace } from '../../../../glass/dist/webgpu/lagTrace.js'
+import { planeCompositeUniforms } from '../../../../glass/dist/webgpu/rasterUniforms.js'
+import { traceCapture, traceResult, traceSourcePlane, traceSubmitted } from '../../../../glass/dist/webgpu/sampleTrace.js'
 
 afterEach(() => setLagTrace(false))
 

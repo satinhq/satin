@@ -7,7 +7,7 @@ import {
   clearKeyboardCarrierContent,
   clearKeyboardCarrierPose,
 } from '../../safe-area/keyboardCarrierGeometry.ts'
-import { sampleKeyboardTranslation } from '../../keyboard/translation.ts'
+import { sampleKeyboardTranslation } from '../../../../glass/dist/keyboard/translation.js'
 import { keyboardBackdrop, keyboardBackdropAnchor } from './keyboardBackdrop.ts'
 
 it('adds simultaneous keyboard and insertion travel on the same glass sampling clock', () => {

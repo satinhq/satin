@@ -252,6 +252,45 @@ it('updates inherited weight after an ancestor change but ignores transform-only
     expect(scheduled).toBeDefined()
     act(() => scheduled!(0))
     expect(container.querySelector('svg')?.getAttribute('data-satin-symbol-weight')).toBe('bold')
+    scheduled = undefined
+    computed.mockClear()
+
+    // High-frequency Satin scroll/glass custom properties, runtime attributes, and non-font
+    // transitionend events must not schedule O(symbol-count) style reads.
+    await act(async () => {
+      parent.style.setProperty('--satin-scroll-edge-strength', '0.5')
+      parent.style.setProperty('--satin-keyboard-offset-top', '-200px')
+      parent.setAttribute('data-satin-scroll-edge-visible', 'true')
+      parent.setAttribute('data-satin-section-header-pinned', 'true')
+      parent.setAttribute('data-satin-glass-presented', 'true')
+      const opacityEnd = new Event('transitionend', { bubbles: true })
+      Object.defineProperty(opacityEnd, 'propertyName', { value: 'opacity' })
+      parent.dispatchEvent(opacityEnd)
+      await Promise.resolve()
+    })
+    expect(computed).not.toHaveBeenCalled()
+    expect(scheduled).toBeUndefined()
+
+    // Font-bearing Satin custom properties (including future --satin-tab-*weight names, S2) still trigger updates.
+    fontWeight = '600'
+    await act(async () => {
+      parent.style.setProperty('--satin-tab-label-weight', '600')
+      await Promise.resolve()
+    })
+    expect(scheduled).toBeDefined()
+    act(() => scheduled!(0))
+    expect(container.querySelector('svg')?.getAttribute('data-satin-symbol-weight')).toBe(
+      'semibold',
+    )
+    scheduled = undefined
+    fontWeight = '700'
+    await act(async () => {
+      parent.style.setProperty('--satin-section-header-weight', '700')
+      await Promise.resolve()
+    })
+    expect(scheduled).toBeDefined()
+    act(() => scheduled!(0))
+    expect(container.querySelector('svg')?.getAttribute('data-satin-symbol-weight')).toBe('bold')
   } finally {
     computed.mockRestore()
     raf.mockRestore()

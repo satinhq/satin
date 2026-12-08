@@ -1,8 +1,8 @@
 import { openModal } from '../../modal/lifecycle.ts'
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { Backdrop, intersect } from './backdrop.ts'
-import { FrameGraph } from './frameGraph.ts'
+import { Backdrop, intersect } from '../../../../glass/dist/webgpu/backdrop.js'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
 import {
   backdropOwner,
   backdropExclusions,
@@ -10,8 +10,8 @@ import {
   discoverBackdropHosts,
   effectiveBackground,
 } from './backdropLayers.ts'
-import type { LayerDevice } from './layers.ts'
-import type { BackdropLayer } from '../worker/protocol.ts'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import type { BackdropLayer } from '../../../../glass/dist/worker/protocol.js'
 import { hold } from '../presentationFrame.ts'
 import { measureMirrorLayout } from '../lens/Scene.tsx'
 
@@ -440,4 +440,42 @@ it('keeps insertion pixels out of the composer and restores ordinary under-glass
   expect(b.under([0, 830, 440, 60])[0]?.clip).toEqual([0, 830, 440, 20])
   b.setKeyboard('chat', 'chat:1:front', { offsetY: 0 }, { x: 0, y: 0 })
   expect(b.under([0, 860, 440, 60])).toHaveLength(1)
+})
+
+it('uses live client viewport in backdropClip and discoverBackdropHosts while inner lags on Duo unfold/fold (REVIEW-10 M1)', () => {
+  const scene = html(`<div data-satin-screen-container data-satin-covered="false">
+    <div id="wide" data-satin-scroll="list"></div>
+    <div id="right-pane" data-satin-scroll="detail"></div>
+  </div>`)
+  const wide = scene.querySelector<HTMLElement>('#wide')!
+  const rightPane = scene.querySelector<HTMLElement>('#right-pane')!
+  box(wide, 0, 0, 867, 669)
+  box(rightPane, 500, 0, 367, 669)
+
+  // Unfold t=0: documentElement.client is 867x669 while window.inner still lags at 382x596.
+  vi.stubGlobal('innerWidth', 382)
+  vi.stubGlobal('innerHeight', 596)
+  const cwSpy = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(867)
+  const chSpy = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(669)
+  try {
+    // Right-hand pane past x=382 must stay visible (not culled by stale innerWidth).
+    expect(discoverBackdropHosts(scene).map(e => e.id)).toEqual(['wide', 'right-pane'])
+    // Wide plane must extend to the real unfolded right edge (far), not clip at 382.
+    const unfoldClip = backdropClip(wide)!
+    expect(unfoldClip[0]).toBe(-1e5)
+    expect(unfoldClip[0] + unfoldClip[2]).toBe(1e5)
+
+    // Fold t=0: client is 382x678 while inner still lags at 867x669.
+    vi.stubGlobal('innerWidth', 867)
+    vi.stubGlobal('innerHeight', 669)
+    cwSpy.mockReturnValue(382)
+    chSpy.mockReturnValue(678)
+    box(wide, 0, 0, 382, 678)
+    const foldClip = backdropClip(wide)!
+    // Must recognize the real folded right edge at x=382 and extend past it (far), not stop at 382.
+    expect(foldClip[0] + foldClip[2]).toBe(1e5)
+  } finally {
+    cwSpy.mockRestore()
+    chSpy.mockRestore()
+  }
 })

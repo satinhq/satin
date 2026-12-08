@@ -1,24 +1,24 @@
 import { contextMenuSeed } from '../menuTriggerGeometry.ts'
-import { MenuTouchLight } from '../lens/menuTouchLight.ts'
-import { GLASS_RENDERER_PROTOCOL } from '../rendererContract.ts'
+import { MenuTouchLight } from '../../../../glass/dist/lens/menuTouchLight.js'
+import { GLASS_RENDERER_PROTOCOL } from '../../../../glass/dist/rendererContract.js'
 import { expect, it, vi } from 'vitest'
-import { Backdrop } from './backdrop.ts'
-import { FrameGraph } from './frameGraph.ts'
-import { uncoveredSourceRows } from './captureBands.ts'
-import { WebGPURaster } from './raster.ts'
+import { Backdrop } from '../../../../glass/dist/webgpu/backdrop.js'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
+import { uncoveredSourceRows } from '../../../../glass/dist/webgpu/captureBands.js'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
 import {
   fieldRegionSpec,
   regionSpec,
   pressedRegionSpec,
   emergeRegionSpec,
   RegionScene,
-} from './regionScene.ts'
-import { Glass, type GlassRegion } from '../regions.ts'
-import type { LayerDevice } from './layers.ts'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
-import { presentationUniforms } from './presentationMaterial.ts'
-import { createSurfaceClipPath } from '../renderSpecs.ts'
-import { GLASS_MENU_MORPH } from '../lens/interactivePress.ts'
+} from '../../../../glass/dist/webgpu/regionScene.js'
+import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import { presentationUniforms } from '../../../../glass/dist/webgpu/presentationMaterial.js'
+import { createSurfaceClipPath } from '../../../../glass/dist/renderSpecs.js'
+import { GLASS_MENU_MORPH } from '../../../../glass/dist/lens/interactivePress.js'
 function installFixedPresenter(scene: RegionScene, raster: unknown, bitmap: ImageBitmap) {
   ;(scene as unknown as { presenters: Map<string, unknown> }).presenters.set('slot', {
     descriptor: {
@@ -540,7 +540,7 @@ it('moves a fixed region backdrop in the next frame instead of reinstalling and 
       setCovered: () => {},
       clear: () => {},
       draw: () => calls.push('draw'),
-      installRetained: () => calls.push('install'),
+      installRetained: () => void calls.push('install'),
       settled: async () => {
         calls.push('fence')
       },
@@ -588,6 +588,45 @@ it('moves a fixed region backdrop in the next frame instead of reinstalling and 
   scene.sample(0)
   expect(calls).toEqual(['origin:270', 'origin:310', 'draw'])
   expect(scene.active).toBe(false)
+})
+
+it('takes a new root capture of the same size without reinstalling or fencing its presenters', async () => {
+  const owner = { liveDevice: undefined, subscribe: () => () => {} } as unknown as LayerDevice
+  const scene = await initializedScene(owner),
+    fixed = { ...region, layer: { id: 'fixed', depth: 0, attachment: { kind: 'fixed' as const } } }
+  const bitmap = { width: 440, height: 956, close: vi.fn() } as unknown as ImageBitmap
+  FrameGraph.for(owner).image('production:1:front', bitmap)
+  const calls: string[] = []
+  const raster = {
+    spec: { sampleWidth: 140, sampleHeight: 100 },
+    setCovered: () => {},
+    clear: () => {},
+    draw: () => calls.push('draw'),
+    // A capture of the same source at the same size: the raster only swaps its texture.
+    installRetained: () => {
+      calls.push('install')
+      return true
+    },
+    settled: async () => {
+      calls.push('fence')
+    },
+    setSourceOrigin: () => {},
+    setViewportOrigin: () => {},
+    backdropStale: () => false,
+  }
+  installFixedPresenter(scene, raster, bitmap)
+  await scene.shareSource(rootBackdrop(1), bitmap, 'production:1:front')
+  await scene.request({
+    type: 'scene',
+    snapshot: { revision: 1, layers: [fixed.layer], regions: [fixed], scrolls: [] },
+  })
+  calls.length = 0
+  // A list window moved: the root backdrop is a new capture of the same size.
+  const moved = { width: 440, height: 956, close: vi.fn() } as unknown as ImageBitmap
+  FrameGraph.for(owner).image('production:2:front', moved)
+  await scene.shareSource(rootBackdrop(2), moved, 'production:2:front')
+  // Drawn at once, before the transaction is acknowledged, and not fenced.
+  expect(calls).toEqual(['install', 'draw'])
 })
 
 it("draws a submenu platter in the menu's material over the menu's dim", () => {
@@ -1024,7 +1063,7 @@ it('submits a released prewarm before acknowledging an unchanged scene key', asy
 })
 
 it('draws the menu as a two-member field and hands its rows to the page only once settled', async () => {
-  const events: import('../rendererContract.ts').GlassRegionEvent[] = []
+  const events: import('../../../../glass/dist/rendererContract.js').GlassRegionEvent[] = []
   const scene = await initializedScene({} as LayerDevice, event => events.push(event))
   const panel = {
     ...region,
@@ -1065,10 +1104,47 @@ it('draws the menu as a two-member field and hands its rows to the page only onc
   expect(events).toHaveLength(1)
 })
 
+it('hands fully painted, aligned rows to the live menu before the opening spring settles', async () => {
+  const events: import('../../../../glass/dist/rendererContract.js').GlassRegionEvent[] = []
+  const scene = await initializedScene({} as LayerDevice, event => events.push(event))
+  const panel = {
+    ...region,
+    layer: { id: 'fixed', depth: 0, attachment: { kind: 'fixed' as const } },
+    frame: { x: 597, y: 0, width: 250, height: 62 },
+    emerge: {
+      from: { x: 803, y: 0, width: 44, height: 44, radius: 22 },
+      idiom: 'phone' as const,
+      generation: 1,
+      ready: true,
+      ink: {
+        atlas: { width: 230, height: 42 },
+        rows: {
+          source: { x: 0, y: 0, width: 230, height: 42 },
+          frame: { x: 607, y: 10, width: 230, height: 42 },
+        },
+      },
+    },
+  }
+  await scene.request({
+    type: 'scene',
+    snapshot: { revision: 1, layers: [panel.layer], regions: [panel], scrolls: [] },
+  })
+  installFixedPresenter(scene, { spec: {}, updateSpec() {}, draw() {} }, {} as ImageBitmap)
+  const at = performance.timeOrigin + performance.now()
+  scene.sample(at)
+  scene.sample(at + 250)
+  expect(events).toEqual([])
+  scene.sample(at + 600)
+  scene.sample(at + 620)
+  expect(events).toEqual([
+    { type: 'emerge-ink', regionId: 'card', generation: 1, phase: 'open-settled' },
+  ])
+})
+
 it.each([false, true])(
   'freezes a lost return source and settles after reopen, stale fade=%s',
   async staleFade => {
-    const events: import('../rendererContract.ts').GlassRegionEvent[] = []
+    const events: import('../../../../glass/dist/rendererContract.js').GlassRegionEvent[] = []
     const scene = await initializedScene({} as LayerDevice, event => events.push(event))
     const panel = {
       ...region,
@@ -1370,14 +1446,21 @@ it.each([0, 1, 2])(
       raster,
     })
     const pressScene = scene as unknown as {
+      fields: Map<string, unknown>
       presentMotion(
         id: string,
-        state: { motion: object; press: { amount: number }; downAt?: number },
+        state: {
+          motion: object
+          press: { amount: number; copy(): { sample(at: number): number } }
+          downAt?: number
+        },
+        at?: number,
       ): void
     }
     pressScene.presentMotion(members[pressedIndex]!.id, {
       motion: {},
-      press: { amount: 1 },
+      // Fully grown (the renderer draws growth from a copy of the press at presentation time).
+      press: { amount: 1, copy: () => ({ sample: () => 1 }) },
       downAt: performance.timeOrigin + performance.now() - 60,
     })
     expect(raster.updateSpec).toHaveBeenCalledOnce()
@@ -1404,6 +1487,27 @@ it.each([0, 1, 2])(
     for (const [index, member] of held.shape.members!.entries()) {
       expect(member.halfWidth).toBe(index === pressedIndex ? (index === 1 ? 32 : 38) : 30)
     }
+
+    // The centres coincide at the start of a split. Releasing a member during that
+    // split must retain the spring pose, even when the press is the last draw this frame.
+    const start = performance.timeOrigin + performance.now()
+    const joined = held.shape.members!.map(member => ({ ...member, centerX: 120 }))
+    pressScene.fields.set('slot', {
+      start,
+      from: { ...held, shape: { ...held.shape, first: joined[0], members: joined } },
+      to: held,
+      velocity: [],
+      memberIds: members.map(member => member.id),
+    })
+    pressScene.presentMotion(
+      members[pressedIndex]!.id,
+      { motion: {}, press: { amount: 0, copy: () => ({ sample: () => 0 }) } },
+      start + 30,
+    )
+    const splitting = raster.updateSpec.mock.calls.at(-1)![0] as SurfaceRenderSpec
+    const left = splitting.shape.members![0]!.centerX
+    expect(left).toBeGreaterThan(held.shape.members![0]!.centerX)
+    expect(left).toBeLessThan(120)
   },
 )
 
@@ -1531,7 +1635,7 @@ it('keeps late preview-source glass on the same clock as an already-presented bu
 
 it('keeps each glass member at its own position when the field declaration order changes', async () => {
   const owner = { liveDevice: undefined, subscribe: () => () => {} } as unknown as LayerDevice
-  const events: import('../rendererContract.ts').GlassRegionEvent[] = []
+  const events: import('../../../../glass/dist/rendererContract.js').GlassRegionEvent[] = []
   const scene = await initializedScene(owner, event => events.push(event))
   const members = [0, 1].map(index => ({
     ...region,
@@ -1646,6 +1750,41 @@ it('keeps each glass member at its own position when the field declaration order
     clock.mockReturnValue(at + 100)
     scene.sample(performance.timeOrigin + at + 100)
     const moving = raster.spec.shape.members!.map(member => member.centerX)
+    // A material update during this Satin container spring must not change its clock or motion.
+    const fieldState = (
+      scene as unknown as {
+        fields: Map<
+          string,
+          { start: number; from: SurfaceRenderSpec; to: SurfaceRenderSpec; velocity: unknown }
+        >
+      }
+    ).fields
+    const spring = fieldState.get('slot')!
+    const preserved = structuredClone({
+      start: spring.start,
+      from: spring.from,
+      velocity: spring.velocity,
+      shape: spring.to.shape,
+    })
+    const tint = [0.2, 0.3, 0.4, 0.5] as const
+    const tinted = moved.map(member => ({ ...member, material: Glass.regular.tint(tint).material }))
+    const beforeMaterial = raster.spec.shape
+    await scene.request({ type: 'scene', snapshot: snapshot(4, tinted) })
+    expect(raster.spec.shape).toEqual(beforeMaterial)
+    expect(fieldState.get('slot')).toBe(spring)
+    expect({
+      start: spring.start,
+      from: spring.from,
+      velocity: spring.velocity,
+      shape: spring.to.shape,
+    }).toEqual(preserved)
+    scene.sample(performance.timeOrigin + at + 100)
+    expect(raster.spec.shape).toEqual(beforeMaterial)
+    expect(raster.spec.tint).toEqual(tint)
+    // Later spring samples must retain the latest tint too.
+    scene.sample(performance.timeOrigin + at + 101)
+    expect(raster.spec.tint).toEqual(tint)
+    scene.sample(performance.timeOrigin + at + 100)
     const added = { ...members[0]!, id: 'new-member', frame: { ...members[0]!.frame, x: 220 } }
     await scene.request({
       type: 'update-presenter',
@@ -1823,7 +1962,7 @@ it.each(['sheet', 'accessory'] as const)(
         setViewport: () => {},
         clear: () => {},
         draw: () => calls.push('draw'),
-        installRetained: () => calls.push('install'),
+        installRetained: () => void calls.push('install'),
         settled: async () => {
           calls.push('fence')
         },
@@ -1927,6 +2066,24 @@ it.each(['sheet', 'accessory'] as const)(
     expect(ready).toMatchObject({ presented: ['card'] })
   },
 )
+
+it('holds a direct viewport update between a backdrop upload and its matching scene', async () => {
+  const owner = { liveDevice: undefined, subscribe: () => () => {} } as unknown as LayerDevice
+  const scene = await initializedScene(owner)
+  const raster = { setViewport: vi.fn(), backdropStale: () => true, draw: vi.fn() }
+  installFixedPresenter(scene, raster, {} as ImageBitmap)
+  const update = {
+    type: 'presenter-viewport' as const,
+    id: 'slot',
+    viewport: { x: 100, y: 50, scaleX: 1, scaleY: 1 },
+  }
+  await scene.request(update)
+  expect(raster.draw).toHaveBeenCalledTimes(1)
+  scene.beginSourceChange(2)
+  await scene.request({ ...update, viewport: { ...update.viewport, x: 200 } })
+  expect(raster.draw).toHaveBeenCalledTimes(1)
+  expect(raster.setViewport).toHaveBeenCalledTimes(1)
+})
 
 it('keeps a submitted old scene parked until the navigation source and matching scene commit', async () => {
   const owner = { liveDevice: undefined, subscribe: () => () => {} } as unknown as LayerDevice
@@ -2406,7 +2563,7 @@ it('replaces a zoom-route presenter without carrying its old atlas route into th
     presenters: Map<
       string,
       {
-        descriptor: import('../rendererContract.ts').GlassPresenter
+        descriptor: import('../../../../glass/dist/rendererContract.js').GlassPresenter
         raster?: unknown
         zoomRoute?: number
       }
@@ -2486,7 +2643,10 @@ it('receipts the drawn endpoint independently of member epochs and freezes the r
   }
   installFixedPresenter(scene, raster, bitmap)
   const internals = scene as unknown as {
-    presenters: Map<string, { descriptor: import('../rendererContract.ts').GlassPresenter }>
+    presenters: Map<
+      string,
+      { descriptor: import('../../../../glass/dist/rendererContract.js').GlassPresenter }
+    >
   }
   const previous = internals.presenters.get('slot')!
   previous.descriptor = { ...previous.descriptor, regionIds: ['card', 'other'] }
@@ -2542,7 +2702,10 @@ it('never reallocates or draws a retiring member on gated resume and releases pa
   const state = scene as unknown as {
     presenters: Map<
       string,
-      { descriptor: import('../rendererContract.ts').GlassPresenter; parked?: boolean }
+      {
+        descriptor: import('../../../../glass/dist/rendererContract.js').GlassPresenter
+        parked?: boolean
+      }
     >
     presentationReceipt(): unknown
   }

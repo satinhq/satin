@@ -4,7 +4,7 @@ Search by Satin export name. Each entry describes its behavior and limits and li
 
 Generated from package declarations and reviewed behavior metadata. Run `pnpm --filter @satinhq/kit api:write` after building. Signature, export and source changes invalidate this reference; changes to behavior descriptions require review.
 
-Coverage: 951 named exports across 9 declaration entry points. 159 exports have reviewed behavior metadata. 792 type and integration declarations are identified separately in the behavior review inventory. CSS is a stylesheet, not a named export.
+Coverage: 952 named exports across 9 declaration entry points. 160 exports have reviewed behavior metadata. 792 type and integration declarations are identified separately in the behavior review inventory. CSS is a stylesheet, not a named export.
 
 An API description establishes the supported contract. It does not certify pixels, motion, touch or installed-app lifecycle behavior. Experimental entry points remain experimental. An empty Limits cell means there are no limits beyond what the declaration states.
 
@@ -82,7 +82,7 @@ Components, hooks and types for building the app.
 | [`defineApp`](../public/definition.d.ts) | Declares app identity, install metadata and capabilities once. Pass the result to `runApp` and to the `@satinhq/kit/vite` plugin. Everything not given is defaulted and the whole definition is validated, so a bad id or icon fails at build time rather than after install. | One app root per page, for iPhone and iPad WebKit. There are no multiple windows. | app manifest; app config |
 | [`defineDatabase`](../data/database.d.ts) | Opens the app's local database, stored in IndexedDB. Each collection becomes a property of the result. Bump `version` with a migration whenever the schema changes. Export and import are built in, so offer them to the user. | Data lives in IndexedDB on this device. The browser may evict it, and writes can fail. | local database; offline storage; IndexedDB |
 | [`defineFileStore`](../data/file-store.d.ts) | Opens a file store with immutable payloads and store-owned reader leases. | Requires OPFS; without Web Locks only one window is supported. get copies files up to 8 MiB; larger gets and imperative URLs stay pinned until document teardown or close. useFileURL owns and releases its preview pin across revisions and unmount; do not escape its URL lifetime. Imperative revoke only revokes the URL. Visible stores retry retired payload collection, and persisted pageshow re-acquires read pins. Consume or cancel streams, and revoke imperative URL handles. File and database changes are separate transactions; references are plain IDs. Persistence is a request, and local files still need backups. |  |
-| [`defineNamespace`](../motion/matchedGeometry.d.ts) | A namespace declared once at module scope, for views that share no parent component: a `MatchedTransitionSource` in one route and the screen it zooms into in another. Inside one component, use `useNamespace()`. | Pushed screens only; sheets and full-screen covers do not zoom. The source must be on screen, or the push slides. A downward dismiss must start within about 27 degrees of vertical. |  |
+| [`defineNamespace`](../../../glass/dist/namespace.d.ts) | A namespace declared once at module scope, for views that share no parent component: a `MatchedTransitionSource` in one route and the screen it zooms into in another. Inside one component, use `useNamespace()`. | Pushed screens only; sheets and full-screen covers do not zoom. The source must be on screen, or the push slides. A downward dismiss must start within about 27 degrees of vertical. |  |
 | [`defineNavigation`](../public/structure.d.ts) | Declares the app's primary tabs or its single stack before anything renders, so every stack and tab id exists (and is typed) from the first frame. Pass the result to `runApp`; `TabView`, `Tab` and `NavigationStack` then render it. Components may freely wrap those views. | One app root per page, for iPhone and iPad WebKit. There are no multiple windows. |  |
 | [`defineResource`](../data/resource.d.ts) | Define one keyed memory resource shared by screens. Loads survive screen cover/unmount; useResource reads retained content on its first render and revalidates stale content. The loader owns transport, validation and HTTP cache policy. Satin never persists values. | No automatic persistence, transport or background execution. Include account identity in keys and clear resources on sign-out. Cold, unseeded reads still need loading UI. |  |
 | [`defineRoutes`](../public/routes.d.ts) | Declares every destination once. The same schema types `useNavigation` and `NavigationLink`, validates restored paths and checks notification deep links, so a route id or param is never a free-form string. | Navigation does not use browser history. Route params must match the declared schema. | router; routes; deep links |
@@ -118,14 +118,14 @@ Components, hooks and types for building the app.
 | [`GeometryReader`](../content/layout.d.ts) | Fills the space it is offered and calls its children with that size. Its content renders once the first measurement is in. | Inside a scroll view, give it a definite height. The proxy reports no safe-area insets. | measure size |
 | [`GeometryReaderProps`](../content/layout.d.ts) | A `GeometryReader`'s render function, plus plain div attributes. |  |  |
 | [`GeometrySize`](../content/layout.d.ts) | A width and height in points. |  |  |
-| [`Glass`](../public/glassValue.d.ts) | The glass material for a `GlassEffect`. Start from `Glass.regular` or `Glass.clear` and refine it with a tint or `interactive()`; each call returns a new value. | If WebGPU fails for good, release builds fall back to a blur-and-tint material unless strict glass is on; development builds report the failure. |  |
+| [`Glass`](../../../glass/dist/public/glassValue.d.ts) | The glass material for a `GlassEffect`. Start from `Glass.regular` or `Glass.clear` and refine it with a tint or `interactive()`; each call returns a new value. | If WebGPU fails for good, release builds fall back to a blur-and-tint material unless strict glass is on; development builds report the failure. |  |
 | [`GlassEffect`](../public/glass.d.ts) | Draws glass behind its content in the given shape, a capsule by default. Inside a `GlassEffectContainer`, effects with ids morph into one another. | If WebGPU fails for good, release builds fall back to a blur-and-tint material unless strict glass is on; development builds report the failure. | glass; refraction |
 | [`GlassEffectContainer`](../glass/GlassEffect.d.ts) | Groups nearby glass effects so they render together and blend or morph into one another. `spacing`, 20 pt by default, sets how close effects must be to merge. | If WebGPU fails for good, release builds fall back to a blur-and-tint material unless strict glass is on; development builds report the failure. | glass morph; glass group |
 | [`GlassEffectProps`](../public/glass.d.ts) | The glass material and shape, plus the namespace and id that let effects morph into each other. Plain div attributes also apply. |  |  |
-| [`GlassError`](../glass/errors.d.ts) | One glass renderer failure: its code, message, the stage it happened in and when. |  |  |
-| [`GlassErrorCode`](../glass/errors.d.ts) | Why the glass renderer failed, such as `gpu-unavailable` or `device-lost`. Releases can recover with fallback; development only tolerates missing startup capability. |  |  |
+| [`GlassError`](../../../glass/dist/errors.d.ts) | One glass renderer failure: its code, message, the stage it happened in and when. |  |  |
+| [`GlassErrorCode`](../../../glass/dist/errors.d.ts) | Why the glass renderer failed, such as `gpu-unavailable` or `device-lost`. Releases can recover with fallback; development only tolerates missing startup capability. |  |  |
 | [`GlassShape`](../public/glass.d.ts) | The outline of a glass effect: `capsule`, `circle` or a rounded rectangle with a corner radius in points. |  |  |
-| [`GlassTint`](../glass/regions.d.ts) | A glass tint as red, green, blue and alpha channels from 0 to 1. `Glass.tintRGBA` rejects values outside that range. |  |  |
+| [`GlassTint`](../../../glass/dist/regions.d.ts) | A glass tint as red, green, blue and alpha channels from 0 to 1. `Glass.tintRGBA` rejects values outside that range. |  |  |
 | [`GridItem`](../content/content.d.ts) | Makes grid tracks for `LazyVGrid` and `LazyHGrid`: `fixed`, `flexible` or `adaptive`. Each call validates its options and throws a `RangeError` for bad bounds or spacing. | Every child renders at once; there is no virtualization. An adaptive track must be the only track, and there is no Grid or GridRow. |  |
 | [`GridItemOptions`](../content/content.d.ts) | Options every grid track takes. `spacing` is the gap after this track; `alignment` places content within each cell. |  |  |
 | [`GridItemValue`](../content/content.d.ts) | A validated grid track. Make one with `GridItem.fixed`, `.flexible` or `.adaptive`. |  |  |
@@ -181,7 +181,7 @@ Components, hooks and types for building the app.
 | [`MenuProps`](../public/actions.d.ts) | A menu's label and its actions. |  |  |
 | [`MenuTriggerProps`](../glass/menuPresenter.d.ts) | The props a custom `Menu` trigger receives. Forward all of them to the element that opens the menu. |  |  |
 | [`moving`](../list-form/offsets.d.ts) | Returns a new array: the elements at `fromOffsets` move, in their original order, to just before the element that was at `toOffset`. Pass it exactly what `ForEach`'s `onMove` reports. `toOffset` counts positions in the original array: moving the first of three rows below the second reports `toOffset` 2, not 1. Use `items.length` to move to the end. | Each returns a new array; store the result in state to update the rows. | reorder rows |
-| [`NamespaceID`](../motion/matchedGeometry.d.ts) | A scope for matched-geometry ids. Two views match only if they share an id and a namespace. |  |  |
+| [`NamespaceID`](../../../glass/dist/namespace.d.ts) | A scope for matched-geometry ids. Two views match only if they share an id and a namespace. |  |  |
 | [`Navigation`](../public/runtime.d.ts) | The actions `useNavigation` returns: `push`, `replace`, `pop`, `popToRoot` and `showAcknowledgements`, typed against the routes. |  |  |
 | [`NavigationArguments`](../public/runtime.d.ts) | The typed parameter tuple accepted by push and replace. |  |  |
 | [`NavigationBackButtonBehavior`](../navigation/types.d.ts) | Whether a pushed screen shows its back button. `automatic` shows it; `hidden` removes it. |  |  |
@@ -333,12 +333,13 @@ Components, hooks and types for building the app.
 | [`systemColor`](../public/colors.d.ts) | Returns a system colour as a CSS colour that follows light and dark appearance. | Values match iOS 27 at normal contrast. Increased contrast and Display P3 are not supported. Semantic label colours and layered secondary or tertiary text can differ slightly from iOS. |  |
 | [`SystemColorName`](../public/colors.d.ts) | The names of the iOS system colours. Each has a light and a dark value. Plain CSS colours work too. |  |  |
 | [`Tab`](../public/runtime.d.ts) | Renders one declared tab inside a `TabView`. Its id, label and root stack come from `defineNavigation`. | Only the declared tab styles exist. Desktop browsers are not supported. |  |
+| [`TabBarMinimizeBehavior`](../tabs/tabMinimization.d.ts) | When the bottom tab bar minimizes. `automatic` (the default) uses the platform's default: the bar stays expanded. `never` keeps it expanded too. `onScrollDown` shrinks it to the selected tab after 64 pt of downward travel in one touch scroll; tapping that tab brings the full bar back. | Only the bottom tab bar minimizes; the iPad top tab bar and the sidebar never do. Scrolling back up does not restore a minimized bar; tapping it does. |  |
 | [`TabDeclaration`](../public/structure.d.ts) | One tab in `defineNavigation`: its id, label, symbol or icon, and the root of its stack. |  |  |
 | [`TabId`](../public/structure.d.ts) | The union of a navigation declaration's tab ids. |  |  |
 | [`TabProps`](../public/runtime.d.ts) | Names the declared tab to render. |  |  |
 | [`TabSection`](../tabs/TabSection.d.ts) | Groups `Tab`s under a collapsible header in the `TabView` sidebar. It adds no navigator of its own. | Only sidebarOnly placement exists: no automatic sections in the top bar, no tab customization and no section header actions. Expansion lasts while the TabView is mounted. With no sidebar, a sidebar-only selection shows the first primary tab. |  |
 | [`TabSectionProps`](../tabs/TabSection.d.ts) | A sidebar group's title, optional id and placement, and its `Tab` children. |  |  |
-| [`TabView`](../public/runtime.d.ts) | Renders the tabs from `defineNavigation`. Each tab keeps its own stack, and the selected tab is restored with the scene. Pass `selection` and `onSelectionChange` to control it; a controlled tab press only requests the change. | Only the declared tab styles exist. Desktop browsers are not supported. There is no minimize behavior or placement hook yet, and the collapse into the tab bar is incomplete. | tab bar; tabs |
+| [`TabView`](../public/runtime.d.ts) | Renders the tabs from `defineNavigation`. Each tab keeps its own stack, and the selected tab is restored with the scene. Pass `selection` and `onSelectionChange` to control it; a controlled tab press only requests the change and may call `onSelectionChange` again with the same id when a starved switch is promoted. | Only the declared tab styles exist. Desktop browsers are not supported. There is no accessory placement hook yet, and the accessory does not yet collapse into a minimized tab bar. | tab bar; tabs |
 | [`TabViewProps`](../public/runtime.d.ts) | TabView's selection binding and bar behaviour; its tabs come from `defineNavigation`. |  |  |
 | [`TaskAction`](../tasks/useTask.d.ts) | The work `useTask` runs: pass `signal` to fetches and publish state through `commit`. |  |  |
 | [`TaskCommit`](../tasks/useTask.d.ts) | Publish synchronous state updates only while this invocation is current. |  |  |
@@ -386,7 +387,7 @@ Components, hooks and types for building the app.
 | [`useIsSearching`](../search/SearchEnvironment.d.ts) | Whether the enclosing searchable screen is in search mode, including after submission. | The app supplies actual search results and recent queries. Submission dismisses the keyboard without exiting search. Scoped phone fields stay in the drawer. Minimized search-button behavior and exact installed-runtime timing remain under qualification; do not replace the framework field with an app-owned keyboard accessory. |  |
 | [`useKeyboardMetrics`](../public/keyboard.d.ts) | Returns the keyboard's geometry in points and re-renders as it changes. `expectedHeight` is the keyboard height to plan for before the keyboard has shown. | It reads the keyboard; it cannot change the keyboard or add a separate keyboard lifecycle. | keyboard height |
 | [`useMediaPlayer`](../media/react.d.ts) | Returns the app's audio player: its commands and its live state. The system's Lock Screen media controls drive the same player. Audio only; there is no video playback. | Audio only, with no video player and no background playback beyond what WebKit allows. Playback depends on WebKit codec support and a server that serves byte ranges. | audio player; music player |
-| [`useNamespace`](../motion/matchedGeometry.d.ts) | Returns a namespace that stays the same for the life of the component. Pass it to `MatchedGeometryEffect` and `MatchedTransitionSource`. | Matches frames only, around the centre. Corner radius scales with the frame during the flight instead of staying fixed. A non-source view does not follow its source outside an animation. Glass does not travel with a removed view. |  |
+| [`useNamespace`](../../../glass/dist/namespace.d.ts) | Returns a namespace that stays the same for the life of the component. Pass it to `MatchedGeometryEffect` and `MatchedTransitionSource`. | Matches frames only, around the centre. Corner radius scales with the frame during the flight instead of staying fixed. A non-source view does not follow its source outside an animation. Glass does not travel with a removed view. |  |
 | [`useNavigation`](../public/runtime.d.ts) | Returns the enclosing stack's navigation actions, typed against the registered routes. A wrong route id or a missing param is a compile error. | Navigation does not use browser history. Route params must match the declared schema. |  |
 | [`useNotifications`](../public/environment.d.ts) | The app's notification permission and badge. Call `requestAuthorization` from a user gesture, after explaining why (see `NotificationPermissionExplainer`). Without `runApp`'s `notifications` option the status is `unsupported`. | Permission requires the app to be installed on the Home Screen. Local scheduled notifications are unavailable; schedule them from your own authenticated server. | push notifications; badge |
 | [`useOpenURL`](../web/openURL.d.ts) | Returns a function that opens a URL from an action. App URLs that match a registered route navigate inside the app; other URLs go to the browser. | You cannot force the external browser. A dispatched URL is not a loaded page. Cross-origin or blocked frames report unverified, and only same-origin frames can be reloaded or stopped. | open link; open URL |
@@ -484,20 +485,20 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`AnyScreenDefinition`](../navigation/types.d.ts) |  |  |  |
 | [`AppDefinition`](../app/definition.d.ts) | A validated app definition, returned by `defineApp`. Pass it to `runApp` and to the Vite plugin. |  |  |
 | [`AppDeploymentInput`](../app/definition.d.ts) | Resolved app deployment fields, including local or server connectivity. |  |  |
-| [`Appearance`](../glass/lens/theme.d.ts) |  |  |  |
+| [`Appearance`](../../../glass/dist/lens/theme.d.ts) |  |  |  |
 | [`AppearanceEvent`](../app/appearanceStore.d.ts) | One entry in the appearance diagnostics log: what happened and the appearance seen then. |  |  |
 | [`AppShellBuildState`](../sw/registerAppShell.d.ts) |  |  |  |
 | [`AxisLayoutClass`](../layout/layoutClass.d.ts) |  |  |  |
 | [`bindMenuGestures`](../menu/menuGesture.d.ts) | One pointer owns a menu session, including the trigger-to-panel handoff. Native buttons retain their click/keyboard/assistive activation path. Hosts must declare touch-action:none on these gesture owners, never the document. |  |  |
 | [`BitmapBackdropMode`](../glass/lens/bitmapBackdrop.d.ts) | Measurement fixtures share a decoded bitmap between DOM and GPU sources. |  |  |
-| [`blendMenuFrames`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`BridgeMode`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`blendMenuFrames`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`BridgeMode`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`ButtonRow`](../list-form/ListForm.d.ts) |  |  |  |
 | [`cancelStackTransition`](../navigation/stack.d.ts) |  |  |  |
-| [`CapsuleShape`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`CapsuleShape`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`Choice`](../list-form/ListForm.d.ts) | One option of a `Picker`. |  |  |
 | [`Chrome`](../root/SatinRoot.d.ts) | Re-enters app-chrome policy inside a Selectable region. |  |  |
-| [`ChromeBandSpec`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`ChromeBandSpec`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`clampStepper`](../list-form/state.d.ts) |  |  |  |
 | [`collection`](../data/database.d.ts) | Declares a collection of records keyed by one unique string field. The curried form, `collection<Note>()({ key, indexes })`, infers index names. |  |  |
 | [`Collection`](../data/database.d.ts) | One collection of a database (`db.notes`). Once loaded, writes publish to memory at once, so `useQuery` sees them immediately; the returned promise settles after the durable commit. |  |  |
@@ -515,17 +516,17 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`CreateNavigatorOptions`](../navigation/store.d.ts) |  |  |  |
 | [`createPushNotifications`](../push/notifications.d.ts) | Create once outside React. Only enable() requests permission, synchronously from a gesture. |  |  |
 | [`createPushRelayAdapter`](../push/notifications.d.ts) | Obtain a user-scoped token at runtime. Never bundle the relay sender token. |  |  |
-| [`createRenderSpecs`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`createRenderSpecs`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`createRouteCodec`](../navigation/routeCodec.d.ts) | Each route is independently versioned so updates keep the deepest valid ancestor. |  |  |
 | [`createSceneRestoration`](../restoration/scene.d.ts) |  |  |  |
 | [`createScreenRegistry`](../navigation/registry.d.ts) |  |  |  |
-| [`createSurfaceClipPath`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`createSurfaceClipPath`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`decodePushRoute`](../push/routes.d.ts) |  |  |  |
 | [`defineApp`](../app/definition.d.ts) | Validates a full app definition and fills in its defaults. `defineApp` uses it; lab fixtures call it directly. |  | app manifest; app config |
 | [`defineDatabase`](../data/database.d.ts) | Opens the app's local database, stored in IndexedDB. Each collection becomes a property of the result. Bump `version` with a migration whenever the schema changes. Export and import are built in, so offer them to the user. |  | local database; offline storage; IndexedDB |
 | [`defineScreen`](../navigation/registry.d.ts) |  |  |  |
 | [`DetailList`](../navigation/DetailList.d.ts) | A grouped list of rows for a split view's detail column at regular width. |  |  |
-| [`DirectCanvasElements`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`DirectCanvasElements`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`DisclosureIndicator`](../settings/DisclosureIndicator.d.ts) | Framework7 disclosure artwork; framework layout still owns the row aperture. |  |  |
 | [`DisclosureIndicatorProps`](../settings/DisclosureIndicator.d.ts) | Props for `DisclosureIndicator`. |  |  |
 | [`dismissKeyboard`](../keyboard/adapter.d.ts) |  |  |  |
@@ -537,7 +538,7 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`encodePushRoute`](../push/routes.d.ts) |  |  |  |
 | [`EntryTransition`](../navigation/types.d.ts) |  |  |  |
 | [`estimateStorage`](../data/database.d.ts) | The app's storage usage and quota in bytes, when WebKit reports them. |  |  |
-| [`evaluateTemporalSpline`](../glass/lens/liquidMotion.d.ts) |  |  |  |
+| [`evaluateTemporalSpline`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
 | [`ExperimentalDrawer`](../drawer/ExperimentalDrawer.d.ts) |  |  |  |
 | [`ExperimentalDrawerHandle`](../drawer/drawerHandle.d.ts) |  |  |  |
 | [`ExperimentalDrawerProps`](../drawer/ExperimentalDrawer.d.ts) | Props for `ExperimentalDrawer`. |  |  |
@@ -545,138 +546,138 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`ExperimentalThreePaneProps`](../drawer/ExperimentalThreePane.d.ts) | Props for `ExperimentalThreePane`. |  |  |
 | [`ExportDocument`](../data/database.d.ts) | The JSON document `exportJSON` writes and `importJSON` reads. |  |  |
 | [`finishStackTransition`](../navigation/stack.d.ts) |  |  |  |
-| [`getGlassErrors`](../glass/errors.d.ts) |  |  |  |
-| [`Glass`](../glass/regions.d.ts) | Immutable glass material values. RGBA channels use the range 0...1. |  |  |
-| [`GLASS_BAR_EDGE_HIGHLIGHT_ALPHA`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_BAR_HEIGHT_PX`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_BAR_SHADOW_ALPHA`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_CIRCLE_INLINE_INSET_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_CIRCLE_SIZE_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_CIRCLE_TOP_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_CLEAR_BRIGHTNESS`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_CLEAR_SATURATION`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_CLEAR_TINT_ALPHA`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_CONTROL_SIZE_PX`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_DOCK_BOTTOM_GAP_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_DOCK_HEIGHT_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_DOCK_RADIUS_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_DOCK_SIDE_INSET_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_DOCK_WIDTH_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_OVERSCAN_X_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_OVERSCAN_Y_PX`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`GLASS_REGION_LIMIT`](../glass/regions.d.ts) | Provisional allocation guard, not a measured device performance promise. Two 440×894 sheets at 3× with 20pt sample margins need 8,069,760 pixels. The 12M guard permits that stack plus chrome; it is not a memory benchmark. |  |  |
-| [`GLASS_REGION_PIXEL_LIMIT`](../glass/regions.d.ts) |  |  |  |
-| [`GLASS_REGULAR_BRIGHTNESS`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_REGULAR_SATURATION`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_REGULAR_TINT_ALPHA`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_SELECTION_DURATION_MS`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_SELECTION_EASING`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_TAB_BAR_BOTTOM_GAP_PX`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_TAB_BAR_HEIGHT_PX`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_TAB_BAR_INLINE_INSET_PX`](../glass/tokens.d.ts) |  |  |  |
-| [`GLASS_TINT_RGB`](../glass/tokens.d.ts) |  |  |  |
-| [`GlassAccessibilityPreferences`](../glass/capability.d.ts) |  |  |  |
+| [`getGlassErrors`](../../../glass/dist/errors.d.ts) |  |  |  |
+| [`Glass`](../../../glass/dist/regions.d.ts) | Immutable glass material values. RGBA channels use the range 0...1. |  |  |
+| [`GLASS_BAR_EDGE_HIGHLIGHT_ALPHA`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_BAR_HEIGHT_PX`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_BAR_SHADOW_ALPHA`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_CIRCLE_INLINE_INSET_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_CIRCLE_SIZE_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_CIRCLE_TOP_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_CLEAR_BRIGHTNESS`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_CLEAR_SATURATION`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_CLEAR_TINT_ALPHA`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_CONTROL_SIZE_PX`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_DOCK_BOTTOM_GAP_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_DOCK_HEIGHT_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_DOCK_MAX_WIDTH_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_DOCK_RADIUS_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_DOCK_SIDE_INSET_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_OVERSCAN_X_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_OVERSCAN_Y_PX`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`GLASS_REGION_LIMIT`](../../../glass/dist/regions.d.ts) | Provisional allocation guard, not a measured device performance promise. Two 440×894 sheets at 3× with 20pt sample margins need 8,069,760 pixels. The 12M guard permits that stack plus chrome; it is not a memory benchmark. |  |  |
+| [`GLASS_REGION_PIXEL_LIMIT`](../../../glass/dist/regions.d.ts) |  |  |  |
+| [`GLASS_REGULAR_BRIGHTNESS`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_REGULAR_SATURATION`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_REGULAR_TINT_ALPHA`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_SELECTION_DURATION_MS`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_SELECTION_EASING`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_TAB_BAR_BOTTOM_GAP_PX`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_TAB_BAR_HEIGHT_PX`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_TAB_BAR_INLINE_INSET_PX`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GLASS_TINT_RGB`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GlassAccessibilityPreferences`](../../../glass/dist/capability.d.ts) |  |  |  |
 | [`GlassBackground`](../glass/GlassEffect.d.ts) | Framework chrome can keep its existing DOM geometry and transition refs. An `interactive` chrome button's glass (back, close, sidebar) takes the finger through the same contact path as every interactive glass, as a bar button: the touch anywhere on its button presses it. |  |  |
 | [`GlassBar`](../glass/GlassBar.d.ts) |  |  |  |
 | [`GlassBarProps`](../glass/GlassBar.d.ts) | Props for `GlassBar`. |  |  |
-| [`glassBlendRadius`](../glass/fieldGeometry.d.ts) | Sequential native frames bracket contact at 4.50–5.04, 9.23–10.57, 18.53–20.94, 36.56–41.92 pt. See phase-morph-engine-notes.md. Polynomial smooth-min joins equal members at gap = k/2. |  |  |
+| [`glassBlendRadius`](../../../glass/dist/fieldGeometry.d.ts) | Sequential native frames bracket contact at 4.50–5.04, 9.23–10.57, 18.53–20.94, 36.56–41.92 pt. See phase-morph-engine-notes.md. Polynomial smooth-min joins equal members at gap = k/2. |  |  |
 | [`GlassButton`](../glass/GlassEffect.d.ts) |  |  |  |
-| [`GlassCapabilityDecision`](../glass/capability.d.ts) |  |  |  |
-| [`GlassCapabilityState`](../glass/capability.d.ts) |  |  |  |
+| [`GlassCapabilityDecision`](../../../glass/dist/capability.d.ts) |  |  |  |
+| [`GlassCapabilityState`](../../../glass/dist/capability.d.ts) |  |  |  |
 | [`GlassConfusionReview`](../glass/GlassConfusionReview.d.ts) |  |  |  |
 | [`GlassContainer`](../glass/GlassEffect.d.ts) |  |  |  |
 | [`GlassDisplacementPolicy`](../glass/GlassMaterialRoot.d.ts) |  |  |  |
-| [`glassDockHeight`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`glassDockWidth`](../glass/lens/Scene.d.ts) | The tab platter's width: the one rule for the glass renderer and the tab slot it reads. |  |  |
+| [`glassDockHeight`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
+| [`glassDockWidth`](../../../glass/dist/lens/geometry.d.ts) | The tab platter's width: the one rule for the glass renderer, the tab slot it reads and the bottom chrome that holds the accessory and the Search target. Native iOS 27.2 (TabView, Simulator): the bar spans the safe width less 21 pt on each side, up to 640 pt, in either orientation. Measured 390 -> 348, 420 -> 378, 440 -> 398 (portrait); 844 and 956 -> 640. |  |  |
 | [`GlassEffect`](../glass/GlassEffect.d.ts) | Local content remains DOM-owned; only the material canvas is painted by reference. |  | glass; refraction |
 | [`GlassEffectContainer`](../glass/GlassEffect.d.ts) | Groups nearby glass effects so they render together and blend or morph into one another. `spacing`, 20 pt by default, sets how close effects must be to merge. |  | glass morph; glass group |
 | [`GlassEffectProps`](../glass/GlassEffect.d.ts) | Props for `GlassEffect`. |  |  |
-| [`GlassError`](../glass/errors.d.ts) | One glass renderer failure: its code, message, the stage it happened in and when. |  |  |
-| [`GlassErrorCode`](../glass/errors.d.ts) | Why the glass renderer failed, such as `gpu-unavailable` or `device-lost`. Releases can recover with fallback; development only tolerates missing startup capability. |  |  |
-| [`glassFieldDistance`](../glass/fieldGeometry.d.ts) | Returns the signed distance to the diagnostic glass union in points. |  |  |
-| [`GlassFieldMember`](../glass/fieldGeometry.d.ts) | Geometry in frame-local CSS pixels; independent of any renderer. |  |  |
-| [`GlassFrameTrace`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`GlassInteraction`](../glass/rendererContract.d.ts) |  |  |  |
+| [`GlassError`](../../../glass/dist/errors.d.ts) | One glass renderer failure: its code, message, the stage it happened in and when. |  |  |
+| [`GlassErrorCode`](../../../glass/dist/errors.d.ts) | Why the glass renderer failed, such as `gpu-unavailable` or `device-lost`. Releases can recover with fallback; development only tolerates missing startup capability. |  |  |
+| [`glassFieldDistance`](../../../glass/dist/fieldGeometry.d.ts) | Returns the signed distance to the diagnostic glass union in points. |  |  |
+| [`GlassFieldMember`](../../../glass/dist/fieldGeometry.d.ts) | Geometry in frame-local CSS pixels; independent of any renderer. |  |  |
+| [`GlassFrameTrace`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`GlassInteraction`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
 | [`GlassLayer`](../glass/GlassEffect.d.ts) | Place this inside the matching ScrollSurface for scroll attachment. |  |  |
-| [`GlassLayerDescriptor`](../glass/regions.d.ts) | Serializable renderer contract. No DOM, Pixi, or GPU handles cross this boundary. |  |  |
-| [`GlassMaterial`](../glass/regions.d.ts) |  |  |  |
+| [`GlassLayerDescriptor`](../../../glass/dist/regions.d.ts) | Serializable renderer contract. No DOM, Pixi, or GPU handles cross this boundary. |  |  |
+| [`GlassMaterial`](../../../glass/dist/regions.d.ts) |  |  |  |
 | [`GlassMaterialDiagnostics`](../glass/context.d.ts) |  |  |  |
-| [`GlassMaterialResponse`](../glass/rendererContract.d.ts) |  |  |  |
+| [`GlassMaterialResponse`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
 | [`GlassOutlinePoint`](../glass/unionOutline.d.ts) | One point in a diagnostic glass outline, in field coordinates. |  |  |
-| [`GlassPresenter`](../glass/rendererContract.d.ts) |  |  |  |
-| [`GlassRegion`](../glass/regions.d.ts) |  |  |  |
-| [`GlassRendererDiagnostics`](../glass/rendererContract.d.ts) |  |  |  |
-| [`GlassRendererReply`](../glass/rendererContract.d.ts) | Worker failures must retain raw messages and device-loss reasons. |  |  |
-| [`GlassRendererRequest`](../glass/rendererContract.d.ts) |  |  |  |
-| [`GlassRenderTestState`](../glass/capability.d.ts) |  |  |  |
-| [`GlassSceneSnapshot`](../glass/regions.d.ts) | Each layer can own multiple presenters. WebGPU shares one device across canvases. |  |  |
-| [`GlassScrollSnapshot`](../glass/regions.d.ts) |  |  |  |
+| [`GlassPresenter`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
+| [`GlassRegion`](../../../glass/dist/regions.d.ts) |  |  |  |
+| [`GlassRendererDiagnostics`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
+| [`GlassRendererReply`](../../../glass/dist/rendererContract.d.ts) | Worker failures must retain raw messages and device-loss reasons. |  |  |
+| [`GlassRendererRequest`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
+| [`GlassRenderTestState`](../../../glass/dist/capability.d.ts) |  |  |  |
+| [`GlassSceneSnapshot`](../../../glass/dist/regions.d.ts) | Each layer can own multiple presenters. WebGPU shares one device across canvases. |  |  |
+| [`GlassScrollSnapshot`](../../../glass/dist/regions.d.ts) |  |  |  |
 | [`GlassSearchField`](../glass/GlassTextField.d.ts) |  |  |  |
-| [`GlassShape`](../glass/regions.d.ts) |  |  |  |
-| [`GlassSource`](../glass/rendererContract.d.ts) |  |  |  |
+| [`GlassShape`](../../../glass/dist/regions.d.ts) |  |  |  |
+| [`GlassSource`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
 | [`GlassSpecimen`](../glass/GlassPresentation.d.ts) | Shared semantic DOM and runtime ownership. Probe controls are testing-only. |  |  |
 | [`GlassTextField`](../glass/GlassTextField.d.ts) | Shares the 12b editing/IME/keyboard-intent contract. Glass never captures field touches. |  |  |
 | [`GlassTextFieldProps`](../glass/GlassTextField.d.ts) | Props for `GlassTextField`. |  |  |
-| [`GlassTint`](../glass/regions.d.ts) | A glass tint as red, green, blue and alpha channels from 0 to 1. `Glass.tintRGBA` rejects values outside that range. |  |  |
-| [`glassTokens`](../glass/tokens.d.ts) |  |  |  |
-| [`GlassTouchLight`](../glass/renderSpecs.d.ts) | A sampled light field, independent of the renderer and of row selection. Coordinates and radius are CSS pixels relative to the surface frame. |  |  |
-| [`GlassUnionFrame`](../glass/fieldGeometry.d.ts) | A diagnostic glass union outline and its bounds in field coordinates. |  |  |
+| [`GlassTint`](../../../glass/dist/regions.d.ts) | A glass tint as red, green, blue and alpha channels from 0 to 1. `Glass.tintRGBA` rejects values outside that range. |  |  |
+| [`glassTokens`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`GlassTouchLight`](../../../glass/dist/renderSpecs.d.ts) | A sampled light field, independent of the renderer and of row selection. Coordinates and radius are CSS pixels relative to the surface frame. |  |  |
+| [`GlassUnionFrame`](../../../glass/dist/fieldGeometry.d.ts) | A diagnostic glass union outline and its bounds in field coordinates. |  |  |
 | [`glassUnionOutline`](../glass/unionOutline.d.ts) | Closed contours, including disconnected members. Coordinates use the frame's local CSS pixels. Diagnostic/export operation: never run it in the render loop. Marching triangles avoid ambiguous saddle cells; roots use the shader's field. |  |  |
-| [`GlassVariant`](../glass/tokens.d.ts) |  |  |  |
-| [`ICON_GRADIENTS`](../glass/lens/theme.d.ts) |  |  |  |
+| [`GlassVariant`](../../../glass/dist/tokens.d.ts) |  |  |  |
+| [`ICON_GRADIENTS`](../../../glass/dist/lens/theme.d.ts) |  |  |  |
 | [`ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
 | [`InstallationDiagnostics`](../app/InstallationDiagnostics.d.ts) | Shows the app's installation receipts, for an optional diagnostics screen in Settings. Pass the app's scope. |  |  |
 | [`InstallationFailure`](../app/installationFailure.d.ts) | An installation failure recorded before the app launched: the build, the URL, the reason and whether the network failed. |  |  |
 | [`installMotionProbe`](../motionProbe.d.ts) | Install once before app mount; dispose restores the original rAF function. |  |  |
 | [`InteractivePopDiagnostic`](../navigation/interactivePopTypes.d.ts) |  |  |  |
 | [`isBitmapBackdrop`](../glass/lens/bitmapBackdrop.d.ts) |  |  |  |
-| [`isCalibratedMaxLayout`](../glass/lens/Scene.d.ts) |  |  |  |
+| [`isCalibratedMaxLayout`](../../../glass/dist/lens/geometry.d.ts) |  |  |  |
 | [`isTintBackgroundMode`](../glass/lens/referenceBackground.d.ts) |  |  |  |
 | [`KeyboardGeometry`](../keyboard/geometry.d.ts) | How much the keyboard covers, whether it shows, and the viewport size, in points. |  |  |
 | [`lastUnstableMeasurement`](../glass/lens/Scene.d.ts) |  |  |  |
 | [`LayoutClass`](../layout/layoutClass.d.ts) |  |  |  |
-| [`LensMode`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`LIQUID_ENVELOPES`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`LIQUID_PILL_BAR`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`LIQUID_SCRIPT`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`liquidAnimationActive`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`LiquidMotionMode`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`liquidScriptDuration`](../glass/lens/liquidMotion.d.ts) |  |  |  |
+| [`LensMode`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`LIQUID_ENVELOPES`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`LIQUID_PILL_BAR`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`LIQUID_SCRIPT`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`liquidAnimationActive`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`LiquidMotionMode`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`liquidScriptDuration`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
 | [`List`](../list-form/ListForm.d.ts) |  |  | list; rows; pull to refresh; swipe actions |
 | [`ListEngineProps`](../list-form/ListForm.d.ts) | Props for `ListEngine`. |  |  |
 | [`makeReferenceBackgroundCanvas`](../glass/lens/referenceBackground.d.ts) |  |  |  |
-| [`MARKER_INTERVAL_PX`](../glass/lens/mirrorConstants.d.ts) |  |  |  |
+| [`MARKER_INTERVAL_PX`](../../../glass/dist/lens/mirrorConstants.d.ts) |  |  |  |
 | [`measureMirrorLayout`](../glass/lens/Scene.d.ts) |  |  |  |
 | [`measureMirrorLayoutRelative`](../glass/lens/Scene.d.ts) | A host whose origin moves on every read (a route inside a running navigation transform) never passes the absolute-origin check. Its own layout is still stable: two consecutive snapshots with identical host-relative geometry are a consistent reading, whatever the origin did. Additive; measureMirrorLayout is unchanged. |  |  |
 | [`Menu`](../glass/Menu.d.ts) |  |  | dropdown menu; more button |
-| [`MENU_BUTTON`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_CADENCE`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_ENVELOPE`](../glass/lens/menuMotion.d.ts) |  |  |  |
+| [`MENU_BUTTON`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`MENU_CADENCE`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`MENU_ENVELOPE`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MENU_GESTURE_REST`](../menu/menuGesture.d.ts) |  |  |  |
 | [`MENU_ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
-| [`MENU_MOTION_DURATIONS`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_PANEL`](../glass/lens/menuMotion.d.ts) |  |  |  |
+| [`MENU_MOTION_DURATIONS`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`MENU_PANEL`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MENU_TAP_FEEDBACK_MS`](../menu/menuGesture.d.ts) |  |  |  |
-| [`menuCadenceDuration`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`MenuDirection`](../glass/lens/menuMotion.d.ts) |  |  |  |
+| [`menuCadenceDuration`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`MenuDirection`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MenuGestureDecision`](../menu/menuGesture.d.ts) |  |  |  |
-| [`MenuGestureFrame`](../menu/menuGesture.d.ts) |  |  |  |
+| [`MenuGestureFrame`](../../../glass/dist/menuGestureFrame.d.ts) |  |  |  |
 | [`MenuGestureMotion`](../menu/menuGesture.d.ts) |  |  |  |
 | [`menuHighlightAttack`](../menu/menuGesture.d.ts) |  |  |  |
 | [`MenuInteraction`](../menu/menuInteraction.d.ts) |  |  |  |
 | [`MenuInteractionPhase`](../menu/menuInteraction.d.ts) | Synchronous ownership of a menu transition. React renders its snapshot; event handlers use this model so two events in one task cannot both submit. Completion tokens prevent an interrupted window's timer settling its successor. |  |  |
-| [`menuMaterialProgress`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`MenuMotionFrame`](../glass/lens/menuMotion.d.ts) |  |  |  |
+| [`menuMaterialProgress`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`MenuMotionFrame`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MenuPanelBounds`](../menu/menuGesture.d.ts) |  |  |  |
 | [`menuPanelPull`](../menu/menuGesture.d.ts) | Fit to axis controls plus the held diagonal, with its origin in the panel's resting coordinate space. Over-pull begins outside the panel; the anchored right edge couples vertical stretch to horizontal displacement. |  |  |
 | [`MenuProps`](../glass/menuPresenter.d.ts) | Props for `Menu`. |  |  |
-| [`menuPull`](../glass/contactPhysics.d.ts) |  |  |  |
-| [`menuRetargetTime`](../glass/lens/menuMotion.d.ts) | Restart an interrupted transition near the current geometry, not at its opposite endpoint. This is an interruption policy, not a native timing fit. |  |  |
-| [`menuReturn`](../glass/contactPhysics.d.ts) |  |  |  |
+| [`menuPull`](../../../glass/dist/contactPhysics.d.ts) |  |  |  |
+| [`menuRetargetTime`](../../../glass/dist/lens/menuMotion.d.ts) | Restart an interrupted transition near the current geometry, not at its opposite endpoint. This is an interruption policy, not a native timing fit. |  |  |
+| [`menuReturn`](../../../glass/dist/contactPhysics.d.ts) |  |  |  |
 | [`MenuTriggerProps`](../glass/menuPresenter.d.ts) | The props a custom `Menu` trigger receives. Forward all of them to the element that opens the menu. |  |  |
-| [`MirrorCaptureRange`](../glass/lens/Scene.d.ts) | DOM geometry is authoritative. This function is only called after layout changes. |  |  |
-| [`MirrorLayout`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`MirrorNode`](../glass/lens/Scene.d.ts) |  |  |  |
+| [`MirrorCaptureRange`](../../../glass/dist/lens/mirrorTypes.d.ts) |  |  |  |
+| [`MirrorLayout`](../../../glass/dist/lens/mirrorTypes.d.ts) |  |  |  |
+| [`MirrorNode`](../../../glass/dist/lens/mirrorTypes.d.ts) |  |  |  |
 | [`MorphEllipsisArtwork`](../glass/MorphEllipsisArtwork.d.ts) | The enclosing control owns the accessible label. |  |  |
 | [`MOTION_SPEC`](../glass/lens/motion.d.ts) |  |  |  |
 | [`MotionRun`](../glass/lens/motion.d.ts) |  |  |  |
@@ -715,7 +716,7 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`normalizeNavigationReleaseVelocity`](../navigation/releaseTrajectory.d.ts) | UIKit's convention: axis velocity divided by signed distance to target. |  |  |
 | [`OfflinePresentation`](../reachability/react.d.ts) |  |  |  |
 | [`OfflinePresentationProps`](../reachability/react.d.ts) | What the offline view shows: why the server is unavailable, how it is presented, and the recheck and back actions. |  |  |
-| [`PALETTES`](../glass/lens/theme.d.ts) |  |  |  |
+| [`PALETTES`](../../../glass/dist/lens/theme.d.ts) |  |  |  |
 | [`PickerOptions`](../list-form/ListForm.d.ts) |  |  |  |
 | [`PickerRow`](../list-form/ListForm.d.ts) |  |  |  |
 | [`PickerRowProps`](../list-form/ListForm.d.ts) | Props for `PickerRow`. |  |  |
@@ -767,10 +768,10 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`regularTriggerRimResponse`](../glass/regularTriggerRim.d.ts) |  |  |  |
 | [`releaseWarmedAppImages`](../app/warmImage.d.ts) | Release URLs when the app document closes, or explicitly when its image set changes. |  |  |
 | [`replaceStack`](../navigation/stack.d.ts) |  |  |  |
-| [`reportGlassError`](../glass/errors.d.ts) |  |  |  |
+| [`reportGlassError`](../../../glass/dist/errors.d.ts) |  |  |  |
 | [`requestPersistentStorage`](../data/database.d.ts) | Asks WebKit not to evict the app's data under storage pressure; true when granted. |  |  |
 | [`resolveDisplayCornerMetrics`](../safe-area/displayCorners.d.ts) | Resolution is not a model identifier. Unknown and asymmetric displays use the scalar fallback. |  |  |
-| [`ReturningMenuTrigger`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`ReturningMenuTrigger`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`RouteSchema`](../navigation/routeCodec.d.ts) |  |  |  |
 | [`Row`](../list-form/ListForm.d.ts) |  |  |  |
 | [`RowActions`](../actions/RowActions.d.ts) | A row's swipe actions and context menu. Inside an editable `List` item, the item owns the row's one gesture host (it adds swipe-to-delete), so the row hands its actions to the item instead of hosting a second recognizer. Swipe actions are unavailable while the list is editing, as in selection; the context menu stays. |  |  |
@@ -780,22 +781,22 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`RowProps`](../list-form/ListForm.d.ts) | Props for `Row`. |  |  |
 | [`runScriptedDrag`](../glass/lens/motion.d.ts) |  |  |  |
 | [`runScriptedScroll`](../glass/lens/motion.d.ts) |  |  |  |
-| [`RuntimeElements`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`RuntimeGeometry`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`RuntimeOptions`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`RuntimeSnapshot`](../glass/renderSpecs.d.ts) | Probe telemetry shape. The WebGPU runtime does not emit snapshots; GlassPresentation's probe panel still types against it. Fields typed by removed WebGL classes are `unknown`. |  |  |
+| [`RuntimeElements`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`RuntimeGeometry`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`RuntimeOptions`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`RuntimeSnapshot`](../../../glass/dist/renderSpecs.d.ts) | Probe telemetry shape. The WebGPU runtime does not emit snapshots; GlassPresentation's probe panel still types against it. Fields typed by removed WebGL classes are `unknown`. |  |  |
 | [`SafeAreaMetrics`](../safe-area/useSafeAreaMetrics.d.ts) | The full safe-area and viewport geometry Satin works from, including the diagnostic coordinate spaces installed-app fixtures compare. Apps want only `insets`. |  |  |
 | [`SampledMotion`](../menu/sampledMotion.d.ts) | A document-timeline animation, submitted once per input or state transition. Sampling density controls interpolation error, not the display refresh rate. Keep accelerated properties in separate effects from paint-bound properties. |  |  |
-| [`sampleLiquidShape`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`sampleMenuCadence`](../glass/lens/menuMotion.d.ts) |  |  |  |
-| [`sampleMenuMotion`](../glass/lens/menuMotion.d.ts) |  |  |  |
+| [`sampleLiquidShape`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`sampleMenuCadence`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
+| [`sampleMenuMotion`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`sampleNavigationCurve`](../navigation/motionTokens.d.ts) |  |  |  |
 | [`SatinAppShellRegistration`](../sw/registerAppShell.d.ts) |  |  |  |
 | [`SatinRoot`](../root/SatinRoot.d.ts) |  |  |  |
 | [`SatinRootProps`](../root/SatinRoot.d.ts) | Props for `SatinRoot`. |  |  |
 | [`SatinRuntime`](../root/runtimeContext.d.ts) |  |  |  |
-| [`Scenario`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`ScenarioMetrics`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`Scenario`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`ScenarioMetrics`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`SCENE_STYLE`](../glass/lens/Scene.d.ts) |  |  |  |
 | [`SceneRestoration`](../restoration/scene.d.ts) |  |  |  |
 | [`ScreenContainer`](../navigation/ScreenContainer.d.ts) |  |  |  |
@@ -858,7 +859,7 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`SETTINGS_SEPARATOR_TRAILING_INSET_PX`](../settings/tokens.d.ts) |  |  |  |
 | [`settingsChromeTokens`](../settings/tokens.d.ts) |  |  |  |
 | [`SettingsDomScene`](../glass/lens/Scene.d.ts) |  |  |  |
-| [`SettingsPalette`](../glass/lens/theme.d.ts) |  |  |  |
+| [`SettingsPalette`](../../../glass/dist/lens/theme.d.ts) |  |  |  |
 | [`settingsRootInlineInset`](../settings/tokens.d.ts) |  |  |  |
 | [`Sheet`](../presentation/Presentation.d.ts) |  |  | sheet; modal presentation; bottom sheet |
 | [`SheetProps`](../presentation/Presentation.d.ts) | Props for `Sheet`. |  |  |
@@ -869,35 +870,35 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`SidebarSymbol`](../navigation/SidebarSymbol.d.ts) | Draws the sidebar's `gearshape` or `sidebar.left` icon with `SymbolImage`. The artwork is from Framework7 Icons (MIT). |  |  |
 | [`sidebarTokens`](../settings/tokens.d.ts) |  |  |  |
 | [`SplitSelection`](../navigation/splitContext.d.ts) |  |  |  |
-| [`springStep`](../glass/lens/liquidMotion.d.ts) |  |  |  |
-| [`stableTabSelection`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`springStep`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
+| [`stableTabSelection`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
 | [`StateSchema`](../restoration/scene.d.ts) | Small UI checkpoints, read before mount and written in quiet tasks. |  |  |
 | [`StepperProps`](../list-form/ListForm.d.ts) | Props for `Stepper`. |  |  |
 | [`StepperRow`](../list-form/ListForm.d.ts) |  |  |  |
 | [`STRIPE_BACKGROUND_MODES`](../glass/lens/referenceBackground.d.ts) |  |  |  |
 | [`SubmitLabel`](../text-input/kinds.d.ts) | The return key's title: `done`, `go`, `next`, `search` or `send`. |  |  |
-| [`subscribeGlassErrors`](../glass/errors.d.ts) |  |  |  |
+| [`subscribeGlassErrors`](../../../glass/dist/errors.d.ts) |  |  |  |
 | [`summarize`](../glass/worker/experiment.d.ts) |  |  |  |
-| [`SurfaceId`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`SurfaceRenderSpec`](../glass/renderSpecs.d.ts) |  |  |  |
-| [`SurfaceShape`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`SurfaceId`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`SurfaceRenderSpec`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
+| [`SurfaceShape`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`SwipeActions`](../actions/types.d.ts) | The `swipeActions` prop of a row: actions for one edge, or a list with one entry per edge. |  | swipe actions; swipe to delete |
 | [`SwipeActionsConfiguration`](../actions/types.d.ts) | The swipe actions on one row edge, `trailing` by default. A full swipe runs the first action unless `allowsFullSwipe` is false. |  |  |
 | [`Tab`](../tabs/TabView.d.ts) | Declaration consumed by TabView. Each tab owns its content and navigator. |  |  |
-| [`TAB_BAR_BLUR_SIGMA`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
-| [`TAB_BAR_LOCAL_CENTRES`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`TAB_BAR_BLUR_SIGMA`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`TAB_BAR_LOCAL_CENTRES`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
 | [`TAB_ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
-| [`TAB_SELECTION_HEIGHT`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
-| [`TAB_SELECTION_WIDTH`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`TAB_SELECTION_HEIGHT`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`TAB_SELECTION_WIDTH`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
 | [`TabBar`](../glass/TabBar.d.ts) |  |  |  |
 | [`TabBarItem`](../glass/TabBar.d.ts) |  |  |  |
 | [`TabBarProps`](../glass/TabBar.d.ts) | Props for `TabBar`. |  |  |
-| [`tabGlyphStyle`](../glass/lens/tabGlyphColours.d.ts) |  |  |  |
+| [`tabGlyphStyle`](../../../glass/dist/lens/tabGlyphColours.d.ts) |  |  |  |
 | [`tabPresentation`](../glass/lens/tabPresentation.d.ts) | Backdrops change what is behind the tabs, not whether the tabs exist. Explicit optical probes can still request bare glass. The separate drag and liquid specimens retain their original presentation. |  |  |
 | [`tabProbeOverride`](../glass/lens/tabPresentation.d.ts) |  |  |  |
 | [`TabProps`](../tabs/TabView.d.ts) | Props for `Tab`. |  |  |
-| [`tabSelectionCapsule`](../glass/lens/tabSelectionMaterial.d.ts) |  |  |  |
-| [`TabSelectionShape`](../glass/renderSpecs.d.ts) |  |  |  |
+| [`tabSelectionCapsule`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
+| [`TabSelectionShape`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`TabView`](../tabs/TabView.d.ts) | Lazy, retained tabs. Hidden app effects remain app-owned; Satin work pauses. |  | tab bar; tabs |
 | [`TabViewProps`](../tabs/TabView.d.ts) | Props for `TabView`. |  |  |
 | [`TextEditor`](../text-input/TextEditor.d.ts) |  |  | multiline text; text area |
@@ -1443,9 +1444,9 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:GLASS_CONTROL_SIZE_PX` (Value)
 - `@satinhq/kit/internal:GLASS_DOCK_BOTTOM_GAP_PX` (Value)
 - `@satinhq/kit/internal:GLASS_DOCK_HEIGHT_PX` (Value)
+- `@satinhq/kit/internal:GLASS_DOCK_MAX_WIDTH_PX` (Value)
 - `@satinhq/kit/internal:GLASS_DOCK_RADIUS_PX` (Value)
 - `@satinhq/kit/internal:GLASS_DOCK_SIDE_INSET_PX` (Value)
-- `@satinhq/kit/internal:GLASS_DOCK_WIDTH_PX` (Value)
 - `@satinhq/kit/internal:GLASS_OVERSCAN_X_PX` (Value)
 - `@satinhq/kit/internal:GLASS_OVERSCAN_Y_PX` (Value)
 - `@satinhq/kit/internal:GLASS_REGION_LIMIT` (Value)
@@ -1881,11 +1882,11 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Declaration graph fingerprints
 
-- `@satinhq/kit:d4e24e93bb6b07ab7c331003282ccb623d24201c618bb4b525a020ce68701576`
+- `@satinhq/kit:2bd18ae948e1c89a8ded75f5b761af53d87e189f4b326c89f6a86ce6b706a809`
 - `@satinhq/kit/vite:2a5c37d7a4a86a6f4e93516451716df9b5c73b3c81ac98509061536453d43207`
 - `@satinhq/kit/install:e080a0874c9490077cf9cbb117e03d5d58252226e9424d84101be7ee4454a422`
-- `@satinhq/kit/internal:e25e9601067a16e463d3aa505f84f1de6647be897b12112dea1b883b4f5a3484`
-- `@satinhq/kit/unstable:36e26fdb550b2d4d266e507690f64a3b0e5cf3e71d08d98b825759e50ffdef5f`
+- `@satinhq/kit/internal:e01c3c9696e4369c42d17c7456ffcbf2cf9eb575606cc2c809c9cdd0e0159836`
+- `@satinhq/kit/unstable:61f29eb9a126fadb3b5048057316992788967112158b471c7cb9d2ceb7aae490`
 - `@satinhq/kit/server:7d2b996d9541bd82fd0936e0482554f3182ffe004be56928e590ad4c4c8c79bd`
 - `@satinhq/kit/testing:04a86ddf0741e53228777bd599cbd00ff503b9e216a1f86a9791fdbee1bd5e12`
 - `@satinhq/kit/diagnostics:05327eaa9f5a55ab73834d5abaeaeffd98cfc6294fa5af5d3ba03a8609463eac`
@@ -1893,4 +1894,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 3cce877081a90f1a60e8edd61fc62fc17509d12ba63054fe9eff811f9c830d65
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 00d60e8add4f1aee6eb8b5b3566717a77c091d944945c853ff272c430d772f8f

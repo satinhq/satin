@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MENU_GESTURE_REST } from '../../menu/menuGesture.ts'
 import { presentMenuGesture, presentMenuTrigger } from './menuGesturePresentation.ts'
-import { sampleMenuMotion, MENU_BUTTON, MENU_ENVELOPE } from './menuMotion.ts'
+import { sampleMenuMotion, MENU_BUTTON, MENU_ENVELOPE } from '../../../../glass/dist/lens/menuMotion.js'
 
 describe('menu gesture containment', () => {
   it('keeps every ordinary open/close sample identical in both appearances', () => {

@@ -1,6 +1,12 @@
 import { expect, it } from 'vitest'
-import { alertDiffusionUniforms, presentationDiffusionTaps } from './presentationDiffusion.ts'
-import { presentationSigma, presentationWeights } from './presentationMaterial.ts'
+import {
+  alertDiffusionUniforms,
+  presentationDiffusionTaps,
+} from '../../../../glass/dist/webgpu/presentationDiffusion.js'
+import {
+  presentationSigma,
+  presentationWeights,
+} from '../../../../glass/dist/webgpu/presentationMaterial.js'
 
 function impulse(taps: readonly { offset: number; weight: number }[]) {
   const response = new Map<number, number>()
@@ -55,7 +61,7 @@ it('preserves flat fields and the fitted sigma at fractional surface sizes', () 
 })
 
 it('captures enough exterior backdrop for the alert diffusion kernel', async () => {
-  const { contextSampleInset } = await import('./contextComposite.ts')
+  const { contextSampleInset } = await import('../../../../glass/dist/webgpu/contextComposite.js')
   expect(contextSampleInset('alert')).toBeGreaterThanOrEqual(
     Math.ceil(3 * presentationSigma('alert')),
   )

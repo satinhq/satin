@@ -6,7 +6,7 @@ import {
   planCaptureWindow,
   texelCount,
   type CaptureWindowRequest,
-} from './captureWindow.ts'
+} from '../../../glass/dist/captureWindow.js'
 
 describe('bounded capture windows', () => {
   const phone = (overrides: Partial<CaptureWindowRequest>): CaptureWindowRequest => ({
@@ -37,6 +37,16 @@ describe('bounded capture windows', () => {
   it('content that an entry window would hold anyway is captured whole', () => {
     expect(planCaptureWindow(phone({ contentHeight: 956 }))).toBeUndefined()
     expect(planCaptureWindow(phone({ contentHeight: 1200 }))).toBeUndefined()
+  })
+  it('tiled entry absorbs a small <=2-tile tail when it fits in one accelerated canvas, avoiding idle grow', () => {
+    // 16e viewport 797pt @ DPR 3: entryExtent is 1292pt (7 tiles), two tiles = 341.3pt -> ceiling 1633pt.
+    // A 1510pt list (Music Library) captures whole on entry; a 2200pt list stays bounded.
+    expect(
+      planCaptureWindow(phone({ viewport: 797, contentHeight: 1510, tiled: true })),
+    ).toBeUndefined()
+    expect(
+      planCaptureWindow(phone({ viewport: 797, contentHeight: 2200, tiled: true })),
+    ).toBeDefined()
   })
   it('an idle scene grows to the whole content when one accelerated canvas holds it', () => {
     const entry = planCaptureWindow(phone({}))!

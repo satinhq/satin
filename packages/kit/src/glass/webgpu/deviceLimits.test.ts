@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { glassDeviceLimits } from './deviceLimits.ts'
+import { glassDeviceLimits } from '../../../../glass/dist/webgpu/deviceLimits.js'
 
 it('asks for the adapter’s full texture side so a long scroll plane fits (80 rows at 3x)', () => {
   const adapter = { limits: { maxTextureDimension2D: 16384 } } as unknown as GPUAdapter

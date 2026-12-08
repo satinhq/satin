@@ -141,3 +141,52 @@ it('keeps content glass on its route artwork through zoom push, pop and reversal
   expect(samples.at(-1)).toEqual([24, 460, expect.closeTo(0.98), expect.closeTo(0.98)])
   observer.dispose()
 })
+
+it('ignores non-geometric paint-only ancestor style writes while still sampling transform changes', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  const host = document.createElement('div')
+  const canvas = document.createElement('canvas')
+  host.append(canvas)
+  document.body.append(host)
+  const computed = vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+    width: '100px',
+    height: '44px',
+  } as CSSStyleDeclaration)
+  let top = 62
+  const gbcr = vi
+    .spyOn(canvas, 'getBoundingClientRect')
+    .mockImplementation(() => new DOMRect(16, top, 100, 44))
+  const updates: number[][] = []
+  const observer = observePresenterViewport(canvas, (_viewport, rect) => updates.push([...rect]))
+  observer.sample()
+  expect(updates).toEqual([[16, 62, 100, 44]])
+  await Promise.resolve()
+  await Promise.resolve()
+  computed.mockClear()
+  gbcr.mockClear()
+
+  // Paint-only ancestor writes during scroll/ink updates must not trigger layout reads.
+  host.style.opacity = '0.5'
+  host.style.color = 'rgb(255, 0, 0)'
+  host.style.setProperty('--satin-scroll-edge-strength', '0.75')
+  host.style.setProperty('--tab-selected-icon', 'rgb(255, 45, 85)')
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(computed).not.toHaveBeenCalled()
+  expect(gbcr).not.toHaveBeenCalled()
+
+  // Geometric style writes still invalidate and measure immediately.
+  top = 80
+  host.style.transform = 'translateY(18px)'
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(gbcr).toHaveBeenCalled()
+  expect(updates.at(-1)).toEqual([16, 80, 100, 44])
+  observer.dispose()
+})

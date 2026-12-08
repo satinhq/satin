@@ -1,3 +1,4 @@
+import { readLayoutViewport } from './viewport.ts'
 import { installStatusColor } from './statusColor.ts'
 import { SCROLL_EDGE_MATERIAL, edgeMaterialOver } from '../navigation/scrollEdgeMaterial.ts'
 
@@ -53,7 +54,8 @@ const BAND_INPUTS =
 export function installStatusBand(root: HTMLElement) {
   let frame = 0,
     disposed = false,
-    moving = false
+    moving = false,
+    paintedOnce = false
   const html = document.documentElement
   const statusColor = installStatusColor()
   const previous = html.style.getPropertyValue('--satin-status-band')
@@ -90,13 +92,18 @@ export function installStatusBand(root: HTMLElement) {
       )
         element.style.setProperty('background-color', value, 'important')
     }
+    // Discard mutations caused by our own direct writes so the observer never self-retriggers,
+    // invalidates cached fills, or samples our own written background colour into translucent fills.
+    observer.takeRecords()
   }
   const clearDirect = () => {
+    if (!saved.size) return
     for (const [element, { value, priority }] of saved) {
       if (value) element.style.setProperty('background-color', value, priority)
       else element.style.removeProperty('background-color')
     }
     saved.clear()
+    observer.takeRecords()
   }
   const invalidate = () => {
     fills = new WeakMap()
@@ -123,6 +130,7 @@ export function installStatusBand(root: HTMLElement) {
     }
     const planes: BandPlane[] = []
     let inMotion = false
+    let edgeRamping = false
     for (const screen of root.querySelectorAll<HTMLElement>('[data-satin-screen-container]')) {
       if (
         screen.closest('[hidden], [data-satin-tab-active="false"], dialog') ||
@@ -172,6 +180,7 @@ export function installStatusBand(root: HTMLElement) {
         const dark = html.dataset.satinAppearance === 'dark'
         const [er, eg, eb] = edgeMaterialOver(color, SCROLL_EDGE_MATERIAL[dark ? 'dark' : 'light'])
         const amount = Number(getComputedStyle(edge).opacity)
+        if (amount > 0 && amount < 1) edgeRamping = true
         color = [
           er * amount + color[0] * (1 - amount),
           eg * amount + color[1] * (1 - amount),
@@ -183,7 +192,7 @@ export function installStatusBand(root: HTMLElement) {
       color = [color[0] * (1 - opacity), color[1] * (1 - opacity), color[2] * (1 - opacity)]
       planes.push({ left: rect.left, right: rect.right, color })
     }
-    const color = blendBand(window.innerWidth, base, planes)
+    const color = blendBand(readLayoutViewport().width, base, planes)
     const value = `rgb(${color.map(v => Math.round(v)).join(' ')})`
     // The scene stays undimmed: the modal paints its own dim once. Only the
     // system-strip request includes that composited overlay.
@@ -203,13 +212,14 @@ export function installStatusBand(root: HTMLElement) {
       ]
     }
     statusColor.setPage(`rgb(${stripColor.map(channel => Math.round(channel)).join(' ')})`)
-    if (inMotion) writeDirect(value)
+    if (inMotion || (paintedOnce && edgeRamping)) writeDirect(value)
     else {
       // At rest the published custom property is the band (identical resting colours).
       if (html.style.getPropertyValue('--satin-status-band') !== value)
         html.style.setProperty('--satin-status-band', value)
       clearDirect()
     }
+    paintedOnce = true
     if (inMotion) frame = requestAnimationFrame(paint)
     // Motion ended: refresh every resting fill once (inputs changed during the transition were
     // not re-read per frame).
@@ -228,23 +238,37 @@ export function installStatusBand(root: HTMLElement) {
   }
   // While a transition runs its own writes (screen, motion and dim styles) change nothing but the
   // geometry read every frame; fills are refreshed when it settles.
+  const isEdgeOnlyRecord = (record: MutationRecord) =>
+    record.type === 'attributes' &&
+    record.target instanceof Element &&
+    record.target.matches('[data-satin-scroll-edge]') &&
+    (record.attributeName === 'style' || record.attributeName === 'data-satin-scroll-edge-visible')
   const observer = new MutationObserver(records => {
     if (moving) return
-    if (
-      records.some(
-        record =>
-          record.type === 'childList' ||
-          record.target === root ||
-          (record.target instanceof Element &&
-            (record.target.matches(BAND_INPUTS) ||
-              // An ancestor of a screen or of its primary scroller: its class or style can change the
-              // backgrounds a cached fill composited.
-              record.target.querySelector(
-                ':scope [data-satin-screen-container], :scope [data-satin-scroll][data-satin-primary="true"]',
-              ))),
-      )
-    )
-      changed()
+    let needsInvalidate = false
+    let needsSchedule = false
+    for (const record of records) {
+      if (isEdgeOnlyRecord(record)) {
+        needsSchedule = true
+        continue
+      }
+      if (
+        record.type === 'childList' ||
+        record.target === root ||
+        (record.target instanceof Element &&
+          (record.target.matches(BAND_INPUTS) ||
+            // An ancestor of a screen or of its primary scroller: its class or style can change the
+            // backgrounds a cached fill composited.
+            record.target.querySelector(
+              ':scope [data-satin-screen-container], :scope [data-satin-scroll][data-satin-primary="true"]',
+            )))
+      ) {
+        needsInvalidate = true
+        break
+      }
+    }
+    if (needsInvalidate) changed()
+    else if (needsSchedule) schedule()
   })
   observer.observe(root, {
     subtree: true,
@@ -288,8 +312,6 @@ export function installStatusBand(root: HTMLElement) {
   window.addEventListener('resize', changed)
   window.addEventListener('pageshow', changed)
   document.addEventListener('visibilitychange', changed)
-  // Scrolling moves a scroller under the edge: geometry and edge strength only, fills stay cached.
-  root.addEventListener('scroll', schedule, true)
   paint()
   return () => {
     disposed = true
@@ -301,7 +323,6 @@ export function installStatusBand(root: HTMLElement) {
     window.removeEventListener('pageshow', changed)
     window.removeEventListener('resize', changed)
     document.removeEventListener('visibilitychange', changed)
-    root.removeEventListener('scroll', schedule, true)
     probe.remove()
     clearDirect()
     if (previous) html.style.setProperty('--satin-status-band', previous)

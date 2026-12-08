@@ -19,10 +19,14 @@ export function holdPresentationForGlass(
    * by assistive technology (a menu keeps its own inert state, menuPresenter.tsx). */
   {
     inert = false,
+    prepareMotion,
     revealStart,
     onFailure,
   }: {
     inert?: boolean
+    /** Prepare the entrance's moving glass once the backdrop is installed, so the scene that
+     * draws this show's glass also admits its motion envelope (glassMotion.ts). */
+    prepareMotion?: () => void
     revealStart?: () => Promise<number>
     /** Retire caller-owned visibility on failure instead of starting an unready entrance. */
     onFailure?: () => void
@@ -116,6 +120,7 @@ export function holdPresentationForGlass(
       if (panel.getAttribute('data-satin-glass-source') !== generation) return
       sourced = true
       trace('presentation-source-ready')
+      prepareMotion?.()
       // Draws from scenes posted before this backdrop are not this show's: count only receipts
       // for scenes that sample it.
       show = `${generation}:source`

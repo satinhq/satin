@@ -14,6 +14,8 @@ import { recordGraphicsEvent } from '../graphicsProbe.ts'
 
 type Runtime = ProductionGlassRuntime | FallbackGlassRuntime
 let ownerSequence = 0
+/** The owner whose renderer `<html data-satin-glass-renderer>` reports. */
+let announcer: string | undefined
 
 /** One live material owner. Replacement preparation never owns visible material or input. */
 export class GlassMaterialRuntime {
@@ -58,6 +60,7 @@ export class GlassMaterialRuntime {
     else {
       try {
         this.active = await ProductionGlassRuntime.create(this.options)
+        this.announce()
       } catch (error) {
         if (!glassFallbackRequired())
           reportGlassError(
@@ -73,6 +76,13 @@ export class GlassMaterialRuntime {
       if (glassFallbackRequired() && !this.fallback && !this.demoting) void this.installFallback()
     })
     if (glassFallbackRequired() && !this.fallback) await this.installFallback()
+  }
+  /** `<html data-satin-glass-renderer>`: the renderer this owner runs now, never the request. */
+  private announce() {
+    announcer = this.token
+    document.documentElement.dataset.satinGlassRenderer = this.fallback
+      ? (this.active as FallbackGlassRuntime).renderer
+      : 'webgpu'
   }
   private mask() {
     document.documentElement.dataset.satinMaterialRecovery = this.token
@@ -112,6 +122,7 @@ export class GlassMaterialRuntime {
     this.activeOptions = options
     this.fallback = true
     this.demoting = false
+    this.announce()
     if (glassFallbackRequired())
       this.stopRecovery = watchGlassTransportRecovery(() => this.recover())
   }
@@ -190,6 +201,7 @@ export class GlassMaterialRuntime {
       this.activeOptions = options
       promoted = true
       this.fallback = false
+      this.announce()
       this.stopRecovery()
       // The prior update submitted this host's GPU frame. Expose it and retire CSS
       // synchronously in this rendering update; React never replaces this owner.
@@ -252,5 +264,6 @@ export class GlassMaterialRuntime {
     this.cancelRecovery()
     this.active?.dispose(this.activeOptions)
     this.unmask()
+    if (announcer === this.token) delete document.documentElement.dataset.satinGlassRenderer
   }
 }

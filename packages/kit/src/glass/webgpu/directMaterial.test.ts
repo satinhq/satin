@@ -1,0 +1,767 @@
+import { expect, it, vi } from 'vitest'
+import { Backdrop } from '../../../../glass/dist/webgpu/backdrop.js'
+import { encodeScrollEdges, prewarmScrollEdges } from '../../../../glass/dist/webgpu/edgePass.js'
+import { Passes } from '../../../../glass/dist/webgpu/passes.js'
+import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
+import { setResultPathForced } from '../../../../glass/dist/webgpu/passLedger.js'
+import type { Target } from '../../../../glass/dist/webgpu/passes.js'
+import type { ScrollEdge } from '../../../../glass/dist/webgpu/scrollEdge.js'
+import { surfaceViewport } from './productionViewport.ts'
+
+// A bar surface's material draws straight into its canvas when the result texture would only hold
+// a texel-for-texel copy of it: one pass instead of the material, the copy into the result and the
+// canvas present. Anything that reads or draws into the result keeps the result.
+
+type Recorded = { pass: number; name: string; rounded?: boolean; label?: string }
+
+// WebGPU's constant namespaces, which Node does not define.
+Object.assign(globalThis, {
+  GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
+  GPUBufferUsage: { COPY_DST: 8, UNIFORM: 64 },
+})
+const shaderModule = () => ({ getCompilationInfo: () => Promise.resolve({ messages: [] }) })
+
+const target = (width: number, height: number) =>
+  ({ texture: { createView: () => ({}) }, width, height, levels: 1 }) as unknown as Target
+
+/** A raster on its own canvas (or a layer canvas) with recording passes; the backdrop capture
+ * (composite and blur pyramid) is stubbed, so the recorded passes are what follows it. */
+function surface(spec: Record<string, unknown>, layer: [number, number], sample: [number, number]) {
+  const recorded: Recorded[] = []
+  let pass = 0
+  const passes = {
+    sampler: {},
+    draws: 0,
+    uniform: () => ({}),
+    submitted: vi.fn(),
+    kernel: (_e: unknown, name: string) => recorded.push({ pass: ++pass, name }),
+    copy: () => recorded.push({ pass: ++pass, name: 'copy' }),
+    kernelDraw: (name: string, ...args: unknown[]) => ({
+      name,
+      rounded: !!args[3],
+      pipeline: { name },
+      vertices: 6,
+    }),
+    copyDraw: () => ({ name: 'copy', pipeline: { name: 'copy' }, vertices: 3 }),
+    drawPass: (_e: unknown, _o: unknown, _l: boolean, draws: Recorded[], label: string) => {
+      pass++
+      for (const draw of draws) recorded.push({ ...draw, pass, label })
+    },
+    clear: () => recorded.push({ pass: ++pass, name: 'clear' }),
+  }
+  const resolution = 3
+  const [width, height] = [layer[0] * resolution, layer[1] * resolution]
+  const canvas = { width, height }
+  // Sample-sized targets, each its own texture.
+  const full = () => target(sample[0] * resolution, sample[1] * resolution)
+  const source = full()
+  const quarter = target(sample[0] * resolution * 0.25, sample[1] * resolution * 0.25)
+  const local = sample[0] * sample[1] * 2 < layer[0] * layer[1]
+  const pyramid = target(sample[0] * resolution * 0.5, sample[1] * resolution * 0.5)
+  const published = vi.fn()
+  // What each target last held (FrameGraph keys).
+  const held = new Map<unknown, string>()
+  const graph = {
+    overlayReading: false,
+    matches: (texture: Target, key: string) => held.get(texture) === key,
+    mark: (texture: Target, key: string) => held.set(texture, key),
+    publish: published,
+    unpublish: vi.fn(),
+    publishedResult: () => undefined,
+    publishedReadWithin: () => graph.overlayReading,
+  }
+  const raster = new WebGPURaster()
+  Object.assign(raster, {
+    canvas,
+    context: {
+      canvas,
+      getCurrentTexture: () => ({ width, height, createView: () => ({}) }),
+    },
+    owner: { subscribe: () => () => {} },
+    device: {
+      createBindGroup: () => ({}),
+      createCommandEncoder: () => ({ finish: () => ({}) }),
+      queue: { submit: vi.fn(), writeBuffer: vi.fn() },
+      pushErrorScope: vi.fn(),
+      popErrorScope: () => Promise.resolve(null),
+    },
+    passes,
+    graph,
+    presentPipeline: { getBindGroupLayout: () => ({}) },
+    compositePipeline: { getBindGroupLayout: () => ({}) },
+    // The capture marks what its source and pyramid hold, as the real one does.
+    encodeCapture: () => {
+      Reflect.set(raster, 'captureKey', 'capture')
+      graph.mark(source, 'capture')
+      graph.mark(pyramid, 'capture')
+    },
+    // Presents into the result and onto the canvas, by name.
+    custom: (...args: unknown[]) =>
+      recorded.push({ pass: ++pass, name: (args[8] as string) ?? 'present' }),
+    targets: {
+      front: full(),
+      rear: full(),
+      source,
+      composed: full(),
+      material: full(),
+      tinted: full(),
+      pyramid,
+      horizontal: quarter,
+      vertical: quarter,
+      clearHorizontal: full(),
+      clearVertical: full(),
+      glyphs: full(),
+      result: local
+        ? target(sample[0] * resolution + 1, sample[1] * resolution + 1)
+        : target(width, height),
+    },
+    setup: { width: layer[0], height: layer[1], resolution, appearance: 'light', spec },
+  })
+  Reflect.set(raster, 'localResult', local)
+  const names = () => recorded.map(entry => entry.label ?? entry.name)
+  return { raster, recorded, names, graph, published }
+}
+
+/** A 44 pt glass button in its 84 pt sample rectangle (20 pt inset) on its own region canvas. */
+function button(overrides: Record<string, unknown> = {}) {
+  return surface(
+    {
+      id: 'region:button',
+      materialProfile: 'chrome',
+      frameX: 20,
+      frameY: 20,
+      sampleWidth: 84,
+      sampleHeight: 84,
+      sampleInsetX: 20,
+      sampleInsetY: 20,
+      shape: {
+        first: { centerX: 22, centerY: 22, halfWidth: 22, halfHeight: 22, radius: 22 },
+        blendRadius: 0,
+      },
+      ...overrides,
+    },
+    [84, 84],
+    [84, 84],
+  )
+}
+
+it('a resting glass button draws its material straight into its canvas, in one pass', () => {
+  const { raster, recorded, names, published } = button()
+  raster.draw(0)
+  // No bar pass into the material target, no copy into the result, no canvas present.
+  expect(names()).toEqual(['canvas-material'])
+  expect(recorded[0]).toMatchObject({ name: 'bar', rounded: true })
+  // Nothing to share with a lift overlay: no result was written.
+  expect(published).not.toHaveBeenCalled()
+})
+
+it('a tinted button draws its tint in the same pass', () => {
+  const { raster, names } = button({ tint: [1, 1, 1, 0.2] })
+  raster.draw(0)
+  expect(names()).toEqual(['canvas-material'])
+})
+
+it('a faded button still draws its material straight into its canvas in one pass', () => {
+  const { raster, names } = button({ opacity: 0.5 })
+  raster.draw(0)
+  expect(names()).toEqual(['canvas-material'])
+})
+
+it('a button keeps its result where something reads it or the copies would resample', () => {
+  const cases: [string, Record<string, unknown>, (s: ReturnType<typeof button>) => void][] = [
+    ['with a lift overlay reading its result', {}, s => (s.graph.overlayReading = true)],
+    [
+      'pressed (lifted)',
+      {},
+      s =>
+        Reflect.set(s.raster, 'setup', {
+          ...Reflect.get(s.raster, 'setup'),
+          lift: { amount: 1, source: 'transmissive' },
+        }),
+    ],
+  ]
+  for (const [, overrides, arrange] of cases) {
+    const state = button(overrides)
+    arrange(state)
+    state.raster.draw(0)
+    expect(state.names()).not.toContain('canvas-material')
+    expect(state.names()).toContain('present-canvas')
+  }
+})
+
+it('a button at a sub-pixel position still draws its material straight into its canvas', () => {
+  // Exact kernels evaluate at float pixel frames, so sub-pixel positions draw directly in one
+  // pass instead of writing and resampling the material target.
+  const { raster, names } = button({ frameX: 20.2 })
+  raster.draw(0)
+  expect(names()).toEqual(['canvas-material'])
+})
+
+it('a lift overlay reading the result gets it published again', () => {
+  const state = button()
+  state.graph.overlayReading = true
+  state.raster.draw(0)
+  expect(state.names().slice(0, 1)).toEqual(['bar'])
+  expect(state.published).toHaveBeenCalled()
+})
+
+/** The tab bar: a 360 × 62 pt capsule with its resting selection pill, on the chrome layer. */
+const tabBarSpec = {
+  id: 'dock',
+  materialProfile: 'chrome',
+  frameX: 79,
+  frameY: 600,
+  sampleWidth: 488,
+  sampleHeight: 318,
+  sampleInsetX: 64,
+  sampleInsetY: 128,
+  shape: {
+    first: { centerX: 180, centerY: 31, halfWidth: 180, halfHeight: 31, radius: 31 },
+    blendRadius: 0,
+  },
+  tabSelection: {
+    capsule: { centerX: 60, centerY: 31, halfWidth: 54, halfHeight: 27, radius: 27 },
+    materialMix: 1,
+    lensMix: 0,
+  },
+}
+
+function tabBar() {
+  return surface(tabBarSpec, [390, 844], [488, 318])
+}
+
+it('the resting tab bar draws its material and blurred pill straight into its layer canvas pass', () => {
+  const { raster, recorded, names } = tabBar()
+  const canvasDraws: string[] = []
+  const encoder = {
+    beginRenderPass: () => ({
+      setScissorRect: vi.fn(),
+      setPipeline: (draw: { name: string }) => canvasDraws.push(draw.name),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+  } as unknown as GPUCommandEncoder
+  Reflect.get(raster, 'encodeResult').call(raster, encoder, 0)
+  WebGPURaster.presentLayer(encoder, [raster])
+  expect(canvasDraws).toEqual(['bar', 'pill'])
+  // The pill's blurred scratch is still prepared (composed + 2x quarter-res gaussian) so resting
+  // and pressed pills render identically with zero jump at press start/release.
+  expect(names()).toEqual(['composed', 'composed', 'gaussian', 'gaussian'])
+  expect(recorded.filter(r => r.label === 'composed')).toHaveLength(2)
+  const direct = Reflect.get(raster, 'directMaterial') as {
+    pill?: unknown
+  }
+  expect(direct.pill).toBeDefined()
+})
+
+it('a scroll edge is a horizontal blur and a vertical blur with the treatment: two passes', () => {
+  const device = {
+    createShaderModule: shaderModule,
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    pushErrorScope: vi.fn(),
+    popErrorScope: () => Promise.resolve(null),
+  } as unknown as GPUDevice
+  let passes = 0
+  const encoder = {
+    beginRenderPass: () => {
+      passes++
+      return { setPipeline: vi.fn(), setBindGroup: vi.fn(), draw: vi.fn(), end: vi.fn() }
+    },
+    copyTextureToTexture: vi.fn(),
+  } as unknown as GPUCommandEncoder
+  const edge = {
+    rect: [0, 0, 390, 100],
+    sigma: 1.5,
+    solid: 40,
+    strength: 1,
+    tint: [0, 0, 0, 0],
+  } as unknown as ScrollEdge
+  encodeScrollEdges(
+    encoder,
+    device,
+    () => ({ buffer: {} as GPUBuffer, offset: 0, size: 256 }),
+    {} as GPUSampler,
+    target(252, 252),
+    [target(252, 252), target(252, 252)],
+    [0, 0, 84, 84],
+    3,
+    [edge],
+  )
+  expect(passes).toBe(2)
+})
+
+it("the bar kernel's exact variant takes its coordinates and derivative from the target pixel", () => {
+  const modules: string[] = []
+  const written: Float32Array[] = []
+  const device = {
+    createShaderModule: ({ code }: { code: string }) => (modules.push(code), shaderModule()),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: () => ({}),
+    createBindGroup: () => ({}),
+    createBuffer: () => ({ destroy() {} }),
+    pushErrorScope: vi.fn(),
+    popErrorScope: () => Promise.resolve(null),
+  } as unknown as GPUDevice
+  const passes = new Passes(device)
+  const uniform = passes.uniform.bind(passes)
+  passes.uniform = (values: Float32Array<ArrayBuffer>) => (written.push(values), uniform(values))
+  const given: Record<string, number[]> = {
+    __roundedTint: [0.1, 0.2, 0.3, 0.4],
+    __pixelFrame: [237, 12, 252, 252],
+    __quadOrigin: [237, 12],
+  }
+  const values = new Proxy({} as Record<string, number[]>, {
+    get: (_, key) =>
+      given[key as string] ?? (String(key).startsWith('__') ? undefined : [0, 0, 0, 0]),
+  })
+  const textures = { uTexture: target(4, 4) }
+  passes.kernelDraw('bar', values, textures, true, true, [1170, 633])
+  const fragment = modules.find(code => code.includes('fn kernelMain'))!
+  // The derivative is the explicit quad difference; the one fwidth left is in a function nothing
+  // calls.
+  expect(fragment).toContain('quadWidth(_e289)')
+  expect(fragment.split('fwidth(')).toHaveLength(2)
+  expect(fragment.split('materialLobe(')).toHaveLength(2)
+  expect(fragment).toContain('fn main(@builtin(position) position: vec4<f32>)')
+  expect(fragment).toContain('round(saturate(colour) * 255.0) / 255.0')
+  // 78 bar uniforms, the three vertex slots, then pixel frame, quad origin and tint.
+  const slot = (index: number) => [...written[0].subarray(index * 4, index * 4 + 4)]
+  expect(slot(81)).toEqual([237, 12, 252, 252])
+  expect(slot(82).slice(0, 2)).toEqual([237, 12])
+  expect(slot(83).map(v => +v.toFixed(2))).toEqual([0.1, 0.2, 0.3, 0.4])
+  // Without a given pixel frame, a draw covers its whole target from pixel (0, 0).
+  given.__pixelFrame = undefined as unknown as number[]
+  given.__quadOrigin = undefined as unknown as number[]
+  passes.kernelDraw('bar', values, textures, false, true, [252, 252])
+  expect([...written[1].subarray(81 * 4, 83 * 4)]).toEqual([0, 0, 252, 252, 0, 0, 0, 0])
+  passes.destroy()
+})
+
+it("a direct draw keeps each kernel's result-path frame and quad pairing, moved onto the canvas", () => {
+  const { raster } = tabBar()
+  const draws: Record<string, unknown>[] = []
+  Reflect.set(raster, 'passes', {
+    ...Reflect.get(raster, 'passes'),
+    kernelDraw: (name: string, values: Record<string, unknown>) => {
+      draws.push({ name, frame: values.__pixelFrame, quad: values.__quadOrigin })
+      return { pipeline: {}, group: {}, vertices: 6 }
+    },
+  })
+  const encoder = {
+    beginRenderPass: () => ({
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+  } as unknown as GPUCommandEncoder
+  Reflect.get(raster, 'encodeResult').call(raster, encoder, 0)
+  const direct = Reflect.get(raster, 'directMaterial')
+  const shift: [number, number] = [7, 3]
+  Reflect.get(raster, 'directDraws').call(raster, direct, shift, [1170, 2532], undefined)
+  const [bar, pill] = draws.slice(-2)
+  const frame = direct.frame as number[]
+  // The bar kernel drew into the material target, whose pixel (0, 0) is its frame's origin;
+  // the pill drew into the result texture, whose pixel (0, 0) is moved by `shift`.
+  expect(bar.frame).toEqual([frame[0] + 7, frame[1] + 3, frame[2], frame[3]])
+  expect(bar.quad).toEqual([frame[0] + 7, frame[1] + 3])
+  expect(pill.quad).toEqual([7, 3])
+})
+
+it('the diagnostics switch sends every surface down the result path', () => {
+  setResultPathForced(true)
+  try {
+    const { raster, names } = button()
+    raster.draw(0)
+    expect(names()).toEqual(['bar', 'present', 'present-canvas'])
+  } finally {
+    setResultPathForced(false)
+  }
+})
+
+it("a region's material and its lift overlay share the inputs a direct material reads", () => {
+  // The overlay reuses the surface's capture and composed scratch while it is lifted; other
+  // surfaces of the same size do not share them.
+  const keys = (id: string) => {
+    const leased: Record<string, string | undefined> = {}
+    const raster = new WebGPURaster()
+    const image = { width: 10, height: 10 }
+    Object.assign(raster, {
+      graph: {
+        target: (role: string, width: number, height: number, _mip: boolean, key?: string) => {
+          leased[role] = key
+          return { value: target(width, height), release() {} }
+        },
+      },
+      bitmaps: { front: image, rear: image, glyphs: image },
+      imageLeases: [{ key: 'front' }, { key: 'rear' }, { key: 'glyphs' }],
+      setup: {
+        width: 390,
+        height: 844,
+        resolution: 3,
+        spec: { ...tabBarSpec, id },
+      },
+    })
+    Reflect.get(raster, 'allocateScoped').call(raster)
+    return leased
+  }
+  const material = keys('dock')
+  const overlay = keys('dock')
+  const other = keys('region:other')
+  for (const role of ['source', 'pyramid', 'composed', 'vertical']) {
+    expect(material[role]).toBeDefined()
+    expect(overlay[role]).toBe(material[role])
+    expect(other[role]).not.toBe(material[role])
+  }
+  // Results stay each raster's own.
+  expect(overlay.result).not.toBe(material.result)
+})
+
+it('the scroll-edge pipelines compile before the first scroll edge needs them', async () => {
+  const createRenderPipeline = vi.fn(() => ({ getBindGroupLayout: () => ({}) }))
+  const device = {
+    createShaderModule: shaderModule,
+    createRenderPipeline,
+    createRenderPipelineAsync: () => Promise.resolve({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    pushErrorScope: vi.fn(),
+    popErrorScope: () => Promise.resolve(null),
+  } as unknown as GPUDevice
+  await prewarmScrollEdges(device)
+  const encoder = {
+    beginRenderPass: () => ({
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+    copyTextureToTexture: vi.fn(),
+  } as unknown as GPUCommandEncoder
+  encodeScrollEdges(
+    encoder,
+    device,
+    () => ({ buffer: {} as GPUBuffer, offset: 0, size: 256 }),
+    {} as GPUSampler,
+    target(252, 252),
+    [target(252, 252), target(252, 252)],
+    [0, 0, 84, 84],
+    3,
+    [{ rect: [0, 0, 390, 100], sigma: 1.5, solid: 40, strength: 1, tint: [0, 0, 0, 0] } as never],
+  )
+  // No pipeline is compiled in the frame of the first edge.
+  expect(createRenderPipeline).not.toHaveBeenCalled()
+})
+
+it('builds the blur pyramid for clear treatment sheets while skipping it for plain clear glass', () => {
+  const runCapture = (specOverrides: Record<string, unknown>) => {
+    const state = surface(
+      {
+        id: 'region:test',
+        materialProfile: 'chrome',
+        variant: 'clear',
+        frameX: 20,
+        frameY: 20,
+        sampleWidth: 84,
+        sampleHeight: 84,
+        sampleInsetX: 20,
+        sampleInsetY: 20,
+        shape: {
+          first: { centerX: 22, centerY: 22, halfWidth: 22, halfHeight: 22, radius: 22 },
+          blendRadius: 0,
+        },
+        ...specOverrides,
+      },
+      [84, 84],
+      [84, 84],
+    )
+    // Restore the real encodeCapture on this raster instance so we test its pyramid branch.
+    delete (state.raster as unknown as Record<string, unknown>).encodeCapture
+    const pyramidCalls: unknown[][] = []
+    const device = {
+      createShaderModule: shaderModule,
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      pushErrorScope: vi.fn(),
+      popErrorScope: () => Promise.resolve(null),
+      queue: { submit: vi.fn(), writeBuffer: vi.fn() },
+    }
+    const pyramid = {
+      texture: {
+        createView: () => ({}),
+      },
+      width: 128,
+      height: 128,
+      levels: 3,
+    } as unknown as Target
+    Object.assign(state.raster, {
+      device,
+      bitmaps: { front: { width: 10, height: 10 }, rear: { width: 10, height: 10 } },
+      imageLeases: [{ key: 'front' }, { key: 'rear' }],
+      targets: { ...Reflect.get(state.raster, 'targets'), pyramid },
+      passes: {
+        ...Reflect.get(state.raster, 'passes'),
+        pyramid: (...args: unknown[]) => pyramidCalls.push(args),
+        uniform: () => ({ buffer: {} as GPUBuffer, offset: 0, size: 256 }),
+      },
+    })
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+        end: vi.fn(),
+      }),
+      beginComputePass: () => ({
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        dispatchWorkgroups: vi.fn(),
+        end: vi.fn(),
+      }),
+    } as unknown as GPUCommandEncoder
+    const setup = Reflect.get(state.raster, 'setup')
+    const layout = {
+      spec: setup.spec,
+      appearance: 'light',
+      resolution: 3,
+      width: 84,
+      height: 84,
+      sampleWidth: 84,
+      sampleHeight: 84,
+      local: false,
+    }
+    Reflect.get(state.raster, 'encodeCapture').call(
+      state.raster,
+      {
+        encoder,
+        x: 0,
+        layout,
+        backdrop: { installed: false, under: () => [], edgesUnder: () => [] },
+        backdropRect: [0, 0, 84, 84],
+        backdropKey: 'k',
+        background: [1, 1, 1, 1],
+      },
+      0.5,
+    )
+    return {
+      pyramidMarked: state.graph.matches(pyramid, Reflect.get(state.raster, 'captureKey')),
+      pyramidCount: pyramidCalls.length,
+    }
+  }
+
+  // Translucent-detent sheet (clear + treatment 'sheet') MUST build targets.pyramid.
+  const sheet = runCapture({ treatment: 'sheet' })
+  expect(sheet.pyramidMarked).toBe(true)
+  expect(sheet.pyramidCount).toBe(1)
+
+  // Plain clear glass without a treatment skips pyramid generation.
+  const plainClear = runCapture({})
+  expect(plainClear.pyramidMarked).toBe(false)
+  expect(plainClear.pyramidCount).toBe(0)
+})
+
+it('uses directStaticPlane only for full non-edge planes and refuses banded bar planes and clear tab bars', () => {
+  const makePlane = (rows?: readonly { top: number; bottom: number }[]) => ({
+    layer: {
+      id: 'content',
+      owner: 'main',
+      key: 'plane-key',
+      resolution: 3,
+      origin: { x: 0, y: 0 },
+      scroll: { x: 0, y: 0 },
+      width: 390,
+      height: 844,
+      clip: [0, 0, 390, 844] as readonly [number, number, number, number],
+      fill: [1, 1, 1, 1] as readonly number[],
+      rows,
+    },
+  })
+  const makeFrame = (
+    raster: WebGPURaster,
+    plane: ReturnType<typeof makePlane>,
+    edges: unknown[] = [],
+  ) => {
+    const setup = Reflect.get(raster, 'setup')
+    return {
+      encoder: {} as GPUCommandEncoder,
+      x: 0,
+      layout: {
+        spec: setup.spec,
+        appearance: 'light',
+        resolution: 3,
+        width: setup.width,
+        height: setup.height,
+        sampleWidth: setup.spec.sampleWidth,
+        sampleHeight: setup.spec.sampleHeight,
+        local: false,
+      },
+      backdrop: {
+        installed: true,
+        edgesUnder: () => edges,
+        under: () => [{ plane, clip: [0, 0, 390, 844] }],
+      },
+      backdropRect: [
+        setup.spec.frameX - setup.spec.sampleInsetX,
+        setup.spec.frameY - setup.spec.sampleInsetY,
+        setup.spec.sampleWidth,
+        setup.spec.sampleHeight,
+      ],
+      sampleRect: [
+        (setup.spec.frameX - setup.spec.sampleInsetX) * 3,
+        (setup.spec.frameY - setup.spec.sampleInsetY) * 3,
+        setup.spec.sampleWidth * 3,
+        setup.spec.sampleHeight * 3,
+      ],
+      backdropKey: 'plane-key',
+      background: [1, 1, 1, 1],
+    }
+  }
+
+  // A resting bar over a full static plane with no scroll edge qualifies for directStaticPlane.
+  const fullBar = button({ frameX: 100, frameY: 200 })
+  expect(
+    Reflect.get(fullBar.raster, 'directStaticPlane').call(
+      fullBar.raster,
+      makeFrame(fullBar.raster, makePlane()),
+      'bar',
+    ),
+  ).toBeDefined()
+
+  // A partially banded plane (gaps outside captured bands) is rejected for bar coarse mips.
+  expect(
+    Reflect.get(fullBar.raster, 'directStaticPlane').call(
+      fullBar.raster,
+      makeFrame(fullBar.raster, makePlane([{ top: 0, bottom: 320 }])),
+      'bar',
+    ),
+  ).toBeUndefined()
+
+  // An overlapping scroll edge forces the capture path so the edge composites into the backdrop.
+  expect(
+    Reflect.get(fullBar.raster, 'directStaticPlane').call(
+      fullBar.raster,
+      makeFrame(fullBar.raster, makePlane(), [
+        { rect: [0, 0, 390, 120], solid: 118, sigma: 2, tint: [1, 1, 1, 0.5], strength: 1 },
+      ]),
+      'bar',
+    ),
+  ).toBeUndefined()
+
+  // A clear-variant tab bar still runs encodeCapture so encodeTabSelection reads fresh source.
+  const clearDock = surface({ ...tabBarSpec, variant: 'clear' }, [390, 844], [488, 318])
+  const captureSpy = vi.fn()
+  Reflect.set(clearDock.raster, 'encodeCapture', captureSpy)
+  const frame = makeFrame(clearDock.raster, makePlane())
+  frame.encoder = {
+    beginRenderPass: () => ({
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+  } as unknown as GPUCommandEncoder
+  ;(frame.backdrop as unknown as Record<string, unknown>).texture = vi.fn(() =>
+    target(390 * 3, 844 * 3),
+  )
+  Reflect.get(clearDock.raster, 'encodeVisibleResult').call(
+    clearDock.raster,
+    frame,
+    'material',
+    'res',
+  )
+  expect(captureSpy).toHaveBeenCalledTimes(1)
+})
+
+it('caches Backdrop.areaPyramid once per plane capture key across repeated frames', () => {
+  const held = new Map<unknown, string>()
+  let createdPyramids = 0
+  const graph = {
+    retain: (key: string) => ({ value: { width: 120, height: 120, key }, release: vi.fn() }),
+    target: (role: string, width: number, height: number) => {
+      if (role === 'plane-pyramid') createdPyramids++
+      return {
+        value: {
+          texture: { createView: () => ({}) },
+          width,
+          height,
+          levels: 3,
+        } as unknown as Target,
+        release: vi.fn(),
+      }
+    },
+    upload: vi.fn(),
+    matches: (t: Target, key: string) => held.get(t) === key,
+    mark: (t: Target, key: string) => held.set(t, key),
+  }
+  const backdrop = Backdrop.for({ subscribe: () => () => {} } as never)
+  Reflect.set(backdrop, 'graph', graph)
+  backdrop.setLayers([
+    {
+      id: 'content',
+      owner: 'main',
+      key: 'plane-v1',
+      resolution: 3,
+      origin: { x: 0, y: 0 },
+      scroll: { x: 0, y: 0 },
+      width: 40,
+      height: 40,
+      clip: [0, 0, 40, 40],
+      fill: [1, 1, 1, 1],
+    },
+  ])
+  const plane = backdrop.under([0, 0, 40, 40], undefined, false)[0]!.plane
+  const copy = vi.fn()
+  const passes = {
+    copy,
+    uniform: () => ({ buffer: {} as GPUBuffer, offset: 0, size: 256 }),
+  }
+  const device = {
+    createShaderModule: shaderModule,
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    pushErrorScope: vi.fn(),
+    popErrorScope: () => Promise.resolve(null),
+  } as unknown as GPUDevice
+  const encoder = {
+    beginRenderPass: () => ({
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+    beginComputePass: () => ({
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      dispatchWorkgroups: vi.fn(),
+      end: vi.fn(),
+    }),
+  } as unknown as GPUCommandEncoder
+
+  const first = backdrop.areaPyramid(plane, encoder, passes as never, device)
+  const second = backdrop.areaPyramid(plane, encoder, passes as never, device)
+  expect(createdPyramids).toBe(1)
+  expect(copy).toHaveBeenCalledTimes(1)
+  expect(second.pyramid).toBe(first.pyramid)
+})
+
+it('caps resting chrome canvas headroom to 44 pt while preserving full sampleInsetY on chrome-lift', () => {
+  const spec = {
+    id: 'dock',
+    frameX: 21,
+    frameY: 750,
+    sampleWidth: 476,
+    sampleHeight: 318,
+    sampleInsetX: 64,
+    sampleInsetY: 128,
+  } as never
+  const geometry = { width: 390, height: 844 } as never
+  expect(surfaceViewport(spec, geometry, false)).toEqual([0, 706, 390, 138])
+  expect(surfaceViewport(spec, geometry, true)).toEqual([0, 622, 390, 222])
+})

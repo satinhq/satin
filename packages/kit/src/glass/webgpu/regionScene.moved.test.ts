@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
-import { GLASS_RENDERER_PROTOCOL } from '../rendererContract.ts'
-import { Backdrop } from './backdrop.ts'
-import { RegionScene } from './regionScene.ts'
-import type { LayerDevice } from './layers.ts'
+import { GLASS_RENDERER_PROTOCOL } from '../../../../glass/dist/rendererContract.js'
+import { Backdrop } from '../../../../glass/dist/webgpu/backdrop.js'
+import { RegionScene } from '../../../../glass/dist/webgpu/regionScene.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
 
 // A presenter is marked "moved" when a backdrop plane scrolls. Scroll-attached glass is marked
 // too: the scroll offset reaches the renderer before the scene that moves the glass with its

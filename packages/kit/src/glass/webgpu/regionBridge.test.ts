@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { GlassRegionRegistry } from '../regionRegistry.ts'
-import { Glass } from '../regions.ts'
+import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
+import { Glass } from '../../../../glass/dist/regions.js'
 import { subscribeGlassErrors } from '../errors.ts'
 import type { WebGPUClient } from './client.ts'
-import type { GlassRendererRequest } from '../rendererContract.ts'
+import type { GlassRendererRequest } from '../../../../glass/dist/rendererContract.js'
 import { RegionBridge } from './regionBridge.ts'
 import { bindToolbarMaterialContent } from '../toolbarMaterialContext.ts'
-import { animateLayout } from '../../motion/animate.ts'
-import type { GlassRendererOperation } from '../rendererContract.ts'
+import { animateLayout } from '../../../../glass/dist/motion/animate.js'
+import type { GlassRendererOperation } from '../../../../glass/dist/rendererContract.js'
 
-vi.mock('./foreground.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 
@@ -116,7 +116,7 @@ it('lifts current-width ink before a quick press and release during layout motio
 })
 
 it('refreshes changed accessory content before lifting it and while the contact stays held', async () => {
-  const { captureRegionForeground } = await import('./foreground.ts')
+  const { captureRegionForeground } = await import('../../../../glass/dist/webgpu/foreground.js')
   const captured: string[] = []
   vi.mocked(captureRegionForeground).mockImplementation(async element => {
     captured.push(element.textContent ?? '')
@@ -814,7 +814,7 @@ it.each([3, 4])(
 )
 
 it('posts a menu scene without ink and shows the live rows when the ink capture fails', async () => {
-  const { captureRegionForeground } = await import('./foreground.ts')
+  const { captureRegionForeground } = await import('../../../../glass/dist/webgpu/foreground.js')
   vi.mocked(captureRegionForeground).mockRejectedValueOnce(Error('unsupported content'))
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const requests: { request: GlassRendererRequest }[] = []
@@ -871,7 +871,7 @@ it('posts a menu scene without ink and shows the live rows when the ink capture 
 })
 
 async function menuInkFixture() {
-  const { captureRegionForeground } = await import('./foreground.ts')
+  const { captureRegionForeground } = await import('../../../../glass/dist/webgpu/foreground.js')
   const capture = vi.mocked(captureRegionForeground)
   capture.mockClear()
   const getContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext')!
@@ -1076,7 +1076,7 @@ function deferred<Value>() {
   return { promise, resolve }
 }
 async function dropTransportFixture(bind = true) {
-  const { captureRegionForeground } = await import('./foreground.ts')
+  const { captureRegionForeground } = await import('../../../../glass/dist/webgpu/foreground.js')
   const capture = vi.mocked(captureRegionForeground)
   capture.mockReset()
   capture.mockImplementation(async () => document.createElement('canvas'))
@@ -1497,7 +1497,7 @@ it('does not rewrite a presenter canvas whose geometry is unchanged', async () =
 })
 
 it('carries both toolbar symbols in the shared capsule ink', async () => {
-  const { captureRegionForeground } = await import('./foreground.ts')
+  const { captureRegionForeground } = await import('../../../../glass/dist/webgpu/foreground.js')
   const capturedSymbols: string[] = []
   vi.mocked(captureRegionForeground).mockImplementation(async element => {
     capturedSymbols.push(element.textContent ?? '')
@@ -1687,12 +1687,12 @@ it('replaces scroll presenters in their new DOM layer and retains old pixels unt
   fixed.style.position = 'fixed'
   fixed.style.zIndex = '9'
   source.append(fixed)
-  const { WebGPURaster } = await import('./raster.ts')
-  const { Backdrop } = await import('./backdrop.ts')
+  const { WebGPURaster } = await import('../../../../glass/dist/webgpu/raster.js')
+  const { Backdrop } = await import('../../../../glass/dist/webgpu/backdrop.js')
   const owner = {
     subscribe: () => () => {},
     attach: async () => ({}),
-  } as unknown as import('./layers.ts').LayerDevice
+  } as unknown as import('../../../../glass/dist/webgpu/layers.js').LayerDevice
   const backdrop = Backdrop.for(owner)
   backdrop.setLayers([])
   let raster: InstanceType<typeof WebGPURaster> | undefined
@@ -2218,7 +2218,7 @@ it('holds the previous field sweep until the membership spring settles, then shr
     },
   })
   const operations: GlassRendererOperation[] = []
-  let notify!: (event: import('../rendererContract.ts').GlassRegionEvent) => void
+  let notify!: (event: import('../../../../glass/dist/rendererContract.js').GlassRegionEvent) => void
   const bridge = new RegionBridge(
     {
       documentOwned: true,
@@ -2486,6 +2486,128 @@ it('retains an intermediate when its queued confirmation coalesces after retirem
     expect((intermediate.canvas as HTMLCanvasElement).hidden).toBe(false)
   } finally {
     fixture.bridge.unbind()
+    vi.useRealTimers()
+  }
+})
+
+// Lab sheet trace (Nov 25): the sheet's clock frame asked for one more frame before its scene
+// left, so the sheet's first moving frame came a whole frame after its clock.
+it('sends the scene for a sheet glass clock without waiting for another frame', async () => {
+  const { registry, source } = registeredCapsule('sheet')
+  const messages: GlassRendererRequest[] = []
+  const client = {
+    request: async (message: { request: GlassRendererRequest }) => {
+      messages.push(message.request)
+    },
+    onEvent: () => () => {},
+  } as unknown as WebGPUClient
+  // No frame ever runs: anything waiting for one never reaches the renderer.
+  vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 140, height: 100, close() {} }))
+  const bridge = new RegionBridge(client, 'light')
+  bridge.bind(registry, source)
+  try {
+    await bridge.refresh()
+    const before = messages.length
+    window.dispatchEvent(new Event('satin-presentation-motion'))
+    await vi.waitFor(() =>
+      expect(
+        messages
+          .slice(before)
+          .flatMap(message => (message.type === 'transaction' ? message.requests : [message]))
+          .some(message => message.type === 'scene'),
+      ).toBe(true),
+    )
+  } finally {
+    bridge.unbind()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('skips layout/style reads in syncReadiness for already-presented regions, restarts deadlines cleanly on presentation-gate false, and re-checks visibility on receipt revoke (REVIEW-18 SF4, S1)', async () => {
+  vi.useFakeTimers()
+  const errors: string[] = []
+  const unsubscribe = subscribeGlassErrors(error => errors.push(error.message))
+  let onClientEvent: ((event: { type: string; allowed?: boolean }) => void) | undefined
+  let materialAvailable = true
+  const client = {
+    request: async () => ({ presented: materialAvailable ? ['pill'] : [] }),
+    onEvent: (listener: (event: { type: string; allowed?: boolean }) => void) => {
+      onClientEvent = listener
+      return () => {
+        onClientEvent = undefined
+      }
+    },
+  } as unknown as WebGPUClient
+  const registry = new GlassRegionRegistry()
+  const source = document.createElement('div')
+  const element = document.createElement('div')
+  const canvas = document.createElement('canvas')
+  element.append(canvas)
+  source.append(element)
+  document.body.append(source)
+  const rect = vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 44))
+  Object.defineProperty(canvas, 'transferControlToOffscreen', { value: () => ({}) })
+  registry.register({
+    id: 'pill',
+    element,
+    canvas,
+    descriptor: { id: 'pill', material: Glass.regular.material, shape: 'capsule' as const },
+  })
+  const bridge = new RegionBridge(client, 'light')
+  const syncReadiness = () => (bridge as unknown as { syncReadiness: () => void }).syncReadiness()
+  try {
+    bridge.bind(registry, source)
+    await bridge.refresh()
+    expect(canvas.dataset.satinGlassPresented).toBe('true')
+
+    // 1. SF4(a): Already-presented region skips getBoundingClientRect / getComputedStyle on syncReadiness.
+    const gcs = vi.spyOn(window, 'getComputedStyle')
+    rect.mockClear()
+    gcs.mockClear()
+    syncReadiness()
+    expect(rect).not.toHaveBeenCalled()
+    expect(gcs).not.toHaveBeenCalled()
+
+    // 2. S1: Presented region becomes hidden/offscreen, then a receipt revokes presentation.
+    // Revoke must queue a fresh readiness sync (not reuse stale visible=true) so no false timeout fires.
+    element.style.visibility = 'hidden'
+    materialAvailable = false
+    await bridge.refresh()
+    expect(canvas.dataset.satinGlassPresented).not.toBe('true')
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(errors).toEqual([])
+
+    // 3. SF4(b): Restore presentation while visible, then emit presentation-gate:false while hidden,
+    // and then while visible. Gate false must clear satinGlassPresented BEFORE syncReadiness so
+    // deadlines re-evaluate fresh visibility rather than skipping every presented region.
+    element.style.visibility = 'visible'
+    materialAvailable = true
+    await bridge.refresh()
+    expect(canvas.dataset.satinGlassPresented).toBe('true')
+
+    // Move offscreen before presentation-gate:false -> must NOT fire timeout because syncReadiness re-reads.
+    rect.mockReturnValue(new DOMRect(0, 0, 0, 0))
+    onClientEvent!({ type: 'presentation-gate', allowed: false })
+    expect(canvas.dataset.satinGlassPresented).not.toBe('true')
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(errors).toEqual([])
+
+    // Now move back onscreen and re-present, then gate:false while onscreen -> deadline fires after 10 s.
+    rect.mockReturnValue(new DOMRect(0, 0, 100, 44))
+    onClientEvent!({ type: 'presentation-gate', allowed: true })
+    await bridge.refresh()
+    expect(canvas.dataset.satinGlassPresented).toBe('true')
+    onClientEvent!({ type: 'presentation-gate', allowed: false })
+    expect(canvas.dataset.satinGlassPresented).not.toBe('true')
+    await vi.advanceTimersByTimeAsync(10_001)
+    expect(
+      errors.some(message => message.includes('pill') && message.includes('not presented')),
+    ).toBe(true)
+    gcs.mockRestore()
+  } finally {
+    bridge.unbind()
+    unsubscribe()
     vi.useRealTimers()
   }
 })

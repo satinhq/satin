@@ -197,7 +197,8 @@ export function installExperienceRuntime(
   // The layout viewport ignores the keyboard; the visual viewport shrinks by its height.
   // Read through `window`: a browser without the API must not throw on the bare name.
   const viewport = window.visualViewport
-  const keyboardShowing = () => (viewport?.height ?? innerHeight) < innerHeight - 120
+  const keyboardShowing = () =>
+    (viewport && viewport.height > 0 ? viewport.height : innerHeight) < innerHeight - 120
   // Emphasis only: which step is most plausibly next. It never claims a step was done.
   const setStep = (step: number) => {
     root.dataset.step = String(step)

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import { roundedRectDistance } from '../fieldGeometry.ts'
-import { closeButtonCenter, keyed, menuFieldFrame, MENU_FIELD } from './menuField.ts'
-import { menuMorphDuration, sampleMenuMorph } from './menuMorphMotion.ts'
+import { roundedRectDistance } from '../../../../glass/dist/fieldGeometry.js'
+import { closeButtonCenter, keyed, menuFieldFrame, MENU_FIELD } from '../../../../glass/dist/lens/menuField.js'
+import { menuMorphDuration, sampleMenuMorph } from '../../../../glass/dist/lens/menuMorphMotion.js'
 
 const home = { centerX: 398, centerY: 84, halfWidth: 22, halfHeight: 22, radius: 22 }
 const panelFrame = { x: 172, y: 62, width: 250, height: 188 }
@@ -184,4 +184,16 @@ it('a plain label drop closes as one fading body without reforming a toolbar but
   expect(frame.members).toHaveLength(1)
   expect(frame.members[0]).toEqual(settledPanel)
   expect(frame.ink[0]?.opacity ?? 0).toBeLessThan(0.2)
+})
+
+it('starts a one-row menu close with the capsule the user just pressed', () => {
+  const oneRow = { ...settledPanel, halfHeight: 31, radius: 31 }
+  const frame = menuFieldFrame({
+    direction: 'close',
+    ms: 0,
+    panel: oneRow,
+    home,
+    panelFrame: { x: 172, y: 125, width: 250, height: 62, radius: 31 },
+  })
+  expect(frame.members[0].radius).toBe(oneRow.radius)
 })

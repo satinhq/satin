@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import { PadSearchDrawer } from './PadSearchDrawer.tsx'
 import { NavigationSearchRow, navigationSearchRowOf } from '../navigation/NavigationSearchRow.tsx'
@@ -425,7 +426,10 @@ function transition(
   drawer.toggleAttribute('data-satin-search-presented', presented)
   const anchorAfter = anchor?.isConnected ? box(anchor).top : anchorBefore
   const keepContent = presented || scrollBefore > 1
-  scroller.scrollTop = keepContent ? Math.max(0, scrollBefore + anchorAfter - anchorBefore) : 0
+  setProgrammaticScrollTop(
+    scroller,
+    keepContent ? Math.max(0, scrollBefore + anchorAfter - anchorBefore) : 0,
+  )
   if (!animate) return null
 
   // 3. Animate every part from where it was to its new place.

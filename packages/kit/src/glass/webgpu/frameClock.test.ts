@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { PageFrameHost, WorkerFrameClock, workerAnimationFrameClock } from './frameClock.ts'
-import { evaluateTrack } from './cadence.ts'
-import type { Envelope } from '../worker/protocol.ts'
+import { PageFrameHost, WorkerFrameClock, workerAnimationFrameClock } from '../../../../glass/dist/webgpu/frameClock.js'
+import { evaluateTrack } from '../../../../glass/dist/webgpu/cadence.js'
+import type { Envelope } from '../../../../glass/dist/worker/protocol.js'
 
 afterEach(() => vi.unstubAllGlobals())
 it('samples a retained track on worker frames without waiting for a page reply', () => {

@@ -32,7 +32,16 @@ export class FallbackRegions {
   private disposed = false
   private registry: GlassRegionRegistry | undefined
   private appearance: 'light' | 'dark'
-  constructor(registry: GlassRegionRegistry | undefined, appearance: 'light' | 'dark') {
+  private readonly sampled: boolean
+  private readonly temporary: boolean
+  constructor(
+    registry: GlassRegionRegistry | undefined,
+    appearance: 'light' | 'dark',
+    sampled = true,
+    temporary = false,
+  ) {
+    this.temporary = temporary
+    this.sampled = sampled
     this.registry = registry
     this.appearance = appearance
     if (!registry) return
@@ -56,6 +65,7 @@ export class FallbackRegions {
     this.refresh()
   }
   refresh() {
+    if (this.disposed) return
     const registrations = this.registry?.values() ?? []
     this.canvases.update([
       ...registrations.flatMap(entry => [entry.canvas, ...(entry.overlay ? [entry.overlay] : [])]),
@@ -75,7 +85,7 @@ export class FallbackRegions {
       show: entry.canvas.dataset.satinGlassShow,
     }))
     this.commitFrame = requestAnimationFrame(() => {
-      if (this.disposed) return
+      if (this.disposed || this.temporary) return
       // CSS samples the live backdrop. It needs no image capture, but first-show ownership and
       // generation checks are identical to the other material renderer's submission receipts.
       confirmHeldSources(
@@ -100,7 +110,21 @@ export class FallbackRegions {
       const height = element.offsetHeight
       if (!width || !height) continue
       // Only menu endpoint submission needs viewport geometry; ordinary motion stays local.
-      const box = descriptor.emerge ? element.getBoundingClientRect() : { x: 0, y: 0 }
+      const container =
+        descriptor.container && this.registry?.containers.get(descriptor.container.id)
+      const field =
+        descriptor.morph &&
+        descriptor.union !== undefined &&
+        !descriptor.emerge &&
+        !glassShapeTrack(element) &&
+        element.offsetParent === container?.element
+          ? container
+          : undefined
+      const box = descriptor.emerge
+        ? element.getBoundingClientRect()
+        : field
+          ? { x: element.offsetLeft, y: element.offsetTop }
+          : { x: 0, y: 0 }
       const region: GlassRegion = {
         ...descriptor,
         // CSS already inherits the owner transform; its outline stays in layout points.
@@ -111,14 +135,23 @@ export class FallbackRegions {
       }
       const signature = JSON.stringify([region, this.appearance])
       let entry = this.entries.get(id)
+      const host = field?.element ?? element
+      if (entry && entry.material.element.parentElement !== host) {
+        entry.ink?.cancel()
+        entry.material.dispose()
+        this.entries.delete(id)
+        entry = undefined
+      }
       if (!entry) {
         entry = {
-          material: new FallbackMaterial(element),
+          material: new FallbackMaterial(host, { sampled: this.sampled }),
           signature: '',
           generation: 0,
         }
         this.entries.set(id, entry)
       }
+      if (this.temporary) entry.material.element.dataset.satinViewportMaterial =
+        matchMedia('(prefers-reduced-transparency: reduce)').matches ? 'opaque' : 'sampled'
       if (entry.signature === signature) continue
       const previous = entry.signature
       entry.signature = signature
@@ -132,7 +165,29 @@ export class FallbackRegions {
         resolution: 1,
       }
       const scene = { revision: 0, regions: [region], layers: [region.layer], scrolls: [] }
-      const spec = regionSpec(region, presenter, scene)
+      const spec = { ...regionSpec(region, presenter, scene), tint: descriptor.material.tint }
+      // The shader adds an almost transparent white highlight to interactive regions.
+      // CSS supplies its own rim and fill. Only an authored tint replaces that fill.
+      if (field) {
+        if (this.temporary) {
+          entry.material.element.style.setProperty('--satin-field-x', `${box.x}px`)
+          entry.material.element.style.setProperty('--satin-field-y', `${box.y}px`)
+        }
+        const first = spec.shape.first
+        const motion = entry.material.paintField(
+          {
+            ...spec,
+            shape: {
+              ...spec.shape,
+              first: { ...first, centerX: box.x + first.centerX, centerY: box.y + first.centerY },
+            },
+          },
+          this.appearance,
+          field.continuous,
+        )
+        if (motion && !this.temporary) this.registry?.fieldMotion({ type: 'field-motion', regionId: id, ...motion })
+        continue
+      }
       const emerge = region.emerge
       if (region.shapeTrack && !emerge) {
         const track = region.shapeTrack
@@ -157,7 +212,7 @@ export class FallbackRegions {
           )
         continue
       }
-      if (!emerge || emerge.ready === false) {
+      if (!emerge || emerge.ready === false || this.temporary) {
         entry.material.paint(spec, this.appearance)
         continue
       }
@@ -276,17 +331,25 @@ export class FallbackRegions {
       })
     }
   }
-  dispose() {
+  get canvasElements() {
+    return this.canvases.canvases
+  }
+
+  releaseCanvases() {
     this.disposed = true
     window.removeEventListener(GLASS_SHAPE_TRACK_EVENT, this.schedule)
     cancelAnimationFrame(this.frame)
     cancelAnimationFrame(this.commitFrame)
-    this.unsubscribe.forEach(unsubscribe => unsubscribe())
+    this.unsubscribe.splice(0).forEach(unsubscribe => unsubscribe())
+    this.canvases.dispose()
+  }
+
+  dispose() {
+    this.releaseCanvases()
     this.entries.forEach(entry => {
       entry.ink?.cancel()
       entry.material.dispose()
     })
     this.entries.clear()
-    this.canvases.dispose()
   }
 }

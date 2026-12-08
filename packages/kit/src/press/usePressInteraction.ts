@@ -28,6 +28,7 @@ import {
 } from './stateMachine.ts'
 import { ROW_HIGHLIGHT_DELAY_MS, PRESSABLE_RETENTION_OFFSET_PX } from './tokens.ts'
 import { registerPointerPressCancellation } from './gestureArbitration.ts'
+import { afterPressFrame } from './afterPressFrame.ts'
 
 const PRESS_KEYS = new Set<PressKey>(['Enter', ' '])
 const CLICK_SESSION_TIMEOUT_MS = 1_000
@@ -70,9 +71,21 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     onPressStateChangeRef.current = onPressStateChange
   }, [onPress, prefetch, onPressStateChange])
 
+  const pendingPrefetchRef = useRef<(() => void) | undefined>(undefined)
   const cancelPrefetch = () => {
+    pendingPrefetchRef.current?.()
+    pendingPrefetchRef.current = undefined
     prefetchControllerRef.current?.abort()
     prefetchControllerRef.current = undefined
+  }
+  /** A touch's prefetch starts behind the press's first frame (afterPressFrame.ts). */
+  const beginPrefetchAfterPressFrame = () => {
+    cancelPrefetch()
+    if (!prefetchRef.current) return
+    pendingPrefetchRef.current = afterPressFrame(() => {
+      pendingPrefetchRef.current = undefined
+      beginPrefetch()
+    })
   }
   const beginPrefetch = () => {
     cancelPrefetch()
@@ -88,6 +101,8 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     }
   }
   const acceptPrefetch = () => {
+    // A release before the deferred start still hands the destination its prefetch.
+    if (pendingPrefetchRef.current) beginPrefetch()
     // A successful release hands work to the destination. Do not abort it when
     // navigation unmounts the source control before the destination subscribes.
     prefetchControllerRef.current = undefined
@@ -188,7 +203,7 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     if (event.pointerType === 'mouse') element.setPointerCapture(event.pointerId)
     updateRowFeedback('down')
     renderPressState('pressed')
-    beginPrefetch()
+    beginPrefetchAfterPressFrame()
   }
 
   const handlePointerMove = (event: PointerEvent<T>) => {

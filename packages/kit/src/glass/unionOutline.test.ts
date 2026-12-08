@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { glassBlendRadius, type GlassFieldMember } from './morphField.ts'
+import { glassBlendRadius, type GlassFieldMember } from '../../../glass/dist/morphField.js'
 import { glassUnionOutline } from './unionOutline.ts'
 
 const circle = (x: number): GlassFieldMember => ({

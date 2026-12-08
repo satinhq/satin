@@ -17,14 +17,14 @@ import {
   toolbarMenuTrigger,
   ToolbarMaterialPortal,
 } from '../glass/toolbarMaterialContext.ts'
-import { Glass } from '../glass/regions.ts'
+import { Glass } from '../../../glass/dist/regions.js'
 import { Menu } from '../glass/Menu.tsx'
 import { Menu as PublicMenu } from '../public/actions.tsx'
 import { Label } from '../public/Label.tsx'
-import { GlassRegionRegistry } from '../glass/regionRegistry.ts'
+import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { registerToolbarMotion } from './toolbarMotionOwner.ts'
 import { glassShapeTrack } from '../glass/shapeTrackRegistry.ts'
-import { shapeTrackFrame } from '../glass/shapeTrack.ts'
+import { shapeTrackFrame } from '../../../glass/dist/shapeTrack.js'
 import { toolbarCorrespondence } from './toolbarCorrespondence.ts'
 
 it('keeps the trailing action paired when a leading capsule is inserted', () => {

@@ -36,6 +36,8 @@ function FieldNotes() {
                   src={`/preview/glass-playground/study-${index}-${appearance}.webp`}
                   alt={`Original ${title.toLowerCase()} study of fine lines, type and intersecting shapes.`}
                   contentMode="fit"
+                  width={1200}
+                  height={1500}
                 />
                 <figcaption>
                   <span>{title}</span>
@@ -50,7 +52,7 @@ function FieldNotes() {
   )
 }
 function App() {
-  return <TabView />
+  return <TabView tabBarMinimizeBehavior="onScrollDown" />
 }
 const routes = defineRoutes({
   studio: route(GlassPlayground, { title: 'Studio', titleDisplay: 'none' }),

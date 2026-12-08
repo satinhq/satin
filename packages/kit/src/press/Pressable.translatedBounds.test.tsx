@@ -344,7 +344,9 @@ it('starts data on contact, abandons a scroll, and hands a released request to i
     ),
   )
   dispatchPointer('pointerdown', 60)
-  await act(async () => {})
+  // The prefetch starts behind the press's first frame (afterPressFrame.ts).
+  expect(requests).toHaveLength(0)
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)))
   expect(requests[0]!.signal.aborted).toBe(false)
   expect(destination).toBeUndefined()
   act(() => cancelPointerPressForOwnedGesture(POINTER_ID))
@@ -352,12 +354,42 @@ it('starts data on contact, abandons a scroll, and hands a released request to i
   requests[0]!.resolve('Obsolete mail')
   await act(async () => {})
   expect(messages.getSnapshot('mail').hasData).toBe(false)
+  // A release before that frame still hands the destination its prefetch.
   dispatchPointer('pointerdown', 60)
-  await act(async () => {})
   dispatchPointer('pointerup', 60)
   act(() => root.render(null))
+  await act(async () => {})
   expect(requests[1]!.signal.aborted).toBe(false)
   requests[1]!.resolve('Full message')
   expect(await destination).toBe('Full message')
   expect(requests).toHaveLength(2)
 })
+
+it.each(['cancel', 'unmount'] as const)(
+  'never starts a prefetch whose touch ends by %s before its press frame',
+  async end => {
+    const requests: AbortSignal[] = []
+    const messages = defineResource(
+      (_id: string, signal) =>
+        new Promise<string>(() => {
+          requests.push(signal)
+        }),
+    )
+    act(() =>
+      root.render(
+        <Pressable
+          feedback="row"
+          prefetch={signal => messages.prefetch('mail', signal)}
+          onPress={() => {}}
+        >
+          Read
+        </Pressable>,
+      ),
+    )
+    dispatchPointer('pointerdown', 60)
+    if (end === 'cancel') dispatchPointer('pointercancel', 60)
+    else act(() => root.render(null))
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(requests).toHaveLength(0)
+  },
+)

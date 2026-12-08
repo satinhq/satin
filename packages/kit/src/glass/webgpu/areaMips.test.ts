@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { footprint, PYRAMID_GRID, pyramidContent, pyramidStorage } from './areaMips.ts'
+import { footprint, PYRAMID_GRID, pyramidContent, pyramidStorage } from '../../../../glass/dist/webgpu/areaMips.js'
 
 /** One level of the bar pyramid as the compute shader builds it (one axis): each destination
  * texel averages the source texels under it, weighted by overlap and by how much is content. */

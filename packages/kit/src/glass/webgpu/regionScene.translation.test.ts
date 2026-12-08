@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest'
-import { GLASS_RENDERER_PROTOCOL, type GlassPresenter } from '../rendererContract.ts'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
-import { RegionScene } from './regionScene.ts'
-import type { LayerDevice } from './layers.ts'
+import { GLASS_RENDERER_PROTOCOL, type GlassPresenter } from '../../../../glass/dist/rendererContract.js'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import { RegionScene } from '../../../../glass/dist/webgpu/regionScene.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
 
 it.each([
   { name: 'common scroll', origin: { x: 10, y: -200 }, anchor: { x: 30, y: -180 }, dx: 0, dy: 0 },

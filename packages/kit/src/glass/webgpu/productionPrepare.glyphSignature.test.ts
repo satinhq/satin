@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
-import type { RuntimeGeometry, RuntimeOptions, SurfaceRenderSpec } from '../renderSpecs.ts'
+import type { RuntimeGeometry, RuntimeOptions, SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 import { glyphSignature } from './productionPrepare.ts'
 
 // The ink capture draws every box of a tab that has a background (foreground.ts): a dot badge is
@@ -63,4 +63,25 @@ it('a badge that changes colour, and a dot that becomes a number, are other ink'
     'rgb(0, 122, 255)'
   expect(signature(bar)).not.toBe(dotted)
   expect(signature(dock('number'))).not.toBe(dotted)
+})
+
+it('ignores unselected style.color churn on dock tabs when --tab-selected-* is set, and rounds sub-LSB rgb() jitter', () => {
+  const bar = dock()
+  const tabs = [...bar.querySelectorAll<HTMLElement>('[role="tab"]')]
+  for (const tab of tabs) {
+    tab.style.setProperty('--tab-selected-icon', 'rgb(250.100 45.200 72.300)')
+    tab.style.setProperty('--tab-selected-label', 'rgb(250.100 45.200 72.300)')
+    tab.style.color = 'rgb(193.100 193.100 193.100)'
+  }
+  const baseline = signature(bar)
+  // Unselected style.color changes (as backdrop luminance shifts under a tinted dock): identical ink.
+  tabs[0]!.style.color = 'rgb(220.400 220.400 220.400)'
+  expect(signature(bar)).toBe(baseline)
+  // Sub-LSB fractional rgb() jitter on --tab-selected-* rounds to the same 8-bit integer channel.
+  tabs[0]!.style.setProperty('--tab-selected-icon', 'rgb(250.400 44.800 71.700)')
+  tabs[0]!.style.setProperty('--tab-selected-label', 'rgb(250.400 44.800 71.700)')
+  expect(signature(bar)).toBe(baseline)
+  // A real >=1 RGB step change on --tab-selected-* invalidates the signature.
+  tabs[0]!.style.setProperty('--tab-selected-icon', 'rgb(248.000 45.000 72.000)')
+  expect(signature(bar)).not.toBe(baseline)
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveGlassCapability } from './capability.ts'
+import { resolveGlassCapability } from '../../../glass/dist/capability.js'
 
 describe('glass raster-prerequisite capability gate', () => {
   it('keeps the complete CSS baseline while the render test is pending or failed', () => {

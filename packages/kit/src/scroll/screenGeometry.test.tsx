@@ -1,13 +1,21 @@
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
 // @vitest-environment happy-dom
-import { act, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  act,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { List, Section } from '../list-form/ListForm.tsx'
 import { NavigatorHost } from '../navigation/NavigatorHost.tsx'
 import { createScreenRegistry, defineScreen } from '../navigation/registry.ts'
-import { createNavigator } from '../navigation/store.ts'
+import { createNavigator, navigatorTransitionRuntime } from '../navigation/store.ts'
 import {
   Screen,
   ScreenChromeContext,
@@ -100,13 +108,148 @@ it('does not bind the presenting large title to a presented primary scroller on 
     ),
     { display: 'large' },
   )
-  const header = element.querySelector<HTMLElement>('[data-satin-navigation-chrome]')!
+  const layer = element.querySelector<HTMLElement>('[data-satin-navigation-title-layer]')!
   const sheet = element.querySelector<HTMLElement>('[data-test-sheet-scroller]')!
-  const before = header.style.getPropertyValue('--satin-large-title-collapsed')
+  const before = layer.style.getPropertyValue('--satin-large-title-collapsed')
   act(() => sheet.dispatchEvent(new CustomEvent('satin:primary-scroll', { bubbles: true })))
   sheet.scrollTop = 300
   sheet.dispatchEvent(new Event('scroll'))
-  expect(header.style.getPropertyValue('--satin-large-title-collapsed')).toBe(before)
+  expect(layer.style.getPropertyValue('--satin-large-title-collapsed')).toBe(before)
+})
+
+it('keeps per-layer large-title collapse independent across push, pop, and interactive back swipe', () => {
+  const registry = createScreenRegistry(
+    defineScreen('library', {
+      navigation: { title: 'Library', display: 'large' },
+      component: () => (
+        <Screen title="Library" titleDisplay="large">
+          <ScrollSurface id="library" axis="vertical">
+            <p>Library</p>
+          </ScrollSurface>
+        </Screen>
+      ),
+    }),
+    defineScreen('albums', {
+      navigation: { title: 'Albums', display: 'large' },
+      component: () => (
+        <Screen title="Albums" titleDisplay="large">
+          <ScrollSurface id="albums" axis="vertical">
+            <p>Albums</p>
+          </ScrollSurface>
+        </Screen>
+      ),
+    }),
+  )
+  const controllers: {
+    progress: number
+    finish: () => void
+    cancel: () => void
+    setProgress: (value: number) => void
+    completeInteractive: () => void
+    cancelInteractive: () => void
+  }[] = []
+  const navigator = createNavigator({
+    registry,
+    initial: { id: 'library' },
+    transitionControllerFactory: completion => {
+      const controller = {
+        progress: 0,
+        finish: completion.finish,
+        cancel: completion.cancel,
+        setProgress: (value: number) => {
+          controller.progress = value
+        },
+        completeInteractive: completion.finish,
+        cancelInteractive: completion.cancel,
+      }
+      controllers.push(controller)
+      return controller
+    },
+  })
+  act(() =>
+    root.render(
+      <MaterialEffectContext value={{ ready: true, regions: { invalidate: () => {} } } as never}>
+        <ScreenChromeContext value={createScreenChrome()}>
+          <NavigatorHost navigator={navigator} />
+        </ScreenChromeContext>
+      </MaterialEffectContext>,
+    ),
+  )
+  const titleLayer = (label: string) =>
+    [...element.querySelectorAll<HTMLElement>('[data-satin-navigation-title-layer]')].find(
+      node => node.querySelector('strong')?.textContent === label,
+    )!
+  const collapsed = (label: string) =>
+    titleLayer(label).style.getPropertyValue('--satin-large-title-collapsed')
+
+  const library = element.querySelector<HTMLElement>('[data-satin-scroll="library"]')!
+  library.scrollTop = 200
+  library.dispatchEvent(new Event('scroll'))
+  expect(collapsed('Library')).toBe('1')
+
+  // Push: Library's rear inline title stays visible (1) from frame 0 while Albums enters at rest (0).
+  act(() => {
+    navigator.push('albums')
+  })
+  const albums = element.querySelector<HTMLElement>('[data-satin-scroll="albums"]')!
+  expect(collapsed('Library')).toBe('1')
+  expect(collapsed('Albums')).toBe('0')
+
+  // Settle the push: Albums owns 0 and responds to its own scroll.
+  act(() => {
+    controllers.at(-1)?.finish()
+  })
+  expect(collapsed('Albums')).toBe('0')
+  albums.scrollTop = 200
+  albums.dispatchEvent(new Event('scroll'))
+  expect(collapsed('Albums')).toBe('1')
+  albums.scrollTop = 0
+  albums.dispatchEvent(new Event('scroll'))
+  expect(collapsed('Albums')).toBe('0')
+
+  // Interactive back swipe held halfway and cancelled: Library stays collapsed (1) under Albums (0).
+  let interactive: ReturnType<
+    (typeof navigator)[typeof navigatorTransitionRuntime]['beginInteractivePop']
+  >
+  act(() => {
+    interactive = navigator[navigatorTransitionRuntime].beginInteractivePop()
+    interactive?.setProgress(0.5)
+  })
+  expect(collapsed('Library')).toBe('1')
+  expect(collapsed('Albums')).toBe('0')
+  act(() => {
+    interactive?.cancelInteractive(0)
+  })
+  expect(collapsed('Albums')).toBe('0')
+
+  // Interactive back swipe held halfway and completed: Library stays 1 from frame 0 through settle.
+  act(() => {
+    interactive = navigator[navigatorTransitionRuntime].beginInteractivePop()
+    interactive?.setProgress(0.5)
+  })
+  expect(collapsed('Library')).toBe('1')
+  expect(collapsed('Albums')).toBe('0')
+  act(() => {
+    interactive?.completeInteractive(0)
+  })
+  expect(collapsed('Library')).toBe('1')
+
+  // Programmatic pop from a fresh resting Albums back to scrolled Library:
+  // Library's inline title is already 1 at frame 0 of pop (no pop-in at end), while Albums stays 0.
+  act(() => {
+    navigator.push('albums')
+    controllers.at(-1)?.finish()
+  })
+  expect(collapsed('Albums')).toBe('0')
+  act(() => {
+    navigator.pop()
+  })
+  expect(collapsed('Library')).toBe('1')
+  expect(collapsed('Albums')).toBe('0')
+  act(() => {
+    controllers.at(-1)?.finish()
+  })
+  expect(collapsed('Library')).toBe('1')
 })
 
 it('a ScrollView that starts the screen is primary and takes the large title and bar inset', () => {
@@ -124,6 +267,32 @@ it('a ScrollView that starts the screen is primary and takes the large title and
   expect(scroller.dataset.satinPrimary).toBe('true')
   expect(scroller.dataset.satinScrollNavigation).toBe('large')
   expect(scroller.querySelector('h1')?.textContent).toBe('Library')
+})
+
+it('marks an automatic primary ScrollView data-satin-primary="true" before parent layout effects run', () => {
+  let primarySeenInParentLayoutEffect = false
+  function TabPanelProbe({ children }: { children: ReactNode }) {
+    const ref = useRef<HTMLDivElement>(null)
+    useLayoutEffect(() => {
+      primarySeenInParentLayoutEffect = !!ref.current?.querySelector(
+        '[data-satin-scroll][data-satin-primary="true"]',
+      )
+    }, [])
+    return <div ref={ref}>{children}</div>
+  }
+  mount(
+    () => (
+      <TabPanelProbe>
+        <Screen title="Home" titleDisplay="large">
+          <ScrollSurface id="home" axis="vertical">
+            <p>Shelf</p>
+          </ScrollSurface>
+        </Screen>
+      </TabPanelProbe>
+    ),
+    { display: 'large' },
+  )
+  expect(primarySeenInParentLayoutEffect).toBe(true)
 })
 
 it('a Form below a header keeps its own frame; the screen lays out under the bar', () => {

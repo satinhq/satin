@@ -1,0 +1,11 @@
+@layer satin.glass {
+[data-satin-glass-material='true'] {
+  z-index: -3;
+  inset: 0;
+  background: var(--satin-glass-active-tint);
+  -webkit-backdrop-filter: saturate(var(--satin-glass-active-saturation))
+    brightness(var(--satin-glass-active-brightness));
+  backdrop-filter: saturate(var(--satin-glass-active-saturation))
+    brightness(var(--satin-glass-active-brightness));
+}
+}

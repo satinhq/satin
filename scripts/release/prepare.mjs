@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, copyFileSync, mkdtempSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { availableParallelism, tmpdir } from 'node:os'
 
 const output = resolve(process.env.RELEASE_ARTIFACTS ?? 'release-artifacts')
+const scratch = resolve(
+  process.env.SATIN_SCRATCH_ROOT ?? mkdtempSync(join(tmpdir(), 'satin-release-')),
+)
 mkdirSync(output, { recursive: true })
+mkdirSync(scratch, { recursive: true })
 const timings = []
 const environment = {
   ...process.env,
+  SATIN_SCRATCH_ROOT: scratch,
+  SATIN_CONSUMER_EVIDENCE: process.env.SATIN_CONSUMER_EVIDENCE ?? join(scratch, 'consumer-evidence'),
   VITEST_MAX_WORKERS: String(Math.min(6, availableParallelism())),
 }
 function run(stage, command, args, cwd = process.cwd()) {
@@ -30,11 +36,11 @@ run('kit-build', 'pnpm', ['--filter', './packages/kit', 'build'])
 run('typecheck', 'pnpm', ['-r', 'typecheck'])
 run('lint', 'pnpm', ['-r', 'lint'])
 run('build', 'pnpm', ['build'])
-run('tests', 'pnpm', ['-r', 'test'])
+run('tests', 'pnpm', ['-r', '--filter', './packages/*', 'test'])
 run('consumer', 'pnpm', ['run', 'test:consumer'])
-// These three archives are the exact bytes installed by the consumer proof.
+// Keep the archives installed by the consumer proof and add the push package.
 const packages = []
-for (const directory of ['kit', 'lint', 'create-satin', 'push']) {
+for (const directory of ['glass', 'kit', 'lint', 'push', 'create-satin']) {
   const pkg = JSON.parse(readFileSync(`packages/${directory}/package.json`, 'utf8'))
   const file = `${pkg.name.replace(/^@/, '').replace('/', '-')}-${pkg.version}.tgz`
   if (directory === 'push') {
@@ -54,6 +60,7 @@ for (const directory of ['kit', 'lint', 'create-satin', 'push']) {
         '--ignore-scripts',
         '--no-audit',
         '--no-fund',
+        join(output, packages.find(pkg => pkg.name === '@satinhq/glass').file),
         join(output, packages.find(pkg => pkg.name === '@satinhq/kit').file),
         join(output, file),
       ],
@@ -72,7 +79,22 @@ for (const directory of ['kit', 'lint', 'create-satin', 'push']) {
   } else {
     copyFileSync(resolve('fixtures/consumer/.artifacts', file), join(output, file))
   }
-  const bytes = readFileSync(join(output, file))
+  const archive = join(output, file)
+  const members = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n')
+  const readPacked = member =>
+    execFileSync('tar', ['-xOzf', archive, member], { encoding: 'utf8' })
+  const packed = JSON.parse(readPacked('package/package.json'))
+  assert.equal(packed.name, pkg.name)
+  assert.equal(packed.version, pkg.version)
+  for (const member of members.filter(path => /(?:^|\/)package\.json$/.test(path))) {
+    assert.doesNotMatch(readPacked(member), /"workspace:/u, `${file}:${member}`)
+  }
+  if (directory === 'kit' || directory === 'push') {
+    const dependencyName = directory === 'kit' ? '@satinhq/glass' : '@satinhq/kit'
+    const dependency = packages.find(pkg => pkg.name === dependencyName)
+    assert.equal(packed.dependencies[dependency.name], dependency.version)
+  }
+  const bytes = readFileSync(archive)
   packages.push({
     name: pkg.name,
     version: pkg.version,

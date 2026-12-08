@@ -172,6 +172,7 @@ for (const directory of [
 }
 renameChildren(resolve(root, 'skills'), true)
 for (const [directory, name] of [
+  [config.directories.glass, packages.glass],
   [config.directories.kit, packages.kit],
   [config.directories.lint, packages.lint],
   [config.directories.push, packages.push],

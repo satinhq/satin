@@ -1,5 +1,6 @@
 import { TabSection, type TabSectionProps } from '../tabs/TabSection.tsx'
 export { TabSection, type TabSectionProps } from '../tabs/TabSection.tsx'
+export type { TabBarMinimizeBehavior } from '../tabs/tabMinimization.ts'
 import {
   acknowledgementsRegistry,
   ACKNOWLEDGEMENTS,
@@ -14,7 +15,11 @@ import {
   type TabId,
 } from './structure.ts'
 import { ModalPresentationContext } from './presentationContext.ts'
-import { TabRegistrationContext, TabSidebarContext } from '../tabs/context.ts'
+import {
+  TabRegistrationContext,
+  TabSidebarContext,
+  TabViewControlContext,
+} from '../tabs/context.ts'
 import { resolveRoutes } from './routeRegistry.ts'
 import { AppContext, useAppContext, type AppRuntime } from './context.ts'
 import type { OfflinePresentationProps } from '../reachability/react.tsx'
@@ -24,11 +29,14 @@ import {
   Children,
   isValidElement,
   createContext,
+  memo,
+  useCallback,
   useContext,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ComponentType,
@@ -46,14 +54,14 @@ import { createAnimatedTransitionController } from '../navigation/motion.ts'
 import { withZoomTransitions } from '../navigation/zoomTransition.ts'
 import { NavigatorHost } from '../navigation/NavigatorHost.tsx'
 import { useNavigator } from '../navigation/navigationContext.tsx'
-import { createSceneRestoration } from '../restoration/scene.ts'
+import { cloneSceneValue, createSceneRestoration, readSceneValue } from '../restoration/scene.ts'
 import { prepareSceneRoutes } from '../restoration/routes.ts'
-import { useRestoredState } from '../restoration/react.ts'
 import {
   Tab as EngineTab,
   TabView as EngineTabView,
   type TabViewProps as EngineTabViewProps,
 } from '../tabs/TabView.tsx'
+import type { TabBarMinimizeBehavior } from '../tabs/tabMinimization.ts'
 import { createPushNotifications, createPushRelayAdapter } from '../push/notifications.ts'
 import type { Routes, RegisteredRoutes } from './routes.tsx'
 import { createScreenChrome, ScreenChromeContext } from './screenChrome.tsx'
@@ -342,6 +350,8 @@ export type TabViewProps<D = RegisteredNavigation> = {
   /** Optional Tab and TabSection composition referencing the declared navigation IDs. */
   children?: ReactNode
   selection?: TabId<D>
+  /** Reports tab selection requests at tap time (not commits); may be superseded before commit,
+   * and in controlled mode may be called again with the same id when a starved switch is promoted. */
   onSelectionChange?: (id: TabId<D>) => void
   bottomAccessory?: ReactNode
   /** One trailing Button or Menu action. Cannot accompany a search-role tab. */
@@ -349,6 +359,11 @@ export type TabViewProps<D = RegisteredNavigation> = {
   /** Use custom when the accessory already supplies its own material. Defaults to glass. */
   bottomAccessoryMaterial?: EngineTabViewProps['bottomAccessoryMaterial']
   tabViewStyle?: 'automatic' | 'sidebarAdaptable'
+  /** Whether the bottom tab bar minimizes while content scrolls. The default, `automatic`, uses
+   * the platform's default: the bar stays expanded. `never` keeps it expanded too. `onScrollDown`
+   * shrinks the bar to the selected tab after a downward scroll; tapping that tab brings the full
+   * bar back. */
+  tabBarMinimizeBehavior?: TabBarMinimizeBehavior
 }
 /** Names the declared tab to render. */
 export type TabProps<D = RegisteredNavigation> = {
@@ -361,7 +376,7 @@ export type TabProps<D = RegisteredNavigation> = {
 export function Tab<D = RegisteredNavigation>({ id }: TabProps<D>) {
   return <DeclaredTab id={id} />
 }
-function DeclaredTab({ id }: { id: string }) {
+const DeclaredTab = memo(function DeclaredTab({ id }: { id: string }) {
   const runtime = useAppContext()
   const definition = runtime.structure.tabs?.find(tab => tab.id === id)
   if (!definition) throw new Error(`Unknown tab: ${id}`)
@@ -369,11 +384,12 @@ function DeclaredTab({ id }: { id: string }) {
   return (
     <PrimaryTabContext value={id}>{Content ? <Content /> : <PrimaryStack />}</PrimaryTabContext>
   )
-}
+})
 /**
  * Renders the tabs from `defineNavigation`. Each tab keeps its own stack, and the selected tab is
  * restored with the scene. Pass `selection` and `onSelectionChange` to control it; a controlled
- * tab press only requests the change.
+ * tab press only requests the change and may call `onSelectionChange` again with the same id when
+ * a starved switch is promoted.
  */
 export function TabView<D = RegisteredNavigation>(props: TabViewProps<D>) {
   return <DeclaredTabView {...(props as EngineTabViewProps<string>)} />
@@ -387,84 +403,157 @@ function DeclaredTabView({
   if (!runtime.structure.tabs) throw new Error('TabView requires a tabs declaration')
   if (props.selection !== undefined && !runtime.stacks.has(props.selection))
     throw new Error(`Unknown tab: ${props.selection}`)
-  const [selection, setSelection] = useRestoredState(
-    runtime.scene,
-    binding.selectionKey,
-    binding.selectionSchema,
+  // Keep tab selection in React state (synced to runtime.scene) rather than useSyncExternalStore:
+  // useSyncExternalStore forces SyncLane in React 19, overriding TabView.select()'s startTransition
+  // and stalling pointerup for the entire incoming tab mount.
+  const readSelection = useCallback(
+    () => readSceneValue(runtime.scene, binding.selectionKey, binding.selectionSchema),
+    [runtime.scene, binding.selectionKey, binding.selectionSchema],
   )
-  // Controlled selection wins even on the first render. Persist only accepted
-  // selections; a tab press is a request, never an optimistic scene mutation.
+  const [selection, setSelectionState] = useState(readSelection)
+  const [externalSyncSeq, setExternalSyncSeq] = useState(0)
+  const lastSceneEntry = useRef<unknown>(runtime.scene.read(binding.selectionKey))
+  const lastSceneSelection = useRef(selection)
+  const persisting = useRef(false)
+  const persistSelection = useCallback(
+    (id: string) => {
+      const cloned = cloneSceneValue(id, binding.selectionSchema)
+      persisting.current = true
+      try {
+        runtime.scene.write(binding.selectionKey, {
+          version: binding.selectionSchema.version,
+          value: cloned,
+        })
+        lastSceneEntry.current = runtime.scene.read(binding.selectionKey)
+      } finally {
+        persisting.current = false
+      }
+    },
+    [runtime.scene, binding.selectionKey, binding.selectionSchema],
+  )
+  useEffect(() => {
+    const sync = () => {
+      if (persisting.current) return
+      const raw = runtime.scene.read(binding.selectionKey)
+      if (Object.is(raw, lastSceneEntry.current)) return
+      lastSceneEntry.current = raw
+      const next = readSelection()
+      lastSceneSelection.current = next
+      // Always schedule an urgent selection update + sync bump on external scene writes
+      // (deep links / notification routes), even when targeting the already-visible tab,
+      // so a pending transition to another tab is cancelled and the deep link stays visible.
+      setSelectionState(next)
+      setExternalSyncSeq(seq => seq + 1)
+    }
+    sync()
+    return runtime.scene.subscribe(sync)
+  }, [runtime.scene, binding.selectionKey, readSelection])
   const [sidebarExpanded, setSidebarExpanded] = useState<boolean | undefined>(() => {
     const saved = runtime.scene.read('tabs:sidebar-expanded')
     return typeof saved === 'boolean' ? saved : undefined
   })
-  const sidebar = {
-    expanded: sidebarExpanded,
-    setExpanded: (expanded: boolean) => {
-      setSidebarExpanded(expanded)
-      runtime.scene.write('tabs:sidebar-expanded', expanded)
-    },
-  }
+  const sidebar = useMemo(
+    () => ({
+      expanded: sidebarExpanded,
+      setExpanded: (expanded: boolean) => {
+        setSidebarExpanded(expanded)
+        runtime.scene.write('tabs:sidebar-expanded', expanded)
+      },
+    }),
+    [sidebarExpanded, runtime.scene],
+  )
   const visibleSelection = props.selection ?? selection
+  // Controlled selection wins even on the first render. Persist only committed selections so
+  // scene state (deep-link target and pagehide snapshot) matches the rendered tab, and a
+  // controlled tab press remains a request rather than an optimistic scene mutation.
   useLayoutEffect(() => {
-    if (props.selection !== undefined && props.selection !== selection)
-      setSelection(props.selection)
-  }, [props.selection, selection, setSelection])
-  const used = new Set<string>()
-  function declared(id: string, badge?: number | 'dot' | null) {
-    const tab = runtime.structure.tabs!.find(tab => tab.id === id)
-    if (!tab) throw new Error(`Unknown tab: ${id}`)
-    if (used.has(id)) throw new Error(`Duplicate tab id: ${id}`)
-    used.add(id)
-    return (
-      <EngineTab
-        key={tab.id}
-        id={tab.id}
-        label={tab.label}
-        icon={tab.icon}
-        symbol={tab.symbol}
-        role={tab.role}
-        badge={badge === undefined ? tab.badge : badge}
-      >
-        <DeclaredTab id={tab.id} />
-      </EngineTab>
-    )
-  }
-  function composeTabs(composition: ReactNode): ReactNode {
-    if (composition === undefined) return runtime.structure.tabs!.map(tab => declared(tab.id))
-    const result = Children.map(composition, child => {
-      if (child == null) return null
-      if (isValidElement<TabProps<{ tabs: { id: string }[] }>>(child) && child.type === Tab)
-        return declared(child.props.id, child.props.badge)
-      if (isValidElement<TabSectionProps>(child) && child.type === TabSection)
-        return (
-          <TabSection {...child.props}>
-            {Children.map(child.props.children, tab => {
-              if (tab == null) return null
-              if (!isValidElement<TabProps<{ tabs: { id: string }[] }>>(tab) || tab.type !== Tab)
-                throw new Error('TabSection children must be Tab declarations')
-              return declared(tab.props.id, tab.props.badge)
-            })}
-          </TabSection>
-        )
-      throw new Error('TabView children must be Tab or TabSection declarations')
-    })
-    if (used.size !== runtime.structure.tabs!.length)
-      throw new Error('TabView composition must include every declared tab once')
-    return result
-  }
+    if (props.selection !== undefined && props.selection !== selection) {
+      setSelectionState(props.selection)
+    }
+    if (!Object.is(lastSceneSelection.current, visibleSelection)) {
+      lastSceneSelection.current = visibleSelection
+      persistSelection(visibleSelection)
+    }
+  }, [props.selection, selection, visibleSelection, persistSelection])
+  const composedTabs = useMemo(() => {
+    const used = new Set<string>()
+    function declared(id: string, badge?: number | 'dot' | null) {
+      const tab = runtime.structure.tabs!.find(tab => tab.id === id)
+      if (!tab) throw new Error(`Unknown tab: ${id}`)
+      if (used.has(id)) throw new Error(`Duplicate tab id: ${id}`)
+      used.add(id)
+      return (
+        <EngineTab
+          key={tab.id}
+          id={tab.id}
+          label={tab.label}
+          icon={tab.icon}
+          symbol={tab.symbol}
+          role={tab.role}
+          badge={badge === undefined ? tab.badge : badge}
+        >
+          <DeclaredTab id={tab.id} />
+        </EngineTab>
+      )
+    }
+    function composeTabs(composition: ReactNode): ReactNode {
+      if (composition === undefined) return runtime.structure.tabs!.map(tab => declared(tab.id))
+      const result = Children.map(composition, child => {
+        if (child == null) return null
+        if (isValidElement<TabProps<{ tabs: { id: string }[] }>>(child) && child.type === Tab)
+          return declared(child.props.id, child.props.badge)
+        if (isValidElement<TabSectionProps>(child) && child.type === TabSection)
+          return (
+            <TabSection {...child.props}>
+              {Children.map(child.props.children, tab => {
+                if (tab == null) return null
+                if (!isValidElement<TabProps<{ tabs: { id: string }[] }>>(tab) || tab.type !== Tab)
+                  throw new Error('TabSection children must be Tab declarations')
+                return declared(tab.props.id, tab.props.badge)
+              })}
+            </TabSection>
+          )
+        throw new Error('TabView children must be Tab or TabSection declarations')
+      })
+      if (used.size !== runtime.structure.tabs!.length)
+        throw new Error('TabView composition must include every declared tab once')
+      return result
+    }
+    return composeTabs(children)
+  }, [children, runtime])
+  const onPropSelectionChange = props.onSelectionChange
+  const controlled = props.selection !== undefined
+  const handleSelectionChange = useCallback(
+    (id: string) => {
+      if (!controlled) setSelectionState(id)
+      onPropSelectionChange?.(id)
+    },
+    [controlled, onPropSelectionChange],
+  )
+  const handleCommitSelection = useCallback(
+    (id: string) => {
+      if (!controlled) setSelectionState(id)
+    },
+    [controlled],
+  )
+  const tabControl = useMemo(
+    () => ({
+      externalSyncSeq,
+      commitSelection: controlled ? undefined : handleCommitSelection,
+    }),
+    [externalSyncSeq, controlled, handleCommitSelection],
+  )
   return (
     <TabSidebarContext value={sidebar}>
-      <EngineTabView
-        {...props}
-        selection={visibleSelection}
-        onSelectionChange={id => {
-          if (props.selection === undefined) setSelection(id)
-          props.onSelectionChange?.(id)
-        }}
-      >
-        {composeTabs(children)}
-      </EngineTabView>
+      <TabViewControlContext value={tabControl}>
+        <EngineTabView
+          {...props}
+          selection={visibleSelection}
+          onSelectionChange={handleSelectionChange}
+        >
+          {composedTabs}
+        </EngineTabView>
+      </TabViewControlContext>
     </TabSidebarContext>
   )
 }

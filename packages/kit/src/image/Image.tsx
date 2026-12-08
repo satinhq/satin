@@ -22,6 +22,7 @@ import {
   imageViewport,
   decodedImage,
   retryFailedImage,
+  absoluteImageSource,
 } from './resource.ts'
 import { ContentImageContext, ImagePreparation } from './ContentAdmission.tsx'
 import { useReachability } from '../reachability/react.tsx'
@@ -41,6 +42,77 @@ export interface ImageProps extends Omit<
 }
 
 const transparent = emptyImageSource
+const concealedPosition = '-99999px -99999px'
+
+/** Events Satin dispatches on an image itself: the outcome of a request, delivered once. */
+const outcomeEvents = new WeakSet<Event>()
+function dispatchOutcome(target: HTMLImageElement, type: 'load' | 'error') {
+  const event = new Event(type)
+  outcomeEvents.add(event)
+  target.dispatchEvent(event)
+}
+
+/** What the app has been told about one request generation (see `generation` in `Artwork`). */
+type RequestEvents = {
+  readonly generation: number
+  /** The source whose native load event arrived before the reveal committed. */
+  heldLoad?: string
+  /** The source whose reveal has committed; its success is reported. */
+  revealed?: string
+  loadDelivered: boolean
+  errorDelivered: boolean
+}
+
+/** How long a node that has loaded its image waits for its own `decode()` before it is shown
+ * anyway. This is a safety exit for a `decode()` that never settles, not the normal path. Healthy
+ * decodes are far shorter: on iPhone 16e, eight artworks whose bytes were already loaded decoded
+ * in about 1 ms, and 126–495 ms with the network included (November 2026). */
+const LOADED_DECODE_BOUND_MS = 1_000
+
+/** A node's own decode, which authorises showing it. A completed load of the source the node
+ * still shows is displayable artwork, so it is not a failure when WebKit rejects `decode()` for
+ * it (some SVGs), and it is shown after `LOADED_DECODE_BOUND_MS` if `decode()` never settles. */
+function decodeDisplayed(target: HTMLImageElement) {
+  const source = target.currentSrc || target.src
+  const loaded = () =>
+    target.complete && target.naturalWidth > 0 && (target.currentSrc || target.src) === source
+  const decoded = target.decode().catch(error => {
+    if (!loaded()) throw error
+  })
+  return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const startBound = () => {
+      timer = setTimeout(() => {
+        if (loaded()) resolve()
+      }, LOADED_DECODE_BOUND_MS)
+    }
+    void decoded.then(resolve, reject).finally(() => {
+      clearTimeout(timer)
+      target.removeEventListener('load', startBound)
+    })
+    if (loaded()) startBound()
+    else target.addEventListener('load', startBound, { once: true })
+  })
+}
+
+/** A node's own decode of one source, in one request generation. */
+type DisplayedDecode = {
+  source: string
+  generation: number
+  ready: boolean
+  promise: Promise<void>
+}
+
+/** Whether the node has decoded `source` in the current generation, so it may show it as ready. */
+function decodedForShow(
+  displayed: DisplayedDecode | undefined,
+  source: string,
+  generation: number,
+) {
+  return (
+    displayed?.ready === true && displayed.source === source && displayed.generation === generation
+  )
+}
 
 /** The loading state an `AsyncImage` reports: `empty` while loading, then `success` with the
  * image element or `failure` with the error. */
@@ -114,29 +186,37 @@ function Artwork({
   const element = useRef<HTMLImageElement>(null)
   // Readiness belongs to this displayed node and selected request. The shared cache
   // avoids fetching/decoding the resource again; it does not authorize a new node.
-  const displayed = useRef<
-    | {
-        source: string
-        crossOrigin: ImageProps['crossOrigin']
-        referrerPolicy: ImageProps['referrerPolicy']
-        ready: boolean
-        promise: Promise<void>
-      }
-    | undefined
-  >(undefined)
+  const displayed = useRef<DisplayedDecode | undefined>(undefined)
   const [painted, setPainted] = useState<{ url: string; source: string }>()
   const lastPainted = useRef<{ url: string; source: string } | undefined>(undefined)
-  const [failed, setFailed] = useState<{ url: string; source: string }>()
+  // The source this node has decoded and may show, and the generation that decoded it. Its commit
+  // is the reveal: success is reported from it, never before the node stops being concealed.
+  const [revealed, setRevealed] = useState<{ url: string; source: string; generation: number }>()
+  const [failed, setFailed] = useState<{ url: string; source: string; error: Error }>()
   const { state: reachability } = useReachability()
   const status = reachability.status
   const previousStatus = useRef(status)
   const phaseCallback = useRef(onPhaseChange)
   phaseCallback.current = onPhaseChange
   const publishedPhase = useRef<string | undefined>(undefined)
-  const reportedError = useRef<string | undefined>(undefined)
+  const events = useRef<RequestEvents | undefined>(undefined)
+  // The request this node started loading while concealed. Cleared by the reveal.
+  const [concealedRequest, setConcealedRequest] = useState<string>()
   useImperativeHandle(ref, () => element.current!, [])
   const asset = typeof src === 'string' ? undefined : src
   const url = typeof src === 'string' ? src : src.src
+  const requestKey = JSON.stringify([url, crossOrigin ?? null, referrerPolicy ?? ''])
+  // Each request this node makes is a generation: a committed URL or request option change starts
+  // one, and so does a retry. A → B → A is three generations. A generation's events, its node
+  // decode and its reveal belong to it alone, so a load never borrows an earlier request's reveal.
+  const [generation, setGeneration] = useState({ request: requestKey, id: 0 })
+  if (generation.request !== requestKey)
+    setGeneration({ request: requestKey, id: generation.id + 1 })
+  const eventsFor = (id: number) => {
+    if (events.current?.generation !== id)
+      events.current = { generation: id, loadDelivered: false, errorDelivered: false }
+    return events.current
+  }
   const reportPhase = useCallback(
     (phase: AsyncImagePhase) => {
       const key = `${url}\0${phase.phase}`
@@ -158,9 +238,10 @@ function Artwork({
       (previous === 'server-unreachable' || previous === 'device-offline')
     ) {
       retryFailedImage(url, { srcSet: asset?.srcSet, sizes, priority, crossOrigin, referrerPolicy })
-      displayed.current = undefined
-      reportedError.current = undefined
+      // A retry is a new request: it decodes and reports its own outcome.
+      setGeneration(previous => ({ ...previous, id: previous.id + 1 }))
       reportPhase({ phase: 'empty' })
+      setRevealed(undefined)
       setFailed(undefined)
     }
   }, [status, reportPhase, failed, url, asset, sizes, priority, crossOrigin, referrerPolicy])
@@ -185,15 +266,38 @@ function Artwork({
   // drawn, and an async decode of a new node then paints nothing for several frames: the
   // owner's Now Playing queue showed 4–7 empty 60 Hz frames per toggle (queue-art clip,
   // October 11). Cold loads keep async decoding behind the placeholder.
+  //
+  // A first load of a sized URL, with no decoded bytes yet and no bundled placeholder colour to
+  // show, is concealed. The displayed node requests the URL in the same commit as the decoder, so
+  // one request serves both: WebKit requests a `no-store` URL again for every node that starts
+  // loading after an earlier load finished (measured on iPhone, November 2026). The node shows
+  // nothing until its own decode resolves, which looks like the transparent placeholder it
+  // replaces; size containment keeps the placeholder's geometry. An unsized image keeps the
+  // placeholder, whose one-pixel size an unloaded image does not have.
+  //
+  // Once started, concealment belongs to this node and its request, not to the shared cache: the
+  // detached decoder usually finishes first, and a render in between (new alt text, StrictMode, a
+  // parent update) must not show the node before its own decode has revealed it.
+  const firstLoad =
+    reserved && !asset && !admissionFailed && failed?.url !== url && revealed?.url !== url
+  const startsConcealed = firstLoad && !ready && painted?.url !== url
+  // Remembered from the render that started the load (React's pattern for state derived from an
+  // earlier render: it re-renders at once, before committing).
+  if (startsConcealed && concealedRequest !== requestKey) setConcealedRequest(requestKey)
+  const concealed = startsConcealed || (firstLoad && concealedRequest === requestKey)
   const source = admissionFailed
     ? unavailable
     : failed?.url === url
       ? failed.source
-      : ready
-        ? ready.currentSrc || ready.src
-        : painted?.url === url
-          ? painted.source
-          : placeholder
+      : concealed
+        ? // Exactly the string the decoder loads, from the first commit to the reveal: WebKit
+          // starts a new load when `src` changes, even to the same URL.
+          absoluteImageSource(url)
+        : ready
+          ? ready.currentSrc || ready.src
+          : painted?.url === url
+            ? painted.source
+            : placeholder
   // Keep decoded bytes owned across this node's source-selection and paint commits.
   // Capture effects may retire and re-register without opening an eviction gap.
   useLayoutEffect(() => {
@@ -218,25 +322,41 @@ function Artwork({
     admissionFailed,
     failed,
   ])
+  // The reveal commit: the node shows the decoded source. Report success and the node's load.
+  useLayoutEffect(() => {
+    if (
+      !revealed ||
+      revealed.generation !== generation.id ||
+      admissionFailed ||
+      failed?.url === url
+    )
+      return
+    const record = eventsFor(generation.id)
+    if (record.revealed === revealed.source) return
+    record.revealed = revealed.source
+    const target = element.current!
+    if (record.heldLoad === revealed.source) dispatchOutcome(target, 'load')
+    reportPhase({ phase: 'success', image: target })
+  })
   useLayoutEffect(() => {
     const target = element.current!
     if (admissionFailed || failed?.url === url) {
       target.dataset.satinImageState = 'error'
-      if (admissionFailed && reportedError.current !== url) {
-        reportedError.current = url
-        reportPhase({ phase: 'failure', error: new Error('Image unavailable') })
-        target.dispatchEvent(new Event('error'))
+      // The failure commit: report it once for this request.
+      const record = eventsFor(generation.id)
+      if (!record.errorDelivered) {
+        reportPhase({
+          phase: 'failure',
+          error: failed?.url === url ? failed.error : new Error('Image unavailable'),
+        })
+        dispatchOutcome(target, 'error')
       }
       return
     }
     let current = true
-    target.dataset.satinImageState =
-      displayed.current?.ready &&
-      displayed.current.source === target.src &&
-      displayed.current.crossOrigin === crossOrigin &&
-      displayed.current.referrerPolicy === referrerPolicy
-        ? 'ready'
-        : 'pending'
+    target.dataset.satinImageState = decodedForShow(displayed.current, target.src, generation.id)
+      ? 'ready'
+      : 'pending'
     const resource = decodedImage(url, {
       srcSet: asset?.srcSet,
       sizes,
@@ -263,18 +383,12 @@ function Artwork({
           if (!current) return image
         }
         let selected = displayed.current
-        if (
-          !selected ||
-          selected.source !== source ||
-          selected.crossOrigin !== crossOrigin ||
-          selected.referrerPolicy !== referrerPolicy
-        ) {
+        if (!selected || selected.source !== source || selected.generation !== generation.id) {
           selected = {
             source,
-            crossOrigin,
-            referrerPolicy,
+            generation: generation.id,
             ready: false,
-            promise: target.decode(),
+            promise: decodeDisplayed(target),
           }
           displayed.current = selected
           const decoding = selected
@@ -289,26 +403,30 @@ function Artwork({
         // detached cache image is ready. Reuse this node's promise across rerenders.
         await selected.promise
         if (!current) return image
+        const shown = { url, source }
         setPainted(previous =>
-          previous?.url === url && previous.source === source ? previous : { url, source },
+          previous?.url === url && previous.source === source ? previous : shown,
         )
-        lastPainted.current = { url, source }
+        setRevealed(previous =>
+          previous?.generation === generation.id && previous.source === source
+            ? previous
+            : { ...shown, generation: generation.id },
+        )
+        setConcealedRequest(undefined)
+        lastPainted.current = shown
         target.dataset.satinImageState = 'ready'
-        reportPhase({ phase: 'success', image: target })
         if (remote) unregister = registerImageCapture(target, { source, ready: task })
         return image
       })
       .catch(async error => {
         if (!current) return decodedImage(placeholder)
         const fallback = lastPainted.current?.url === url ? lastPainted.current.source : unavailable
-        setFailed({ url, source: fallback })
-        target.dataset.satinImageState = 'error'
-        reportedError.current = url
-        reportPhase({
-          phase: 'failure',
+        setFailed({
+          url,
+          source: fallback,
           error: error instanceof Error ? error : new Error(String(error)),
         })
-        target.dispatchEvent(new Event('error'))
+        target.dataset.satinImageState = 'error'
         // Glass measured this request before the failure. Give that measurement the
         // same placeholder pixels Image owns; a failed asset is not a failed renderer.
         return decodedImage(fallback)
@@ -336,6 +454,7 @@ function Artwork({
     admissionFailed,
     failed,
     reportPhase,
+    generation.id,
   ])
   return (
     <img
@@ -347,24 +466,40 @@ function Artwork({
       sizes={sizes}
       crossOrigin={crossOrigin}
       referrerPolicy={referrerPolicy}
-      decoding={ready ? 'sync' : 'async'}
+      decoding={ready && !concealed ? 'sync' : 'async'}
       fetchPriority={priority ? 'high' : undefined}
       draggable={false}
       src={source}
+      // The app hears one load or one error per request, once its outcome has committed. A native
+      // load that arrives before the reveal is held for it; a native error is folded into the
+      // failure Satin reports when the node or the decoder rejects.
       onLoad={event => {
-        if (event.currentTarget.dataset.satinImageState === 'ready') onLoad?.(event)
+        const record = eventsFor(generation.id)
+        if (!outcomeEvents.has(event.nativeEvent)) {
+          const loaded = event.currentTarget.currentSrc || event.currentTarget.src
+          if (record.revealed !== loaded) {
+            record.heldLoad = loaded
+            return
+          }
+        }
+        if (record.loadDelivered) return
+        record.loadDelivered = true
+        onLoad?.(event)
       }}
-      onError={onError}
+      onError={event => {
+        const record = eventsFor(generation.id)
+        if (!outcomeEvents.has(event.nativeEvent) || record.errorDelivered) return
+        record.errorDelivered = true
+        onError?.(event)
+      }}
       data-satin-image-source={url}
       data-satin-image-intrinsic={asset && height === undefined ? 'true' : undefined}
       data-satin-row-intrinsic="true"
+      data-satin-image-concealed={concealed ? '' : undefined}
       data-satin-image-state={
         admissionFailed || failed?.url === url
           ? 'error'
-          : displayed.current?.ready &&
-              displayed.current.source === source &&
-              displayed.current.crossOrigin === crossOrigin &&
-              displayed.current.referrerPolicy === referrerPolicy
+          : decodedForShow(displayed.current, source, generation.id)
             ? 'ready'
             : 'pending'
       }
@@ -372,6 +507,9 @@ function Artwork({
         objectFit: contentMode === 'fill' ? 'cover' : 'contain',
         ...style,
         ...(aspectRatio === undefined ? {} : { aspectRatio }),
+        // Moves the undecoded content out of the box, so a partly received image never paints,
+        // while the node's own background and outline stay, as they do around a placeholder.
+        ...(concealed ? { objectPosition: concealedPosition } : {}),
         // Reserve intrinsic contributions even before the inline placeholder loads.
         // Size containment does not add clipping or a new containing block.
         ...(reserved

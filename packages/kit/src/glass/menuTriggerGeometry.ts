@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../app/viewport.ts'
 import { toolbarMaterialOwner, toolbarMenuContents } from './toolbarMaterialContext.ts'
 import { lowerShapeTop } from './lens/drawableTop.ts'
 import { glassAperture } from './shapeTrackRegistry.ts'
@@ -145,4 +146,21 @@ export function contextMenuReturnSeed(
   const panelAbove =
     panel && panel.height > 0 && panel.y + panel.height / 2 < source.y + source.height / 2
   return panelAbove ? { ...below, y: source.y - 2 - below.height } : below
+}
+
+/** Read the live viewport rect for menu return-morph geometry, guarding against Duo WebKit's
+ * post-fold `visualViewport.height === 0` bug by falling back to positive document/window sizes. */
+export function readMenuViewportBounds(
+  viewport:
+    | Pick<VisualViewport, 'offsetLeft' | 'offsetTop' | 'width' | 'height'>
+    | null
+    | undefined = window.visualViewport,
+) {
+  const layout = readLayoutViewport()
+  return {
+    x: viewport?.offsetLeft ?? 0,
+    y: viewport?.offsetTop ?? 0,
+    width: viewport && viewport.width > 0 ? viewport.width : layout.width,
+    height: viewport && viewport.height > 0 ? viewport.height : layout.height,
+  }
 }

@@ -1,7 +1,15 @@
-import { PageFrameHost } from './frameClock.ts'
+import { PageFrameHost } from '../../../../glass/dist/webgpu/frameClock.js'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-vi.mock('./passes.ts', () => ({ prewarmKernels: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/passes.js', () => ({ prewarmKernels: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/edgePass.js', () => ({ prewarmScrollEdges: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/rasterShaders.js', () => ({
+  prewarmRasterPipelines: async () => {},
+}))
+vi.mock('../../../../glass/dist/webgpu/areaMips.js', () => ({ prewarmAreaMips: async () => {} }))
+vi.mock('../../../../glass/dist/webgpu/pipelineWarmup.js', () => ({
+  realizePipelines: async () => {},
+}))
 import { installAppearanceStore } from '../../app/appearanceStore.ts'
 
 // Exercise the actual serialized worker handler; only GPU storage/presentation is replaced.
@@ -20,7 +28,7 @@ const frames = vi.hoisted(() => ({
   duringEncode: undefined as (() => void) | undefined,
   animationFrame: undefined as (() => void) | undefined,
 }))
-vi.mock('./layers.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/layers.js', () => ({
   LayerDevice: class {
     constructor(_onError: unknown, onAdapterRecovery: (pending: boolean) => void) {
       frames.adapterRecovery = onAdapterRecovery
@@ -45,11 +53,13 @@ vi.mock('./layers.ts', () => ({
     }
   },
 }))
-vi.mock('./errors.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/errors.js', () => ({
   gpuScope: (_device: unknown, _stage: string, work: () => unknown) => work(),
 }))
-vi.mock('./backdrop.ts', () => ({ Backdrop: { for: () => ({ suspend() {} }) } }))
-vi.mock('./raster.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/backdrop.js', () => ({
+  Backdrop: { for: () => ({ suspend() {} }) },
+}))
+vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
     setSubmissionGate() {}
     withSharedPresentation(draw: () => void) {
@@ -84,7 +94,7 @@ vi.mock('./raster.ts', () => ({
     }
   },
 }))
-vi.mock('./regionScene.ts', () => ({
+vi.mock('../../../../glass/dist/webgpu/regionScene.js', () => ({
   RegionScene: class {
     private canPresent: () => boolean
     constructor(_owner: unknown, _event: unknown, canPresent: () => boolean) {
@@ -110,6 +120,8 @@ let nextId = 0
 let replies: Map<number, { error?: string; value?: unknown }>
 let completions: Map<number, () => void>
 beforeEach(async () => {
+  // Module-cache reset models a fresh realm; reset the package-copy sentinel with it.
+  Reflect.deleteProperty(globalThis, Symbol.for('@satinhq/glass/identity/v1'))
   vi.resetModules()
   frames.appearance = 'dark'
   frames.presented = []
@@ -160,7 +172,7 @@ beforeEach(async () => {
     return 1
   })
   vi.stubGlobal('cancelAnimationFrame', () => {})
-  await import('./entry.worker.ts')
+  await import('../../../../glass/dist/webgpu/entry.worker.js')
 })
 afterEach(() => {
   vi.useRealTimers()

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { FrameGraph } from './frameGraph.ts'
-import { copyNavigationAtlasCells } from './navigationAtlasCopy.ts'
-import type { LayerDevice } from './layers.ts'
+import { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
+import { copyNavigationAtlasCells } from '../../../../glass/dist/webgpu/navigationAtlasCopy.js'
+import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
 
 afterEach(() => vi.unstubAllGlobals())
 

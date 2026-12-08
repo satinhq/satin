@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { uncoveredSourceRows } from './captureBands.ts'
+import { uncoveredSourceRows } from '../../../../glass/dist/webgpu/captureBands.js'
 
 it('checks navigation atlas rows instead of the replaced settled plane bands', () => {
   const layer = {

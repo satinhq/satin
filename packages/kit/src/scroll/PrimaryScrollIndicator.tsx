@@ -18,14 +18,19 @@ export function usePrimaryScrollIndicator(
     if (!element || !track || !thumb) return
     let indicated: HTMLElement | undefined
     let releaseIndicator: (() => void) | undefined
+    // The registry reports every scroll of every surface. The frame is an ancestor of the list,
+    // so it is written only when the primary surface changes, never while content scrolls.
+    const write = (key: 'satinScreenScroll' | 'satinScrollIndicatorOwner', value: string) => {
+      if (element.dataset[key] !== value) element.dataset[key] = value
+    }
     const update = () => {
       const primary = registry.getPrimary()
-      if (mode === 'screen') element.dataset.satinScreenScroll = primary ? 'primary' : 'none'
+      if (mode === 'screen') write('satinScreenScroll', primary ? 'primary' : 'none')
       const scroller =
         active && primary?.axis === 'vertical' && primary.element instanceof HTMLElement
           ? primary.element
           : undefined
-      element.dataset.satinScrollIndicatorOwner = scroller ? 'primary' : 'none'
+      write('satinScrollIndicatorOwner', scroller ? 'primary' : 'none')
       if (scroller === indicated) return
       releaseIndicator?.()
       indicated = scroller

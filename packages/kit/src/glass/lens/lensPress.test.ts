@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LensPress } from './lensPress.ts'
+import { LensPress } from '../../../../glass/dist/lens/lensPress.js'
 describe('independent lens optical envelope', () => {
   it('holds, releases continuously, and resets all four fields', () => {
     const p = new LensPress()

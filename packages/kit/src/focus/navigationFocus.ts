@@ -1,3 +1,4 @@
+import { readLayoutViewport } from '../app/viewport.ts'
 import type { FocusReason } from './focusIntentMachine.ts'
 import type { NavigatorState } from '../navigation/types.ts'
 import { focusFromFramework, trackInputModality } from './programmaticFocus.ts'
@@ -42,8 +43,9 @@ export function hasVisibleFocusFrame(element: HTMLElement): boolean {
   const rect = element.getBoundingClientRect()
   let left = Math.max(0, rect.left),
     top = Math.max(0, rect.top)
-  let right = Math.min(view.innerWidth, rect.right),
-    bottom = Math.min(view.innerHeight, rect.bottom)
+  const viewport = readLayoutViewport(element.ownerDocument, view)
+  let right = Math.min(viewport.width, rect.right),
+    bottom = Math.min(viewport.height, rect.bottom)
   for (let current: HTMLElement | null = element; current; current = current.parentElement) {
     const style = view.getComputedStyle(current)
     if (

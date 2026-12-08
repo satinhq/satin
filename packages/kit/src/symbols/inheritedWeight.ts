@@ -22,11 +22,53 @@ function schedule(elements: Iterable<Element>) {
 function refresh() {
   schedule(subscriptions.keys())
 }
+// High-frequency Satin runtime custom properties and attributes that never feed font-weight.
+// Any custom property whose name contains `weight` or `font` is always exempt (REVIEW-18 S2).
+const NON_FONT_CUSTOM_PROPERTY =
+  /^--(?:satin-(?:scroll|keyboard|sheet|tab|pinned|dock|bar|search)-|tab-)/
+const isNonFontCustomProperty = (name: string) =>
+  NON_FONT_CUSTOM_PROPERTY.test(name) && !/(?:weight|font)/i.test(name)
+const NON_FONT_RUNTIME_ATTRIBUTES = new Set([
+  'data-satin-scroll-edge-visible',
+  'data-satin-scroll-edge-yielded',
+  'data-satin-scroll-edge-search',
+  'data-satin-scroll-edge-hidden',
+  'data-satin-section-header-pinned',
+  'data-satin-glass-presented',
+  'data-satin-glass-presented-show',
+  'data-satin-glass-show',
+  'data-satin-glass-hold',
+  'data-satin-image-state',
+  'data-satin-image-concealed',
+  'data-satin-transition-active',
+  'data-satin-presentation-moving',
+  'data-satin-keyboard-moving',
+  'data-satin-row-swipe-moving',
+  'data-satin-search-moving',
+  'data-satin-covered',
+  'data-satin-tab-active',
+])
 function fontDeclarations(style: string | null) {
   return (style ?? '')
     .split(';')
-    .filter(declaration => /^\s*(?:font(?:-[\w-]+)?|all|--[\w-]+)\s*:/.test(declaration))
+    .filter(declaration => {
+      const match = /^\s*(font(?:-[\w-]+)?|all|--[\w-]+)\s*:/.exec(declaration)
+      if (!match) return false
+      return !isNonFontCustomProperty(match[1]!)
+    })
     .join(';')
+}
+function onTransitionEnd(event: TransitionEvent) {
+  const prop = event.propertyName
+  if (
+    prop &&
+    prop !== 'font-weight' &&
+    prop !== 'font' &&
+    prop !== 'all' &&
+    (!prop.startsWith('--') || isNonFontCustomProperty(prop))
+  )
+    return
+  refresh()
 }
 function onMutations(mutations: MutationRecord[]) {
   for (const mutation of mutations) {
@@ -43,6 +85,11 @@ function onMutations(mutations: MutationRecord[]) {
       continue
     }
     if (mutation.type !== 'attributes') continue
+    if (
+      mutation.attributeName &&
+      NON_FONT_RUNTIME_ATTRIBUTES.has(mutation.attributeName)
+    )
+      continue
     if (
       target.hasAttribute('data-satin-symbol') &&
       mutation.attributeName?.startsWith('data-satin-symbol')
@@ -77,7 +124,7 @@ export function useInheritedSymbolWeight(
         subtree: true,
       })
       window.addEventListener('resize', refresh)
-      document.addEventListener('transitionend', refresh)
+      document.addEventListener('transitionend', onTransitionEnd)
       document.fonts?.addEventListener('loadingdone', refresh)
       if (window.matchMedia)
         for (const query of [
@@ -97,7 +144,7 @@ export function useInheritedSymbolWeight(
         observer?.disconnect()
         observer = undefined
         window.removeEventListener('resize', refresh)
-        document.removeEventListener('transitionend', refresh)
+        document.removeEventListener('transitionend', onTransitionEnd)
         document.fonts?.removeEventListener('loadingdone', refresh)
         for (const media of mediaQueries.splice(0)) media.removeEventListener('change', refresh)
         if (frame !== undefined) cancelAnimationFrame(frame)

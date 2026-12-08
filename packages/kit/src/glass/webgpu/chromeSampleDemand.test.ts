@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import type { SurfaceRenderSpec } from '../renderSpecs.ts'
+import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 import { PadSearchBarMotion } from '../../search/padSearchBarMotion.ts'
 import { chromeSampleDemand } from './chromeSampleDemand.ts'
 import { demandBands } from './captureDemand.ts'
-import { uncoveredRows } from './captureBands.ts'
+import { uncoveredRows } from '../../../../glass/dist/webgpu/captureBands.js'
 
-vi.mock('../../motion/animate.ts', () => ({
+vi.mock('../../../../glass/dist/motion/animate.js', () => ({
   animateElement: () => ({
     playState: 'running',
     cancel() {},

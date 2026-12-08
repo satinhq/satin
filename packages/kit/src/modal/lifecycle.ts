@@ -1,3 +1,4 @@
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 import {
   canReceiveFocus,
   visibleFocusTarget,
@@ -93,7 +94,9 @@ function retainPresentingScroll(presenter: HTMLElement): () => void {
     const restore = (event: Event) => {
       // Editors and scroll surfaces inside the dialog keep their own scrolling.
       if (event.target !== target) return
-      if (target.scrollTop !== scrollTop) target.scrollTop = scrollTop
+      if (target.scrollTop !== scrollTop) {
+        setProgrammaticScrollTop(target, scrollTop)
+      }
       if (target.scrollLeft !== scrollLeft) target.scrollLeft = scrollLeft
     }
     target.addEventListener('scroll', restore, { signal: retention.signal })

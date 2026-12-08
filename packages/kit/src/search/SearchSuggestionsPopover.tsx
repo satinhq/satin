@@ -1,6 +1,7 @@
 import { GlassBackground } from '../glass/GlassEffect.tsx'
+import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { useSafeAreaMetrics } from '../safe-area/useSafeAreaMetrics.ts'
-import { useLayoutEffect, useState, type RefObject, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useState, type RefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 /** Suggestions belong to their field, including when it lives in a split column. */
@@ -39,6 +40,12 @@ export function SearchSuggestionsPopover({
       document.removeEventListener('scroll', update, true)
     }
   }, [anchor])
+  // The popover follows its field, also when a scroll moves the field. Glass does not measure
+  // itself on scroll: name the move once the new frame is committed.
+  const liquid = useContext(MaterialEffectContext)
+  useLayoutEffect(() => {
+    if (frame) liquid?.regions?.invalidate()
+  }, [frame, liquid?.regions])
   if (!frame) return null
   return createPortal(
     <div

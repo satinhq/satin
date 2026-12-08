@@ -1,4 +1,5 @@
 import type { CapsuleShape } from '../renderSpecs.ts'
+import { minimizedCircle } from './tabMinimizeMotion.ts'
 
 /**
  * The trailing Search member of a minimizing tab bar (`Tab(role: .search)` on iPhone).
@@ -8,6 +9,7 @@ import type { CapsuleShape } from '../renderSpecs.ts'
  * bar's trailing end separates into its own capsule within one or two frames: at the split it
  * spans x = 339–413 of the 21–419 bar, full height. It then narrows from its leading edge into
  * the 48 pt circle at x = 364–412 while the rest of the bar retracts into the leading shortcut.
+ * The circle is the bar's minimized circle (`minimizedCircle`): 44 pt on the landscape bar.
  * Expansion runs the other way: the circle widens back towards the bar and the growing bar
  * merges with it. One glass field draws both members, so the parting and the merge are the
  * field's smooth union, not a crossfade.
@@ -15,8 +17,6 @@ import type { CapsuleShape } from '../renderSpecs.ts'
 
 /** Width of the trailing piece that separates from the bar (native: 419 − 339 pt). */
 export const SEARCH_SPLIT_WIDTH = 80
-/** Diameter of the minimized Search circle. */
-export const SEARCH_CIRCLE_SIZE = 48
 
 /**
  * The Search member's leading edge is a damped spring (mass 1). Fitted to the leading edge of
@@ -74,11 +74,15 @@ export function searchMemberShape(
   // The bar overshoots past its resting size on expansion (heightProgress below 0). It then
   // contains the Search member, which stays within the resting bar instead of bulging out.
   const settled = Math.max(0, heightProgress)
-  const right = dockWidth - inset * settled
+  const circle = minimizedCircle(dockHeight)
+  // On a full-width bar the circle's right edge is inside the bar and settles with its height.
+  // A bar hugging its items puts the circle beyond its end (a negative inset): the member then
+  // travels there whole, on its own spring, so its glyph never leaves its glass.
+  const right = dockWidth - inset * (inset < 0 ? progress : settled)
   const splitLeft = dockWidth - SEARCH_SPLIT_WIDTH
-  const circleLeft = dockWidth - inset - SEARCH_CIRCLE_SIZE
+  const circleLeft = dockWidth - inset - circle.size
   const left = splitLeft + (circleLeft - splitLeft) * progress
-  const height = dockHeight + (SEARCH_CIRCLE_SIZE - dockHeight) * settled
+  const height = dockHeight + (circle.size - dockHeight) * settled
   return {
     centerX: (left + right) / 2,
     centerY: dockHeight / 2,
@@ -89,6 +93,6 @@ export function searchMemberShape(
 }
 
 /** Centre of the minimized Search circle in the tab bar's frame. */
-export function searchCircleCentre({ dockWidth, inset }: SearchMemberGeometry) {
-  return dockWidth - inset - SEARCH_CIRCLE_SIZE / 2
+export function searchCircleCentre({ dockWidth, dockHeight, inset }: SearchMemberGeometry) {
+  return dockWidth - inset - minimizedCircle(dockHeight).size / 2
 }
