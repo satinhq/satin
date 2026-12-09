@@ -31,6 +31,7 @@ const expectedGlass = JSON.parse(
   await readFile(resolve(workspace, 'packages/glass/package.json'), 'utf8'),
 )
 const scratch = process.env.SATIN_SCRATCH_ROOT
+const useWorkspaceBuild = process.argv.includes('--use-workspace-build')
 if (!scratch) throw new Error('Set SATIN_SCRATCH_ROOT to a directory outside the workspace.')
 await mkdir(scratch, { recursive: true })
 const scratchReal = await realpath(scratch)
@@ -173,8 +174,15 @@ try {
     ['create-satin', 'create-satin'],
   ]) {
     const cwd = resolve(workspace, 'packages', directory)
-    // prepack runs normally; record the actual reviewed listing as well.
-    const listing = JSON.parse(run('npm', ['pack', '--dry-run', '--json'], cwd))
+    const { scripts = {} } = JSON.parse(await readFile(resolve(cwd, 'package.json'), 'utf8'))
+    // A workspace build covers prepack when both invoke the same command.
+    const canReuseBuild =
+      useWorkspaceBuild &&
+      (!scripts.prepack || scripts.prepack === scripts.build) &&
+      !scripts.prepare &&
+      !scripts.postpack
+    const ignoreScripts = canReuseBuild ? ['--ignore-scripts'] : []
+    const listing = JSON.parse(run('npm', ['pack', '--dry-run', '--json', ...ignoreScripts], cwd))
     await writeFile(
       resolve(evidence, `${name.replaceAll('/', '-')}-pack-dry-run.json`),
       `${JSON.stringify(listing, null, 2)}\n`,

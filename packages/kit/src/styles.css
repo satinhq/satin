@@ -399,18 +399,18 @@ body[data-satin-document='true'] {
   white-space: nowrap;
 }
 
-:where(html[data-satin-appearance='dark']) [data-satin-glass-bar='true'],
-:where(html[data-satin-appearance='dark']) [data-satin-tab-bar='true'] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-glass-bar='true'],
+:where(html[data-satin-glass-appearance='dark']) [data-satin-tab-bar='true'] {
   color: rgb(248 248 250);
 }
-:where(html[data-satin-appearance='dark']) [data-satin-tab-item='true'] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-tab-item='true'] {
   color: rgb(238 238 242);
 }
-:where(html[data-satin-appearance='dark'])
+:where(html[data-satin-glass-appearance='dark'])
   [data-satin-tab-item='true'][data-satin-tab-selected='true'] {
   color: var(--satin-tab-tint, rgb(64 156 255));
 }
-:where(html[data-satin-appearance='dark']) [data-satin-tab-selection='true'] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-tab-selection='true'] {
   background: rgb(98 99 107 / 34%);
 }
 
@@ -427,10 +427,10 @@ body[data-satin-document='true'] {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :where(html[data-satin-appearance='dark']) [data-satin-glass-material='true'] {
+  :where(html[data-satin-glass-appearance='dark']) [data-satin-glass-material='true'] {
     background: rgb(28 28 30 / 96%);
   }
-  :where(html[data-satin-appearance='dark']) [data-satin-tab-selection='true'] {
+  :where(html[data-satin-glass-appearance='dark']) [data-satin-tab-selection='true'] {
     background: rgb(58 58 62 / 96%);
   }
 }
@@ -446,7 +446,7 @@ body[data-satin-document='true'] {
 }
 
 @media (prefers-contrast: more) {
-  :where(html[data-satin-appearance='dark']) [data-satin-glass-material='true'] {
+  :where(html[data-satin-glass-appearance='dark']) [data-satin-glass-material='true'] {
     background: rgb(28 28 30 / 88%);
   }
 }
@@ -1176,12 +1176,12 @@ body[data-satin-document='true'] {
   > [data-satin-pane='sidebar'] {
   box-shadow: none;
 }
-:where(html[data-satin-appearance='dark']) [data-satin-tab-bar][data-satin-tab-placement='top'] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-tab-bar][data-satin-tab-placement='top'] {
   background: transparent;
   color: white;
   box-shadow: none;
 }
-:where(html[data-satin-appearance='dark'])
+:where(html[data-satin-glass-appearance='dark'])
   [data-satin-tab-placement='top']
   [data-satin-tab-selected='true'] {
   color: var(--satin-tab-tint, var(--satin-sidebar-dark-tabTint));
@@ -2238,13 +2238,13 @@ body[data-satin-document='true'] {
   color: var(--satin-tab-tint, var(--satin-sidebar-light-tabTint));
   font-weight: var(--satin-sidebar-tabSelectedFontWeight);
 }
-:where(html[data-satin-appearance='dark'])
+:where(html[data-satin-glass-appearance='dark'])
   [data-satin-tab-layout='top']
   .satin-lens-tab-item
   small {
   color: var(--satin-sidebar-dark-label);
 }
-:where(html[data-satin-appearance='dark'])
+:where(html[data-satin-glass-appearance='dark'])
   [data-satin-tab-layout='top']
   .satin-lens-tab-item.satin-lens-is-selected
   small {
@@ -2886,7 +2886,7 @@ body[data-satin-document='true'] {
 [data-satin-toolbar-button]:disabled:not([data-satin-glass-button='glassProminent']) {
   color: #aaaaaf;
 }
-:root[data-satin-appearance='dark']
+:root[data-satin-glass-appearance='dark']
   [data-satin-toolbar-button]:disabled:not([data-satin-glass-button='glassProminent']) {
   color: #6e6e70;
 }
@@ -3152,7 +3152,7 @@ body[data-satin-document='true'] {
   --satin-action-destructive: #ff383c;
   color: #000;
 }
-:where(html[data-satin-appearance='dark']) [data-satin-general-menu] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-general-menu] {
   --satin-action-destructive: #ff4245;
   color: #fff;
 }
@@ -5408,7 +5408,7 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
 [data-satin-navigation-chrome] {
   color: var(--satin-navigation-label, #000);
 }
-html[data-satin-appearance='dark'] [data-satin-navigation-chrome] {
+html[data-satin-glass-appearance='dark'] [data-satin-navigation-chrome] {
   color: var(--satin-navigation-label, #fff);
 }
 
@@ -5647,7 +5647,7 @@ html[data-satin-appearance='dark'] [data-satin-navigation-chrome] {
 [data-satin-menu-idiom='phone'] [data-satin-action-section-header] {
   padding-inline: 14px;
 }
-:where(html[data-satin-appearance='dark']) [data-satin-action-section-header] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-action-section-header] {
   color: rgb(235 235 245 / 0.6);
 }
 
@@ -6392,7 +6392,7 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   touch-action: pan-y;
   --satin-menu-selection-fill: rgb(0 0 0 / 0.11);
 }
-:where(html[data-satin-appearance='dark']) [data-satin-action-menu] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-action-menu] {
   --satin-menu-selection-fill: rgb(255 255 255 / 0.125);
 }
 [data-satin-general-menu] [data-satin-action-menu] [data-satin-drag-selected],
@@ -6905,7 +6905,7 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
 [data-satin-button-style='glass']:not([data-satin-button-role='destructive']) {
   color: var(--satin-list-label, #000);
 }
-:root[data-satin-appearance='dark']
+:root[data-satin-glass-appearance='dark']
   [data-satin-button-style='glass']:not([data-satin-button-role='destructive']) {
   color: var(--satin-list-label, #fff);
 }
@@ -8353,7 +8353,7 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
   --satin-search-placeholder: rgb(137 137 138);
   color: var(--satin-label, #000);
 }
-:where(html[data-satin-appearance='dark']) [data-satin-search-toolbar] {
+:where(html[data-satin-glass-appearance='dark']) [data-satin-search-toolbar] {
   --satin-search-placeholder: rgb(105 105 108);
   color: #fff;
 }
@@ -9552,5 +9552,128 @@ html[data-satin-material-recovery-show] :is(canvas[data-satin-webgpu], canvas[da
 
 [data-satin-three-pane-pane='detail'] {
   flex: 1 1 auto;
+}
+
+/* Ink on glass follows the glass appearance, which can trail the page's by up to 0.75 s while GPU
+   glass presents (appearanceStore.ts). Every element that draws on glass re-reads the root colour
+   tokens for the glass appearance here, so nothing on glass resolves a page-keyed value. Keep these
+   in step with the :root and :root[data-satin-appearance='dark'] tokens (glassInk.test.ts). */
+:root[data-satin-glass-appearance='light']
+  :is(
+    [data-satin-navigation-chrome],
+    [data-satin-entry-toolbar],
+    [data-satin-navigation-toolbar-slot],
+    [data-satin-tab-bar],
+    [data-satin-glass-bar],
+    [data-satin-search-toolbar],
+    [data-satin-general-menu],
+    [data-satin-action-menu],
+    [data-satin-glass-effect],
+    [data-satin-button-style='glass'],
+    [data-satin-button-style='glassProminent']
+  ) {
+  --satin-system-blue: #0088ff;
+  --satin-system-green: #34c759;
+  --satin-system-orange: #ff8d28;
+  --satin-system-red: #ff383c;
+  --satin-disabled-label: #bfbfbf;
+  --satin-placeholder-text: rgb(60 60 67 / 30%);
+  --satin-search-placeholder-text: rgb(60 60 67 / 60%);
+  --satin-navigation-subtitle: rgb(60 60 67 / 60%);
+  --satin-label: #000000;
+  --satin-opaque-separator: #e7e7e8;
+  --satin-quaternary-label: rgb(60 60 67 / 0.176470588);
+  --satin-quaternary-system-fill: rgb(116 116 128 / 0.08);
+  --satin-secondary-label: rgb(60 60 67 / 0.6);
+  --satin-secondary-system-background: #f2f2f7;
+  --satin-secondary-system-fill: rgb(120 120 128 / 0.16);
+  --satin-secondary-system-grouped-background: #ffffff;
+  --satin-separator: rgb(60 60 67 / 0.12);
+  --satin-system-background: #ffffff;
+  --satin-system-brown: #ac7f5e;
+  --satin-system-cyan: #00c0e8;
+  --satin-system-fill: rgb(120 120 128 / 0.2);
+  --satin-system-gray: #8e8e93;
+  --satin-system-gray2: #aeaeb2;
+  --satin-system-gray3: #c7c7cc;
+  --satin-system-gray4: #d1d1d6;
+  --satin-system-gray5: #e5e5ea;
+  --satin-system-gray6: #f2f2f7;
+  --satin-system-grouped-background: #f2f2f7;
+  --satin-system-indigo: #6155f5;
+  --satin-system-mint: #00c8b3;
+  --satin-system-pink: #ff2d55;
+  --satin-system-purple: #cb30e0;
+  --satin-system-teal: #00c3d0;
+  --satin-system-yellow: #ffcc00;
+  --satin-tertiary-label: rgb(60 60 67 / 0.298039216);
+  --satin-tertiary-system-background: #ffffff;
+  --satin-tertiary-system-fill: rgb(118 118 128 / 0.12);
+  --satin-tertiary-system-grouped-background: #f2f2f7;
+  --satin-segmented-track: #eeeef0;
+  --satin-segmented-thumb: #fff;
+  --satin-progress-track-color: #e4e4e6;
+  --satin-list-label: #000;
+  --satin-action-destructive: #ff383c;
+  --satin-search-placeholder: rgb(137 137 138);
+}
+:root[data-satin-glass-appearance='dark']
+  :is(
+    [data-satin-navigation-chrome],
+    [data-satin-entry-toolbar],
+    [data-satin-navigation-toolbar-slot],
+    [data-satin-tab-bar],
+    [data-satin-glass-bar],
+    [data-satin-search-toolbar],
+    [data-satin-general-menu],
+    [data-satin-action-menu],
+    [data-satin-glass-effect],
+    [data-satin-button-style='glass'],
+    [data-satin-button-style='glassProminent']
+  ) {
+  --satin-system-blue: #0091ff;
+  --satin-system-green: #30d158;
+  --satin-system-orange: #ff9230;
+  --satin-system-red: #ff4245;
+  --satin-disabled-label: #555;
+  --satin-placeholder-text: rgb(235 235 245 / 30%);
+  --satin-search-placeholder-text: rgb(235 235 245 / 60%);
+  --satin-navigation-subtitle: rgb(235 235 245 / 60%);
+  --satin-label: #ffffff;
+  --satin-opaque-separator: #2a2a2c;
+  --satin-quaternary-label: rgb(235 235 245 / 0.156862745);
+  --satin-quaternary-system-fill: rgb(118 118 128 / 0.18);
+  --satin-secondary-label: rgb(235 235 245 / 0.6);
+  --satin-secondary-system-background: #1c1c1e;
+  --satin-secondary-system-fill: rgb(120 120 128 / 0.32);
+  --satin-secondary-system-grouped-background: #1c1c1e;
+  --satin-separator: rgb(84 84 88 / 0.5);
+  --satin-system-background: #000000;
+  --satin-system-brown: #b78a66;
+  --satin-system-cyan: #3cd3fe;
+  --satin-system-fill: rgb(120 120 128 / 0.36);
+  --satin-system-gray: #8e8e93;
+  --satin-system-gray2: #636366;
+  --satin-system-gray3: #48484a;
+  --satin-system-gray4: #3a3a3c;
+  --satin-system-gray5: #2c2c2e;
+  --satin-system-gray6: #1c1c1e;
+  --satin-system-grouped-background: #000000;
+  --satin-system-indigo: #6d7cff;
+  --satin-system-mint: #00dac3;
+  --satin-system-pink: #ff375f;
+  --satin-system-purple: #db34f2;
+  --satin-system-teal: #00d2e0;
+  --satin-system-yellow: #ffd600;
+  --satin-tertiary-label: rgb(235 235 245 / 0.298039216);
+  --satin-tertiary-system-background: #2c2c2e;
+  --satin-tertiary-system-fill: rgb(118 118 128 / 0.24);
+  --satin-tertiary-system-grouped-background: #2c2c2e;
+  --satin-segmented-track: #313136;
+  --satin-segmented-thumb: #636366;
+  --satin-progress-track-color: #3d3d41;
+  --satin-list-label: #fff;
+  --satin-action-destructive: #ff4245;
+  --satin-search-placeholder: rgb(105 105 108);
 }
 }

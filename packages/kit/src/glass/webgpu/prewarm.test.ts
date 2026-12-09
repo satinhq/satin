@@ -55,15 +55,78 @@ vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, RENDER_ATTACHMENT: 2, STO
 it('prewarm compiles every used kernel variant and reports a pipeline failure loudly', async () => {
   const ok = device(false)
   await expect(prewarmKernels(ok.gpu)).resolves.toBeUndefined()
-  // Only the blend variants each kernel actually draws (bar: 2, other 15 kernels: 1 each = 17),
-  // plus both rgba8unorm copy blend variants (2) = 19 render pipelines, plus menu mips compute.
-  expect(ok.counts.pipelines.length).toBe(19)
+  // Only the blend variants each kernel actually draws (bar: 2 single-region + 2 morph = 4,
+  // other 15 kernels: 1 each = 19), plus both rgba8unorm copy blend variants (2) = 21 render
+  // pipelines, plus menu mips compute.
+  expect(ok.counts.pipelines.length).toBe(21)
+  expect(ok.counts.pipelines.filter(label => label === 'bar:rounded:morph')).toHaveLength(2)
   expect(ok.counts.computePipelines).toEqual(['mips'])
-  expect(ok.counts.layouts).toBe(16)
-  expect(ok.counts.shaderModules).toBe(34)
+  expect(ok.counts.layouts).toBe(17)
+  expect(ok.counts.shaderModules).toBe(36)
   await expect(prewarmKernels(device(true).gpu)).rejects.toThrow(
     /Glass kernel pipelines failed to compile: .*pipeline rejected/,
   )
+})
+
+it('prewarms bar:rounded:morph (opaque and blended) so first grouped glass draw never compiles synchronously', async () => {
+  let syncPipelines = 0
+  const labels: string[] = []
+  const gpu = {
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBuffer: () => ({ destroy() {} }),
+    createSampler: () => ({}),
+    createTexture: () => ({ createView: () => ({}) }),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {}, onSubmittedWorkDone: async () => {} },
+    pushErrorScope: () => {},
+    popErrorScope: async () => null,
+    createRenderPipelineAsync: async (descriptor: { label?: string }) => {
+      labels.push(descriptor.label ?? '')
+      return { label: descriptor.label, getBindGroupLayout: () => ({}) }
+    },
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: () => {
+      syncPipelines++
+      return { getBindGroupLayout: () => ({}) }
+    },
+  } as unknown as GPUDevice
+
+  await prewarmKernels(gpu, ['bar'])
+  expect(labels.filter(label => label === 'bar:rounded')).toHaveLength(2)
+  expect(labels.filter(label => label === 'bar:rounded:morph')).toHaveLength(2)
+
+  const passes = new Passes(gpu)
+  const values = new Proxy({} as Record<string, number[]>, {
+    get: (_, key) =>
+      key === 'uMorphParams'
+        ? [2, 24, 0, 0]
+        : String(key).startsWith('__')
+          ? undefined
+          : [0, 0, 0, 0],
+  })
+  const textures = { uTexture: { texture: { createView: () => ({}) }, width: 4, height: 4 } as never }
+  try {
+    const opaqueMorph = passes.kernelDraw('bar', values, textures, false, true, [300, 120])
+    const blendedMorph = passes.kernelDraw('bar', values, textures, true, true, [300, 120])
+    expect(syncPipelines).toBe(0)
+    expect((opaqueMorph.pipeline as unknown as { label?: string }).label).toBe('bar:rounded:morph')
+    expect((blendedMorph.pipeline as unknown as { label?: string }).label).toBe('bar:rounded:morph')
+    expect(opaqueMorph.pipeline).not.toBe(blendedMorph.pipeline)
+  } finally {
+    passes.destroy()
+  }
 })
 
 it('realizes prewarmed pipelines in fixed unconditional GPU chunks (REVIEW-5 S1)', async () => {
@@ -73,7 +136,7 @@ it('realizes prewarmed pipelines in fixed unconditional GPU chunks (REVIEW-5 S1)
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createBuffer: () => ({}),
+    createBuffer: () => ({ destroy() {} }),
     createSampler: () => ({}),
     createTexture: () => ({ createView: () => ({}) }),
     createBindGroup: () => ({}),
@@ -120,7 +183,7 @@ it('realizes prewarmed pipelines in fixed unconditional GPU chunks (REVIEW-5 S1)
   await prewarmAreaMips(fullDevice)
   await prewarmScrollEdges(fullDevice, ['blur'])
   expect(submitted).toEqual([
-    'prewarm-batch:4',
+    'prewarm-batch:6',
     'prewarm:area-mips',
     'prewarm:scroll-edge-blur',
   ])
@@ -134,7 +197,7 @@ it('falls back to per-op realization when a chunk triggers a validation error (R
   const goodPipeline = (name: string) =>
     ({ name, getBindGroupLayout: () => ({ name }) }) as unknown as GPURenderPipeline
   const fullDevice = {
-    createBuffer: () => ({}),
+    createBuffer: () => ({ destroy() {} }),
     createSampler: () => ({}),
     createTexture: () => ({ createView: () => ({}) }),
     createBindGroup: ({ layout }: { layout: { bad?: boolean; name?: string } }) => {
@@ -213,7 +276,7 @@ it('pops the validation error scope if encodeRealizeBatch throws synchronously (
   const pushErrorScope = vi.fn()
   const popErrorScope = vi.fn(async () => null)
   const fullDevice = {
-    createBuffer: () => ({}),
+    createBuffer: () => ({ destroy() {} }),
     createSampler: () => ({}),
     createTexture: () => ({ createView: () => ({}) }),
     createBindGroup: () => {

@@ -221,6 +221,7 @@ it('renders the five-tab shape accepted by the public model and waits for paint 
 })
 
 it.each([false, true])('keeps the stylesheet recovery panel, watchdog=%s', async watchdog => {
+  vi.useFakeTimers()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   setupPrelaunch(true, false)
   document.head.querySelector('[data-test-framework-styles]')!.remove()
@@ -244,7 +245,7 @@ it.each([false, true])('keeps the stylesheet recovery panel, watchdog=%s', async
       ),
     )
     link.dispatchEvent(new Event('error'))
-    await act(() => new Promise<void>(resolve => setTimeout(resolve, 40)))
+    await act(() => vi.advanceTimersByTimeAsync(40))
     expect(prelaunchDOM.textContent).toContain('App stylesheet failed to load. Retry.')
     expect(error).toHaveBeenCalledOnce()
     expect(prelaunchDOM.textContent).not.toContain('https://example.test')
@@ -254,5 +255,6 @@ it.each([false, true])('keeps the stylesheet recovery panel, watchdog=%s', async
     link.remove()
     mount.remove()
     error.mockRestore()
+    vi.useRealTimers()
   }
 })

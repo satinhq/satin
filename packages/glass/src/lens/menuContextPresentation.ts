@@ -19,41 +19,6 @@ export function contextDismissal(appearance: 'light' | 'dark', ms: number) {
   return (1 - phase) ** fit.power
 }
 
-/** Preserve every measured opacity knot, including the start of the fade.
- * Uniform samples alone round off these corners between adjacent keyframes. */
-export function contextOpacityFrames(
-  direction: MenuMorphDirection,
-  duration: number,
-  appearance: 'light' | 'dark',
-): Keyframe[] {
-  const fit = dismissal[appearance]
-  const knots =
-    direction === 'open'
-      ? opacity[appearance].map(([time]) => time!)
-      : [fit.delay, fit.delay + fit.duration]
-  const count = Math.max(1, Math.ceil(duration / (1000 / 240)))
-  const times = new Set([
-    ...Array.from({ length: count + 1 }, (_, index) => (duration * index) / count),
-    ...knots.filter(time => time >= 0 && time <= duration),
-    // The native contour contrast can change sharply within a 15 ms knot
-    // interval. Resolve that fitted cubic independently of display cadence.
-    ...knots.flatMap((time, index) =>
-      index === 0
-        ? []
-        : Array.from(
-            { length: 32 },
-            (_, sample) => knots[index - 1]! + ((time - knots[index - 1]!) * sample) / 32,
-          ).filter(time => time >= 0 && time <= duration),
-    ),
-  ])
-  return [...times]
-    .sort((left, right) => left - right)
-    .map(ms => ({
-      offset: ms / duration,
-      opacity: menuContextPresentation(direction, ms, false, appearance).opacity,
-    }))
-}
-
 /** Native reference appearance-specific context contour contrast, relative to settled contrast, on the
  * recognition clock. Early unresolved frames are transparent; the solid preview
  * remains page content. Context has no glass trigger to restore on dismissal. */

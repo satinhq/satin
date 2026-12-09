@@ -14,24 +14,19 @@ type Runtime = Record<string, unknown> & {
   lastScrollAt: number
   prepareProgress: number
   regionIds: Map<string, string>
-  menuTracks: Map<string, unknown>
   schedulePrepare: () => void
-  track: (id: string, specs: unknown[], duration: number) => void
-  setMenuEnabled: (enabled: boolean) => void
+  trackDock: (specs: unknown[], duration: number, at: number) => void
   dispose: (owner?: unknown) => void
 }
 function options(onPresentationError = vi.fn()) {
-  const div = () => document.createElement('div')
   const band = document.createElement('canvas')
   document.body.append(band)
   return {
-    menuEnabled: true,
     appearance: 'light',
     geometry: {},
     onPresentationError,
     elements: {
       band: { canvas: band },
-      menu: { items: div(), itemsClip: div(), shadow: div(), shadowPlate: div(), trigger: div() },
     },
   }
 }
@@ -150,7 +145,7 @@ it.each([
 ])(
   'resumes retained $previous chrome immediately in $current without concealment',
   ({ previous, current }) => {
-    const canvases = Array.from({ length: 4 }, () => document.createElement('canvas'))
+    const canvases = Array.from({ length: 2 }, () => document.createElement('canvas'))
     const setAppearance = vi.fn()
     const fire = vi.fn()
     const planes = new Map([['retained-plane', {}]])
@@ -160,8 +155,6 @@ it.each([
     Object.assign(runtime, {
       canvas: canvases[0],
       liftCanvas: canvases[1],
-      menuLiftCanvas: canvases[2],
-      menuCanvas: canvases[3],
       revision: 0,
       resumeFrame: 0,
       lifecycleCounts: { hidden: 0, visible: 0 },
@@ -181,7 +174,7 @@ it.each([
       return refreshFrames.length
     })
     const expectRetained = () => {
-      expect(canvases.map(canvas => canvas.style.visibility)).toEqual(Array(4).fill(''))
+      expect(canvases.map(canvas => canvas.style.visibility)).toEqual(Array(2).fill(''))
       expect(runtime.planes).toBe(planes)
       expect(runtime.glyphs).toBe(glyphs)
       expect(planes.size).toBe(1)
@@ -267,7 +260,7 @@ it('restores the committed tab without carrying an earlier selection lens into e
     minimizeDom: {
       start: () => ({ specs: [], duration: 0, at: 0, finished: new Promise(() => {}) }),
     },
-    track: () => {},
+    trackDock: () => {},
     tabInput(event: string, index: number, cancelled: boolean) {
       if (event === 'reset' && cancelled) motion.reset(index)
     },
@@ -375,7 +368,6 @@ it('clears contentSwitchPending and contentHold on prepare failure, detach, and 
     contentSwitchPending: true,
     appRegions: bridge,
     scrollerPlane: 'content',
-    triggerValues: () => undefined,
     fire: (req: unknown) => fired.push(req),
     fail: vi.fn(),
     replaceFailedSourcePixels: vi.fn(),
@@ -413,10 +405,8 @@ it('clears contentSwitchPending and contentHold on prepare failure, detach, and 
       client,
       photoRecovery: { dispose: vi.fn() },
       minimize: { unbind: vi.fn() },
-      menuCancel: vi.fn(),
       coverageInstalled: vi.fn(),
       releasePinnedTops: vi.fn(),
-      menuSurface: { cancel: vi.fn() },
       scrollScopes: [],
     })
     runtime.contentSwitchPending = true
@@ -470,7 +460,6 @@ it('does not let a failing older prepare clear a newer tab switch contentSwitchP
     scrollerPlane: 'content',
     minimize: { compact: false },
     minimizeDom: undefined,
-    triggerValues: () => undefined,
     fire: vi.fn(),
     teardown: vi.fn(),
     bind: vi.fn(() => {

@@ -50,11 +50,6 @@ export function recordDirectOrigin(surface: string, x: number, y: number) {
   origins[key] = (origins[key] ?? 0) + 1
 }
 
-/** Tests only: switch the ledger without a global. */
-export function setPassLedger(value: boolean) {
-  enabled = value
-}
-
 /** The surface whose passes follow. Call only when `passLedgerEnabled()`. */
 export function setLedgerSurface(id: string) {
   surface = id

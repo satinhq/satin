@@ -33,14 +33,12 @@ import {
 import { waitForLoadingFonts } from '@satinhq/glass/internal'
 import { glassNow, glassTiming, glassProfile } from './profile.ts'
 import { lagMark, lagMarks, lagTraceEnabled, lagTraceRequested, setLagTrace } from './lagTrace.ts'
-import type { RegionTrack } from './productionTracks.ts'
 import { RegionBridge } from './regionBridge.ts'
 import { glassFailureCode } from './errorCode.ts'
 import { onScrollJump } from '../../scroll/scrollJump.ts'
 import { KeptGlyphs } from './keptGlyphs.ts'
 import { pinnedTopCovers, type PinnedTop } from './productionPinnedTop.ts'
 import { ResidentPlanes } from './residentPlanes.ts'
-import { REGULAR_TRIGGER_MATERIAL, regularTriggerRegime } from '../regularTriggerMaterial.ts'
 import { WebGPUClient } from './client.ts'
 import { reportGlassError, getGlassErrors } from '../errors.ts'
 import { markGlassWebGPUCapable } from '../failurePolicy.ts'
@@ -54,8 +52,6 @@ import {
 import type { Appearance } from '../lens/theme.ts'
 import type { ScreenId } from '../lens/Scene.tsx'
 import { readScrollEdges } from './scrollEdgeBackdrop.ts'
-import { sampleMenuMotion } from '../lens/menuMotion.ts'
-import type { MenuGestureDecision } from '../../menu/menuGesture.ts'
 import { nearestTab } from '../lens/tabMotion.ts'
 import {
   observeNavigationGlass,
@@ -66,11 +62,7 @@ import { resumeDebugEnabled, showResumeOverlay, type ResumeReadout } from './res
 import type { RestorePath } from '../lens/tabRestoreMotion.ts'
 import { TabBarMinimization, type TabBarMinimizeBehavior } from '../../tabs/tabMinimization.ts'
 import type { WebGPURequest as Request } from '../worker/protocol.ts'
-import { MenuSurfaceGuard, type MenuSurfaceStage } from './menuSurfaceGuard.ts'
 import {
-  TRIGGER_CONTEXT_X,
-  TRIGGER_CONTEXT_Y,
-  flushMaterialRowTiming,
   releaseCpuMaterialComposition,
   type MaterialContext,
   type PlaneCanvasEntry,
@@ -78,7 +70,12 @@ import {
   type PlaneWindowHint,
 } from './productionPlanes.ts'
 import { prepareSources } from './productionPrepare.ts'
-import { PREPARE_POLICY, mergePrepareReason, type PrepareReason } from './preparePolicy.ts'
+import {
+  PREPARE_POLICY,
+  isStrictCaptureWindowDamage,
+  mergePrepareReason,
+  type PrepareReason,
+} from './preparePolicy.ts'
 import { uncoveredSourceRows } from './captureBands.ts'
 import { beneathPresentation, enteringPresentation, type SampleRect } from './captureDemand.ts'
 import { prepareNavigation } from './productionNavigation.ts'
@@ -104,8 +101,6 @@ function afterThisTask() {
 }
 /** Frames after a menu item's tap that carry the menu's own row handoff (schedulePrepare). */
 const MENU_HANDOFF_FRAMES = 2
-/** Visible time a held menu run may wait for its surface to be installed and acknowledged before the missing glass is an error. */
-const MENU_SURFACE_BUDGET_MS = 10000
 /** A navigator transition (any layout, including split panes), a presentation in motion
  * (entrance, drag, release), a swiped list row (contact and settle) or the bottom inset chain
  * following the keyboard. Backdrop captures are deferred until it settles: a capture of a
@@ -203,13 +198,6 @@ export class ProductionGlassRuntime {
   options: RuntimeOptions
   canvas: HTMLCanvasElement
   liftCanvas = document.createElement('canvas')
-  /** The menu trigger's lift presents on its own small canvas, apart from the dock's band. */
-  menuLiftCanvas = document.createElement('canvas')
-  /** The menu surface's own canvas, sized to its envelope. On one full-screen chrome canvas with
-   * the dock, every glass frame presented a whole-screen drawable, which WebKit commits from the
-   * worker slowly enough to block the worker thread (0-27 ms message delays on iPadOS 27 while
-   * scrolling: glass at ~40 Hz). Each chrome canvas now covers only what it draws. */
-  menuCanvas = document.createElement('canvas')
   /** Installed lift canvas extents, [x,y,w,h] CSS px: a band around each lift, never the full screen. */
   liftViewports = new Map<string, string>()
   liftAttached = false
@@ -250,9 +238,8 @@ export class ProductionGlassRuntime {
   /** Last document `pointerdown`, sharing `SCROLL_IDLE_MS` with `lastScrollAt` so optional
    * background captures stay clear of the first 150 ms of a touch without ever remaining stale
    * longer than `SCROLL_IDLE_MS` under a resting finger. */
-  private lastContactAt = -Infinity
+  lastContactAt = -Infinity
   private unsubscribeContact?: () => void
-  private menuPointer?: number
   pointer = false
   private pointerX = 0
   private pointerStart = 0
@@ -314,6 +301,41 @@ export class ProductionGlassRuntime {
    * with DOM damage alone keeps its installed capture when its measurement draws exactly what is
    * installed (prepareRevision). */
   unseenDamage = new Set<string>()
+  /** Planes with pending DOM mutation damage (`damageSource`). Any pending DOM damage forces
+   * atomic (non-yielding) preparation and preempts an active background yield immediately. */
+  domDamaged = new Set<string>()
+  private planeHost(id: string, planes?: ReadonlyMap<string, HTMLElement>) {
+    return (
+      planes?.get(id) ??
+      this.preparingPlaneWindows?.get(id)?.host ??
+      this.planes.get(id)?.host ??
+      this.preparingPlaneHosts.get(id)
+    )
+  }
+  /** Active inter-tile yield handle for a yielding background capture, if any. Calling
+   * `cancelBackgroundYield` cancels the pending yield immediately so urgent callers, touches,
+   * scrolls, or lifecycle hides never wait behind a background tile turn. */
+  activeYield?: { cancel: (why: string) => void; reason: PrepareReason }
+  cancelBackgroundYield(why: string) {
+    this.activeYield?.cancel(why)
+  }
+  isSceneInMotion() {
+    return sceneInMotion(this.options.elements?.scroller, this.heldPresentationCapture())
+  }
+  isPresentationAwaitingSource() {
+    return presentationAwaitingSource()
+  }
+  get isMinimizing() {
+    return !!(this.minimizeDom?.active || this.padSearch?.active)
+  }
+  /** Consecutive `yield-watchdog` aborts; hitting `MAX_YIELD_WATCHDOG_ABORTS` forces one atomic
+   * retry before yielding resumes, preventing sustained long tasks from restarting forever. */
+  watchdogAborts = 0
+  /** Consecutive `touch` aborts on non-grow yielding repairs; hitting `MAX_YIELD_TOUCH_ABORTS`
+   * forces one atomic retry so rapid tapping cannot starve a pending repair indefinitely. */
+  touchYieldAborts = 0
+  /** Transient staged byte count during a revision (zero once committed or discarded). */
+  stagedMemoryBytes = 0
   /** Dialogs whose content the last preparation left out (heldContent.ts): none of their planes
    * is installed. Glass that samples one of them waits for a capture (uncoveredPlane). */
   deferredContent = new Set<Element>()
@@ -332,9 +354,10 @@ export class ProductionGlassRuntime {
   preparingPlaneWindows = new Map<string, Pick<PlaneEntry, 'host' | 'window' | 'width'>>()
   lastText?: string
   /** Last scroll inside this scene (its planes and scroller), for the scroll-idle capture hold. */
-  private lastScrollAt = -Infinity
+  lastScrollAt = -Infinity
   private scrolled = () => {
     this.lastScrollAt = performance.now()
+    this.cancelBackgroundYield('scroll')
   }
   private scrollScopes: HTMLElement[] = []
   coveredSince = 0
@@ -369,7 +392,8 @@ export class ProductionGlassRuntime {
       ...this.pinnedTops.keys(),
     ])
     // Glyphs change without a node changing: these planes are drawn again.
-    for (const id of ids) this.markPlaneDamaged(id, true)
+    for (const id of ids) this.markPlaneDamaged(id, true, true)
+    this.cancelBackgroundYield('font-loaded')
     this.dropRetained()
     // Ink kept from before the fonts loaded was drawn with the fallback font.
     this.keptGlyphs.reset()
@@ -410,7 +434,6 @@ export class ProductionGlassRuntime {
   preparedSignature = ''
   contextGeometry = ''
   photoRecovery = new PhotoRecovery(() => this.schedulePrepare('photo-recovery'))
-  private menuTracks = new Map<string, RegionTrack>()
   preparing?: Promise<void>
   prepareAgain = false
   pendingPrepareReason?: PrepareReason
@@ -437,12 +460,7 @@ export class ProductionGlassRuntime {
     this.preparedSignature = ''
     this.dropRetained()
     this.viewportMaterial?.dispose()
-    this.viewportMaterial = new this.ViewportMaterial(this.options, [
-      this.canvas,
-      this.menuCanvas,
-      this.liftCanvas,
-      this.menuLiftCanvas,
-    ])
+    this.viewportMaterial = new this.ViewportMaterial(this.options, [this.canvas, this.liftCanvas])
     this.viewportMaterial.update(
       this.options,
       this.currentSpecs().find(spec => spec.id === 'dock'),
@@ -468,12 +486,6 @@ export class ProductionGlassRuntime {
     this.options = options
     this.owner = options
     this.canvas = options.elements.band.canvas
-    ProductionGlassRuntime.ownMenuShadow(options)
-  }
-  /** The menu kernel draws the menu's shadow (fitted to native, bounded by the drawable top);
-   * the DOM shadow plate would draw a second, larger one. */
-  private static ownMenuShadow(options: RuntimeOptions) {
-    if (options.elements.menu) options.elements.menu.shadow.hidden = true
   }
   static async create(options: RuntimeOptions): Promise<ProductionGlassRuntime> {
     if (this.shared) {
@@ -541,18 +553,8 @@ export class ProductionGlassRuntime {
       this.fire({ type: 'lag-trace', enabled: true })
     }
     this.mount()
-    await this.client.attachLayer(this.menuCanvas, {
-      id: 'menu',
-      depth: 1,
-      attachment: { kind: 'fixed' },
-    })
     await this.client.attachLayer(this.liftCanvas, {
       id: 'chrome-lift',
-      depth: 50,
-      attachment: { kind: 'fixed' },
-    })
-    await this.client.attachLayer(this.menuLiftCanvas, {
-      id: 'menu-lift',
       depth: 50,
       attachment: { kind: 'fixed' },
     })
@@ -568,6 +570,7 @@ export class ProductionGlassRuntime {
     this.pendingUnseenDamage.clear()
     this.damaged.clear()
     this.unseenDamage.clear()
+    this.domDamaged?.clear()
     await this.prepare('attach')
   }
   private mount() {
@@ -595,16 +598,8 @@ export class ProductionGlassRuntime {
       return true
     }
     if (!place(this.canvas, 'chrome')) this.canvas.style.width = this.canvas.style.height = '1px'
-    this.menuCanvas.style.cssText =
-      'position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none'
-    place(this.menuCanvas, 'menu')
-    this.menuCanvas.dataset.satinWebgpu = 'menu'
-    this.canvas.after(this.menuCanvas)
     // Lift canvases start empty and full-layer; each preparation places them on the band its lift can reach.
-    for (const [canvas, kind] of [
-      [this.liftCanvas, 'chrome'],
-      [this.menuLiftCanvas, 'menu'],
-    ] as const) {
+    for (const [canvas, kind] of [[this.liftCanvas, 'chrome']] as const) {
       canvas.style.cssText = `position:absolute;left:0;top:0;width:${geometry.width}px;height:${geometry.height}px;pointer-events:none;z-index:50`
       place(canvas, `${kind}-lift`)
       canvas.dataset.satinGlassLift = kind
@@ -669,7 +664,6 @@ export class ProductionGlassRuntime {
       events: () => this.events,
       diagnosticStage: (stage: 'source' | 'composed') =>
         this.client.request({ type: 'stage', stage, level: 0 }),
-      trigger: () => this.triggerValues(this.options.elements.scroller.scrollTop),
       /** What planes that do not scroll were last captured for (captureDemand.ts). */
       captureDemand: () => ({
         rects: this.captureDemand(),
@@ -709,7 +703,6 @@ export class ProductionGlassRuntime {
       elements: { ...options.elements, band: { ...options.elements.band, canvas: this.canvas } },
     }
     this.attached = true
-    ProductionGlassRuntime.ownMenuShadow(this.options)
     this.mount()
     this.client.resume()
     this.bind()
@@ -736,11 +729,6 @@ export class ProductionGlassRuntime {
     this.bindInput()
   }
   private bindInput(retained?: WorkerMinimize) {
-    this.options.elements.menu?.trigger.addEventListener('pointerdown', this.menuDown)
-    this.options.elements.menu?.trigger.addEventListener('pointermove', this.menuMove)
-    document.addEventListener('pointerup', this.menuUp, true)
-    document.addEventListener('pointercancel', this.menuUp, true)
-    window.addEventListener('blur', this.menuCancel)
     this.minimizeDom =
       retained ??
       new WorkerMinimize(
@@ -753,7 +741,7 @@ export class ProductionGlassRuntime {
           move: x => this.tabPointerMove(x),
           end: cancelled => this.tabPointerUp(cancelled),
         },
-        track => this.track('dock', track.specs, track.duration, track.at),
+        track => this.trackDock(track.specs, track.duration, track.at),
       )
     this.minimize.bind(this.options.elements.scroller)
   }
@@ -775,6 +763,7 @@ export class ProductionGlassRuntime {
       })
     const contactDown = () => {
       this.lastContactAt = performance.now()
+      this.cancelBackgroundYield('touch')
     }
     const contactEnd = () => {
       this.lastContactAt = -Infinity
@@ -949,48 +938,6 @@ export class ProductionGlassRuntime {
         return prepare()
       })
   }
-  private menuDown = (event: PointerEvent) => {
-    if (!event.isPrimary || event.button !== 0 || this.navigationActive) return
-    this.menuPointer = event.pointerId
-    this.fire({
-      type: 'surface-input',
-      id: 'menu-lift',
-      phase: 'pressed',
-      at: performance.timeOrigin + performance.now(),
-    })
-  }
-  private menuMove = (event: PointerEvent) => {
-    if (this.menuPointer !== event.pointerId) return
-    const bounds = this.options.elements.menu?.trigger.getBoundingClientRect()
-    if (!bounds) return
-    this.fire({
-      type: 'surface-input',
-      id: 'menu-lift',
-      phase: 'dragging',
-      at: performance.timeOrigin + performance.now(),
-      x: event.clientX - bounds.left,
-    })
-  }
-  private menuUp = (event: PointerEvent) => {
-    if (this.menuPointer !== event.pointerId) return
-    this.menuPointer = undefined
-    this.fire({
-      type: 'surface-input',
-      id: 'menu-lift',
-      phase: event.type === 'pointercancel' ? 'rest' : 'releasing',
-      at: performance.timeOrigin + performance.now(),
-    })
-  }
-  menuCancel = () => {
-    if (this.menuPointer === undefined) return
-    this.menuPointer = undefined
-    this.fire({
-      type: 'surface-input',
-      id: 'menu-lift',
-      phase: 'rest',
-      at: performance.timeOrigin + performance.now(),
-    })
-  }
   /** Retiming, reversal and endpoint commit republish the carrier, not a page capture. */
   private keyboardGeometry = () => {
     const layers = [...this.planes].flatMap(([id, entry]) => {
@@ -1054,6 +1001,7 @@ export class ProductionGlassRuntime {
   private scroll = (event?: Event, snapshot?: NativeScrollSnapshot) => {
     const traced = lagTraceEnabled()
     const started = traced ? glassNow() : 0
+    if (event) this.cancelBackgroundYield('scroll')
     const host = this.options.elements.scroller
     const top = snapshot?.top ?? host.scrollTop
     const left = snapshot?.left ?? host.scrollLeft
@@ -1078,7 +1026,7 @@ export class ProductionGlassRuntime {
         },
       })
   }
-  /** Give the renderer the scroller's offset (and the trigger's ink at it). */
+  /** Give the renderer the scroller's offset. */
   private postScroll(top: number, left: number) {
     // While a tab switch prepares in the background, the outgoing tab's planes are still live
     // on the renderer; a layout/restoration scroll on the hidden incoming scroller must not
@@ -1088,7 +1036,6 @@ export class ProductionGlassRuntime {
     this.fire({
       type: 'source-scroll',
       y: top,
-      trigger: this.triggerValues(top),
       layer: this.scrollerPlane,
       x: left,
       ...(lagTraceEnabled() ? { sequence: ++this.scrollSequence } : {}),
@@ -1443,6 +1390,14 @@ export class ProductionGlassRuntime {
     this.damageFrame = 0
     this.applySourceDamage()
   }
+  /** Flush queued DOM damage at an inter-tile yield boundary so visible mutations preempt
+   * immediately as urgent instead of letting another background tile run first. */
+  flushPendingDamageForYield() {
+    if (!this.damageFrame && !this.pendingDamage.size) return false
+    cancelAnimationFrame(this.damageFrame)
+    this.damageFrame = 0
+    return this.applySourceDamage()
+  }
   /** Mark the planes the queued damage changes. Returns whether any plane was damaged. */
   private applySourceDamage() {
     const damageStarted = glassNow()
@@ -1472,110 +1427,9 @@ export class ProductionGlassRuntime {
   ) {
     this.resident.damage(target)
     const element = target instanceof Element ? target : target.parentElement
-    const box = (node: Element) => {
-      let rect = boxes.get(node)
-      if (!rect) {
-        rect = node.getBoundingClientRect()
-        boxes.set(node, rect)
-      }
-      return rect
-    }
-    const style = (node: Element) => {
-      let value = styles.get(node)
-      if (!value) {
-        value = getComputedStyle(node)
-        styles.set(node, value)
-      }
-      return value
-    }
     const belongs = (host: Element) => host.contains(target) || !!element?.contains(host)
-    const changes = (host: HTMLElement, window: CaptureWindow | undefined) => {
-      if (removed || !element || element.contains(host) || !window) return true
-      try {
-        const hostRect = box(host)
-        const below = (node: Element) => {
-          const rect = box(node)
-          const top = rect.top - hostRect.top + host.scrollTop
-          return (
-            [rect.top, rect.left, rect.width, rect.height, top, window.bottom].every(
-              Number.isFinite,
-            ) &&
-            rect.width > 0 &&
-            rect.height > 0 &&
-            top >= window.bottom
-          )
-        }
-        if (!below(element)) return true
-        // Every enclosing layout must flow from the top. Unknown layouts are damage.
-        for (let node: Element | null = element; node; node = node.parentElement) {
-          const value = style(node)
-          const display = value.display
-          const flex = display === 'flex' || display === 'inline-flex'
-          const positioned =
-            !['', 'static'].includes(value.position) &&
-            !(
-              value.position === 'relative' &&
-              ['', 'auto'].includes(value.top) &&
-              ['', 'auto'].includes(value.bottom)
-            )
-          const normal = ['block', 'flow-root', 'list-item', 'inline', 'inline-block'].includes(
-            display,
-          )
-          if (
-            (!normal && !flex) ||
-            (flex &&
-              (value.flexDirection !== 'column' ||
-                !['', 'normal', 'start', 'flex-start'].includes(value.justifyContent) ||
-                !['', 'nowrap'].includes(value.flexWrap))) ||
-            positioned ||
-            !['', 'normal', 'start', 'flex-start'].includes(value.alignContent) ||
-            !['', 'none'].includes(value.transform) ||
-            !['', 'none'].includes(value.float) ||
-            !['', 'auto', '1'].includes(value.columnCount) ||
-            !['', 'auto'].includes(value.columnWidth) ||
-            !['', 'horizontal-tb'].includes(value.writingMode) ||
-            !['', '0'].includes(value.order) ||
-            !['', 'none'].includes(value.boxShadow) ||
-            !['', 'none'].includes(value.textShadow) ||
-            !['', 'none'].includes(value.filter)
-          )
-            return true
-          if (flex) {
-            // Flexible siblings can redistribute height above a changed downstream row.
-            for (const child of node.children) {
-              const childStyle = style(child)
-              if (
-                !['', '0'].includes(childStyle.flexGrow) ||
-                !['0'].includes(childStyle.flexShrink)
-              )
-                return true
-            }
-          }
-          for (const pseudo of ['::before', '::after']) {
-            const content = getComputedStyle(node, pseudo).content
-            if (!['', 'none', 'normal'].includes(content)) return true
-          }
-          if (node === host) break
-        }
-        // A descendant can paint above its parent's border box. Do not infer its bounds.
-        for (const descendant of element.querySelectorAll('*')) {
-          const value = style(descendant)
-          if (
-            !below(descendant) ||
-            !['', 'static'].includes(value.position) ||
-            !['', 'none'].includes(value.transform) ||
-            !['', 'none'].includes(value.boxShadow) ||
-            !['', 'none'].includes(value.textShadow) ||
-            !['', 'none'].includes(value.filter)
-          )
-            return true
-        }
-        return false
-      } catch {
-        // Unmeasurable or disconnected geometry cannot prove that damage is downstream.
-        return true
-      }
-    }
+    const changes = (host: HTMLElement, window: CaptureWindow | undefined) =>
+      isStrictCaptureWindowDamage(target, host, window?.bottom, removed, boxes, styles)
     const affected = new Set<string>()
     const pins = pendingPins ?? new Set<string>()
     for (const [id, entry] of this.planes) {
@@ -1590,10 +1444,7 @@ export class ProductionGlassRuntime {
       if (changes(host, this.preparingPlaneWindows?.get(id)?.window)) affected.add(id)
     }
     for (const [id, window] of this.preparingPinnedWindows ?? []) {
-      const host =
-        this.preparingPlaneWindows?.get(id)?.host ??
-        this.planes.get(id)?.host ??
-        this.preparingPlaneHosts.get(id)
+      const host = this.planeHost(id)
       if (host && belongs(host) && changes(host, window)) {
         affected.add(id)
         pins.add(id)
@@ -1601,15 +1452,17 @@ export class ProductionGlassRuntime {
     }
     for (const id of affected) {
       this.photoRecovery.damage(id, target)
-      this.markPlaneDamaged(id, unseen)
+      this.markPlaneDamaged(id, unseen, true)
     }
+    if (affected.size > 0) this.cancelBackgroundYield('dom-damage')
     // The frame batch detaches each affected pin once, including provisional pins.
     if (!pendingPins && pins.size) this.invalidatePinnedTops([...pins])
     return affected.size > 0
   }
-  private markPlaneDamaged(id: string, unseen = false) {
+  private markPlaneDamaged(id: string, unseen = false, domDamage = false) {
     this.damaged.add(id)
     if (unseen) (this.unseenDamage ??= new Set()).add(id)
+    if (domDamage) (this.domDamaged ??= new Set()).add(id)
     this.damageGenerations.set(id, (this.damageGenerations.get(id) ?? 0) + 1)
   }
   /** Release both committed pins and slots left behind by an interrupted preparation. */
@@ -1632,6 +1485,14 @@ export class ProductionGlassRuntime {
         pinnedTopCovers(this.pinnedTops.get(id), scrollTop, viewport, host.scrollHeight)
       if (covered) this.endOutrun(id)
     }
+    clearTimeout(this.growTimer)
+    this.growTimer = 0
+    this.scheduleIdleGrow()
+  }
+  /** Re-arms the idle window-grow timer when any plane still has room to grow or needs a pinned
+   * top. Also called when an in-flight `window-grow` aborts on touch/damage so its cleared
+   * `growPlanes` still grow once the user goes idle again without inflating the urgent repair. */
+  scheduleIdleGrow() {
     clearTimeout(this.growTimer)
     this.growTimer = 0
     const idleWork = [...this.planes].some(
@@ -1713,6 +1574,7 @@ export class ProductionGlassRuntime {
     cancelAnimationFrame(this.resumeFrame)
     this.resumeFrame = 0
     if (this.lifecycleHidden) {
+      this.cancelBackgroundYield('hidden')
       clearTimeout(this.growTimer)
       this.growTimer = 0
       clearTimeout(this.scrollIdle)
@@ -1802,6 +1664,8 @@ export class ProductionGlassRuntime {
   schedulePrepare(reason: PrepareReason) {
     if (this.initialPreparePending) return
     const { bypassMinimize, bypassScrollHold } = PREPARE_POLICY[reason]
+    const urgent = PREPARE_POLICY[reason].urgency === 'urgent' || (this.domDamaged?.size ?? 0) > 0
+    if (urgent) this.cancelBackgroundYield?.(reason)
     if (!bypassMinimize && (this.minimizeDom?.active || this.padSearch?.active)) return
     if (
       this.resumeFrame ||
@@ -1969,9 +1833,9 @@ export class ProductionGlassRuntime {
   installAfterMorph = false
   /** A preparation waiting for the end of the current frame (schedulePrepare). */
   private prepareAfterFrame?: number
-  /** Whether a preparation reinstalls chrome surfaces: the tab bar or the chrome menu (currentSpecs). */
+  /** Whether a preparation reinstalls chrome surfaces: the tab bar (currentSpecs). */
   chromeSurfaces() {
-    return this.options.geometry?.tabBarSelectedIndex !== undefined || !!this.options.menuEnabled
+    return this.options.geometry?.tabBarSelectedIndex !== undefined
   }
   /** A capture that a scroll asked for (a window that moved) starts only at an offset the
    * renderer has drawn. Its measure and paint are synchronous (tens of ms): started at an offset
@@ -2040,72 +1904,14 @@ export class ProductionGlassRuntime {
     return !this.chromeSurfaces() || !heldContentSampled(this.options.regions)
   }
   currentSpecs() {
-    return this.restMenu(
-      createRenderSpecs(
-        this.options.geometry,
-        this.options.appearance,
-        'none',
-        undefined,
-        this.options.menuEnabled,
-        sampleMenuMotion('close', 10, this.options.appearance, true),
-      )
-        .map(spec => ({
-          ...spec,
-          tabSelection: spec.tabSelection ? { ...spec.tabSelection, glyphLayers: true } : undefined,
-          backdropExclusions: backdropExclusions(this.options.elements.contentHost, false),
-        }))
-        .filter(spec =>
-          spec.id === 'dock'
-            ? this.options.geometry.tabBarSelectedIndex !== undefined
-            : spec.id === 'right' && this.options.menuEnabled,
-        ),
-    )
-  }
-  menuResting() {
-    return this.options.menuEnabled
-  }
-  /** The trigger surface as bar glass: the menu envelope (constant storage through the
-   * morph) with the trigger's current outline, at `opacity` over the menu surface. */
-  barTrigger(right: SurfaceRenderSpec, opacity: number): SurfaceRenderSpec {
-    return {
-      ...right,
-      id: 'region:bar-trigger',
-      materialProfile: 'chrome',
-      restHidden: undefined,
-      returningTrigger: undefined,
-      menuTintMix: undefined,
-      recipeMix: undefined,
-      materialMix: 1,
-      opacity,
-      shape: { blendRadius: 0, rimAlpha: 1, whiteMix: 0, first: right.shape.first },
-    }
-  }
-  /** The resting (closed) menu surface, independent of the menu's current state. */
-  closedMenuSpec() {
-    return createRenderSpecs(
-      this.options.geometry,
-      this.options.appearance,
-      'none',
-      undefined,
-      true,
-      sampleMenuMotion('close', 10, this.options.appearance, true),
-    )
+    if (this.options.geometry.tabBarSelectedIndex === undefined) return []
+    return createRenderSpecs(this.options.geometry, this.options.appearance)
+      .filter(spec => spec.id === 'dock')
       .map(spec => ({
         ...spec,
+        tabSelection: spec.tabSelection ? { ...spec.tabSelection, glyphLayers: true } : undefined,
         backdropExclusions: backdropExclusions(this.options.elements.contentHost, false),
       }))
-      .find(spec => spec.id === 'right')
-  }
-  private restMenu(specs: readonly SurfaceRenderSpec[]) {
-    return specs.map(spec =>
-      spec.id !== 'right'
-        ? spec
-        : {
-            ...spec,
-            recipeMix: Math.max(0, Math.min(1, spec.materialMix * (spec.menuTintMix ?? 1))),
-            ...(this.menuResting() ? { restHidden: true } : {}),
-          },
-    )
   }
   /** Transport sequence: assigned when a source message is posted, so the worker
    * sees strictly increasing revisions and never has to reject a stale one. */
@@ -2172,96 +1978,19 @@ export class ProductionGlassRuntime {
       pixel,
     }
   }
-  triggerValues(scroll: number, cause = 'scroll-trigger') {
-    const spec = this.currentSpecs().find(candidate => candidate.id === 'right')
-    if (!spec || !this.context) return
-    const context = this.context.sample(
-      spec.frameX + TRIGGER_CONTEXT_X,
-      spec.frameY + TRIGGER_CONTEXT_Y + scroll,
-      REGULAR_TRIGGER_MATERIAL.radiusPt,
-      scroll,
-      scroll + this.options.geometry.height,
-    )
-    flushMaterialRowTiming(this.context, cause)
-    if (!context) return
-    const appearance = this.options.appearance
-    const regime = regularTriggerRegime(context.luminance, appearance)
-    const response = REGULAR_TRIGGER_MATERIAL.models[`${appearance}-${regime}`]
-    return {
-      context: [...context.rgb, context.deviation],
-      response: response.slice(0, 4),
-      chroma: response[4],
-      regime,
-    }
-  }
-  private track(id: string, specs: SurfaceRenderSpec[], duration: number, at = performance.now()) {
-    const region = this.regionIds.get(id)
-    // Menu runs are validated here, before the region map: a region is registered when its install is
-    // posted, and outlives a disable. Only an enabled, acknowledged surface runs unguarded.
-    if (
-      (id === 'right' || id === 'region:bar-trigger') &&
-      !this.menuRunAllowed(id, specs, duration, at, !!region)
-    )
-      return
+  private trackDock(specs: SurfaceRenderSpec[], duration: number, at: number) {
+    const region = this.regionIds.get('dock')
     if (!region) return
-    this.specs.set(id, specs.at(-1)!)
-    const trigger = (spec: SurfaceRenderSpec) =>
+    this.specs.set('dock', specs.at(-1)!)
+    const center = (spec: SurfaceRenderSpec) =>
       `${(spec.frameX + spec.shape.first.centerX).toFixed(1)},${(spec.frameY + spec.shape.first.centerY).toFixed(1)}`
     glassTiming(
       'region-track',
       glassNow(),
-      () => `${id} ${duration.toFixed(0)}ms ${trigger(specs[0])}→${trigger(specs.at(-1)!)}`,
+      () => `dock ${duration.toFixed(0)}ms ${center(specs[0])}→${center(specs.at(-1)!)}`,
     )
     const track = { id: region, epoch: performance.timeOrigin + at, duration, specs }
-    if (id === 'right' || id === 'region:bar-trigger') this.menuTracks.set(id, track)
     this.fire({ type: 'region-track', track })
-  }
-  /** A source install replaces a surface's spec in the worker. The menu surfaces' specs are
-   * read when a prepare starts, but installed after its captures: a menu run that was live
-   * at any point since then owns them (installing the stale snapshot after the run ended
-   * left the open panel, or a stale trigger bubble, presented). */
-  /** Menu runs that find no installed surface: held until it is installed and acknowledged, else a loud glass error. */
-  menuSurface = new MenuSurfaceGuard(
-    MENU_SURFACE_BUDGET_MS,
-    () => this.menuStage,
-    error => this.fail('menu surface', error),
-  )
-  menuStage: MenuSurfaceStage = 'prepare'
-  /** True once the worker has acknowledged the install of the menu surface of the current enable
-   * generation (a disable, teardown or rebind starts a new generation). */
-  menuReady = false
-  menuGeneration = 0
-  /** Whether a menu run may be sent to its surface now. Opening the menu while its surface is disabled
-   * is the error, once per run (the trigger's track belongs to the same run); gestures are bound only
-   * while the menu is enabled, and closing a menu that never showed has nothing to draw. A run before
-   * the surface is acknowledged is guarded until it is: sent to the worker when its install is already
-   * posted, else kept for the preparation that installs it. */
-  private menuRunAllowed(
-    id: 'right' | 'region:bar-trigger',
-    specs: SurfaceRenderSpec[],
-    duration: number,
-    at: number,
-    registered: boolean,
-  ) {
-    if (!this.options.menuEnabled) {
-      return false
-    }
-    if (this.menuReady) return true
-    this.menuSurface.start()
-    if (registered) return true
-    this.specs.set(id, specs.at(-1)!)
-    this.menuTracks.set(id, {
-      id: id === 'right' ? 'menu' : 'bar-trigger',
-      epoch: performance.timeOrigin + at,
-      duration,
-      specs,
-    })
-    this.schedulePrepare('menu-surface')
-    return false
-  }
-  menuTrackSince(id: 'right' | 'region:bar-trigger', since: number) {
-    const track = this.menuTracks.get(id)
-    return track && track.epoch + track.duration >= since ? track : undefined
   }
   tabInput(event: 'down' | 'move' | 'up' | 'select' | 'reset', index: number, cancelled = false) {
     if (lagTraceEnabled() && event !== 'move')
@@ -2343,7 +2072,7 @@ export class ProductionGlassRuntime {
     // lens so it cannot repaint the committed capsule from a second animation clock.
     if (!this.pointer) this.tabInput('reset', this.options.geometry.tabBarSelectedIndex ?? 0, true)
     const track = this.minimizeDom.start(direction, spec, path)
-    this.track('dock', track.specs, track.duration, track.at)
+    this.trackDock(track.specs, track.duration, track.at)
     void track.finished.then(() => {
       if (performance.now() >= track.at + track.duration - 50) this.schedulePrepare('post-minimize')
     })
@@ -2379,7 +2108,7 @@ export class ProductionGlassRuntime {
           1 - next.tabBarOpacity,
           spec,
         )
-        if (track.duration) this.track('dock', track.specs, track.duration, track.at)
+        if (track.duration) this.trackDock(track.specs, track.duration, track.at)
         else {
           const region = this.regionIds.get('dock')
           this.specs.set('dock', spec)
@@ -2495,25 +2224,9 @@ export class ProductionGlassRuntime {
     this.options = { ...this.options, screen }
     this.schedulePrepare('screen-change')
   }
-  setMenuEnabled(enabled: boolean, _resetOwner = false) {
-    this.options = { ...this.options, menuEnabled: enabled }
-    // The menu's registration ended: a run still waiting for its first surface is for a menu that no longer exists.
-    // A removed menu is closed: the frames its gesture binding sends while tearing down are not menu runs.
-    if (!enabled) {
-      this.menuSurface.cancel()
-      this.menuReady = false
-      this.menuGeneration++
-      if (!this.regionIds.has('right')) {
-        this.menuTracks.delete('right')
-        this.menuTracks.delete('region:bar-trigger')
-      }
-    }
-    this.schedulePrepare('menu-surface')
-  }
   regionDiagnostics() {
     return undefined
   }
-  setBridgeEnabled(_enabled: boolean) {}
   setGlassEnabled(enabled: boolean) {
     if (!enabled) throw Error('WebGPU glass cannot degrade to a substitute')
   }
@@ -2521,37 +2234,16 @@ export class ProductionGlassRuntime {
     if (mode !== 'reference-regular')
       throw Error('Production WebGPU currently exposes the material regular material')
   }
-  setMarkers(_enabled: boolean) {}
-  setVelocityFadeEnabled(_enabled: boolean) {}
   setDragProgress(_progress: number) {
     throw Error('Use production navigation gestures for the WebGPU renderer')
   }
   startLiquidMotion(_repeats?: number, _speed?: number): void {
     throw Error('Use production tab interaction for the WebGPU renderer')
   }
-  startMenuCadence(_repeats?: number, _speed?: number): void {
-    throw Error('Use production menu interaction for the WebGPU renderer')
-  }
-  setMenuHandoffProbe(_hold: boolean) {}
-  setMenuPreparationProbe(_milliseconds: number) {}
-  setMenuCase(name: string) {
-    this.record({ kind: 'menu-case', name })
-  }
-  recordMenuInteraction(event: string, phase: string) {
-    this.record({ event, phase })
-  }
-  recordMenuDecision(decision: MenuGestureDecision) {
-    this.record(decision)
-  }
-  recordMenuSelection(index: number, event: unknown, source?: string) {
-    this.record({ index, event, source })
-  }
-  recordMenuInput(_event: Event) {}
-  recordMenuTouch(_phase: string, _event: PointerEvent) {}
   resetMetrics() {
     this.events = []
   }
-  exportFrameTrace(_includeBuffers = true) {
+  exportFrameTrace() {
     return { backend: 'webgpu', events: this.events, errors: getGlassErrors() }
   }
   benchmarkRestingMaterials(): Record<string, unknown> {
@@ -2584,12 +2276,6 @@ export class ProductionGlassRuntime {
     if (this.scratchCanvas) releaseCaptureCanvas(this.scratchCanvas)
     this.revision++
     this.navigationRevision++
-    this.menuCancel()
-    this.options.elements.menu?.trigger.removeEventListener('pointerdown', this.menuDown)
-    this.options.elements.menu?.trigger.removeEventListener('pointermove', this.menuMove)
-    document.removeEventListener('pointerup', this.menuUp, true)
-    document.removeEventListener('pointercancel', this.menuUp, true)
-    window.removeEventListener('blur', this.menuCancel)
     this.unsubscribePresentationBackdrop?.()
     this.unsubscribePresentationBackdrop = undefined
     this.unsubscribeRegionBackdrop?.()
@@ -2611,6 +2297,7 @@ export class ProductionGlassRuntime {
     this.initialPreparePending = false
     this.pendingPrepareReason = undefined
     this.deferredPrepareReason = undefined
+    this.teardownYieldAndDamage()
     this.coverageInstalled()
     cancelAnimationFrame(this.prepareFrame)
     this.prepareFrame = 0
@@ -2655,11 +2342,15 @@ export class ProductionGlassRuntime {
     document.fonts.removeEventListener('loadingdone', this.fontsChanged)
     for (const scope of this.scrollScopes) scope.removeEventListener('scroll', this.scrolled, true)
     this.scrollScopes = []
-    this.menuSurface.cancel()
-    this.menuReady = false
-    this.menuGeneration++
     releaseCpuMaterialComposition(this.contextCanvas)
     this.context = undefined
+  }
+  private teardownYieldAndDamage() {
+    this.cancelBackgroundYield('teardown')
+    this.domDamaged?.clear()
+    this.watchdogAborts = 0
+    this.touchYieldAborts = 0
+    this.stagedMemoryBytes = 0
   }
   dispose(owner?: RuntimeOptions) {
     if (owner && owner !== this.owner) return

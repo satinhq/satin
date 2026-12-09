@@ -365,8 +365,12 @@ export function renderReference(
   ].join('\n')
 }
 
-export async function generateReference(write = false, root = packageRoot) {
-  const content = renderReference(await referenceInventory(root))
+export async function generateReference(
+  write = false,
+  root = packageRoot,
+  { keepPackagedReference = false, reference } = {},
+) {
+  const content = renderReference(reference ?? await referenceInventory(root))
   const snapshot = resolve(root, 'api/reference.md')
   if (write) {
     await mkdir(dirname(snapshot), { recursive: true })
@@ -376,8 +380,10 @@ export async function generateReference(write = false, root = packageRoot) {
       'Satin API reference is stale. Build and run pnpm --filter @satinhq/kit api:write.',
     )
   }
-  await mkdir(resolve(root, 'dist/docs'), { recursive: true })
-  await writeFile(resolve(root, 'dist/docs/reference.md'), content)
+  if (!keepPackagedReference) {
+    await mkdir(resolve(root, 'dist/docs'), { recursive: true })
+    await writeFile(resolve(root, 'dist/docs/reference.md'), content)
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

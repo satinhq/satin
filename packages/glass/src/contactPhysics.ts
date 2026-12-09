@@ -26,6 +26,15 @@ export function menuReturn(milliseconds: number) {
   return Math.exp(-a * t) * (Math.cos(w * t) + (a / w) * Math.sin(w * t))
 }
 
+/** Monotonic upper bound on `|menuReturn(ms')|` for all `ms' >= milliseconds`. */
+export function menuReturnEnvelope(milliseconds: number) {
+  if (milliseconds >= 850) return 0
+  const t = Math.max(0, milliseconds - MENU_RELEASE_SPRING.delayMilliseconds) / 1000
+  const a = MENU_RELEASE_SPRING.damping / 2
+  const w = Math.sqrt(MENU_RELEASE_SPRING.stiffness - a * a)
+  return Math.exp(-a * t) * Math.hypot(1, a / w)
+}
+
 export const MENU_STRAIN_RESPONSE_MS = 109.7745877972179
 
 /* The closed Menu trigger trailing a held finger (measured-reference): per-axis gains of menuPull over a

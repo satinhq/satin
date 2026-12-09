@@ -19,7 +19,7 @@ export function installAccessoryContactOwnership(element: HTMLElement) {
       event.clientY >= bounds.top &&
       event.clientY <= bounds.bottom
     if (event.type === 'pointercancel' || !inside) {
-      cancelPointerPressForOwnedGesture(event.pointerId)
+      cancelPointerPressForOwnedGesture(event.pointerId, 'tab-drag')
       // This receipt follows the contact if WebKit retargets its compatibility click
       // to a row after the accessory moved, or the finger left its bounds.
       armPointerClickSuppression(performance.now(), event.pointerId)
@@ -34,7 +34,7 @@ export function installAccessoryContactOwnership(element: HTMLElement) {
     document.removeEventListener('pointerup', finish, true)
     document.removeEventListener('pointercancel', finish, true)
     for (const pointerId of contacts) {
-      cancelPointerPressForOwnedGesture(pointerId)
+      cancelPointerPressForOwnedGesture(pointerId, 'tab-drag')
       armPointerClickSuppression(performance.now(), pointerId)
     }
     contacts.clear()

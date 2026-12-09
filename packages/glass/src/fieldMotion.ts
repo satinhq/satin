@@ -46,13 +46,22 @@ export function sampleFieldMember(
   elapsedMs: number,
   reducedMotion = false,
 ) {
-  const value = { ...to }
-  const nextVelocity = { ...ZERO_FIELD_VELOCITY }
+  const value: { -readonly [K in keyof CapsuleShape]: CapsuleShape[K] } = { ...to }
+  const nextVelocity: { -readonly [K in keyof CapsuleShape]: CapsuleShape[K] } = {
+    ...ZERO_FIELD_VELOCITY,
+  }
   if (!reducedMotion && elapsedMs < FIELD_MOTION_DURATION) {
     for (const axis of axes) {
       const sample = sampleFieldAxis(from[axis], to[axis], velocity[axis], elapsedMs)
       value[axis] = sample.value
       nextVelocity[axis] = sample.velocity
+    }
+    if (from.restShortSide !== undefined || to.restShortSide !== undefined) {
+      const fromRest = from.restShortSide ?? Math.min(from.halfWidth, from.halfHeight) * 2
+      const toRest = to.restShortSide ?? Math.min(to.halfWidth, to.halfHeight) * 2
+      const restSample = sampleFieldAxis(fromRest, toRest, velocity.restShortSide ?? 0, elapsedMs)
+      value.restShortSide = Math.max(0, restSample.value)
+      nextVelocity.restShortSide = restSample.velocity
     }
   }
   return { value, velocity: nextVelocity }
@@ -64,7 +73,14 @@ export function followFieldTarget(
   oldTarget: CapsuleShape,
   target: CapsuleShape,
 ) {
-  const followed = { ...from }
+  const followed: { -readonly [K in keyof CapsuleShape]: CapsuleShape[K] } = { ...from }
   for (const axis of axes) followed[axis] += target[axis] - oldTarget[axis]
+  if (from.restShortSide !== undefined || target.restShortSide !== undefined) {
+    const fromRest = from.restShortSide ?? Math.min(from.halfWidth, from.halfHeight) * 2
+    const oldRest =
+      oldTarget.restShortSide ?? Math.min(oldTarget.halfWidth, oldTarget.halfHeight) * 2
+    const nextRest = target.restShortSide ?? Math.min(target.halfWidth, target.halfHeight) * 2
+    followed.restShortSide = Math.max(0, fromRest + (nextRest - oldRest))
+  }
   return followed
 }

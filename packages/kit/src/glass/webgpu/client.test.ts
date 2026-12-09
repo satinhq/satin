@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { WebGPUClient } from './client.ts'
 import { reportGlassError } from '../../../../glass/dist/errors.js'
 const held = vi.hoisted(() => ({ dark: true }))
-vi.mock('../../app/appearance.ts', () => ({ readDarkAppearance: () => held.dark }))
+vi.mock('../../app/appearance.ts', () => ({ readGlassDarkAppearance: () => held.dark }))
 vi.mock('../errorAlert.ts', () => ({ installGlassErrorAlert: vi.fn() }))
 vi.mock('../../../../glass/dist/errors.js', () => ({
   reportGlassError: vi.fn(),

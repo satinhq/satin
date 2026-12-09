@@ -219,9 +219,35 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   performance.clearMarks()
 })
+
+function mockLifecycleTimers() {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const started = Date.now()
+  const performanceStart = performance.now()
+  vi.spyOn(performance, 'now').mockImplementation(() => performanceStart + Date.now() - started)
+  // Keep replies asynchronous without depending on a native message-port task
+  // being scheduled before the virtual build ID deadline.
+  vi.stubGlobal(
+    'MessageChannel',
+    class {
+      port1 = {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        close() {
+          this.onmessage = null
+        },
+      }
+      port2 = {
+        postMessage: (data: unknown) =>
+          queueMicrotask(() => this.port1.onmessage?.(new MessageEvent('message', { data }))),
+      }
+    },
+  )
+}
 
 it('keeps the launch covered from a real install through activating and claim', async () => {
   const host = lifecycle()
@@ -259,15 +285,23 @@ it('keeps the current document when the generated install fails halfway', async 
 })
 
 it('waits for a hinted build when WebKit publishes installing beyond lookup', async () => {
+  mockLifecycleTimers()
   const host = lifecycle({ discoveryDelayMs: 1300, versionHint: true })
-  expect(await prepareColdLaunchUpdate('/', vi.fn())).toBe('reloading')
+  const result = prepareColdLaunchUpdate('/', vi.fn())
+  await vi.advanceTimersByTimeAsync(1300)
+  expect(await result).toBe('reloading')
   expect(window.location.reload).toHaveBeenCalledOnce()
   expect(host.workers.controller).toBe(host.next)
 })
 
 it('leaves a late unannounced install waiting after the current app was revealed', async () => {
+  mockLifecycleTimers()
   const host = lifecycle({ discoveryDelayMs: 1300 })
-  expect(await prepareColdLaunchUpdate('/', vi.fn())).toBe('current')
+  const result = prepareColdLaunchUpdate('/', vi.fn())
+  await vi.advanceTimersByTimeAsync(1299)
+  expect(await result).toBe('current')
+  expect(host.registration.waiting).toBeNull()
+  await vi.advanceTimersByTimeAsync(1)
   await vi.waitFor(() => expect(host.registration.waiting?.state).toBe('installed'), {
     timeout: 2000,
   })
@@ -276,9 +310,14 @@ it('leaves a late unannounced install waiting after the current app was revealed
 })
 
 it('bounds a discovered version whose browser install never starts', async () => {
+  mockLifecycleTimers()
   const host = lifecycle({ versionHint: true })
   host.registration.update = () => new Promise(() => {})
-  expect(await prepareColdLaunchUpdate('/', vi.fn())).toBe('current')
+  const settled = vi.fn()
+  const result = prepareColdLaunchUpdate('/', vi.fn()).then(settled)
+  await vi.advanceTimersByTimeAsync(8000)
+  expect(settled).toHaveBeenCalledWith('current')
+  await result
   expect(
     performance
       .getEntriesByName('satin-launch-update')
@@ -311,8 +350,13 @@ it('installs a real replacement at suspension and applies it on the next offline
 })
 
 it('a real late claim leaves the old document working while the next launch owns the new build', async () => {
+  mockLifecycleTimers()
   const host = lifecycle({ claimDelayMs: 8100 })
-  expect(await prepareColdLaunchUpdate('/', vi.fn())).toBe('current')
+  const result = prepareColdLaunchUpdate('/', vi.fn())
+  await vi.advanceTimersByTimeAsync(8000)
+  expect(await result).toBe('current')
+  expect(host.workers.controller).not.toBe(host.next)
+  await vi.advanceTimersByTimeAsync(100)
   await host.activation()
   expect(host.registration.active).toBe(host.next)
   expect(host.registration.waiting).toBeNull()

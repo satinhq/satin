@@ -1,5 +1,5 @@
 import { useSearchKeyboardMotion } from './useSearchKeyboardMotion.ts'
-import { useDarkAppearance } from '../app/appearance.ts'
+import { useGlassDarkAppearance } from '../app/appearance.ts'
 import { usePadSearchFieldMotion } from './usePadSearchFieldMotion.ts'
 import {
   PadSearchPresentationContext,
@@ -33,6 +33,9 @@ import type { Searchable } from './searchable.ts'
 import { navigationChromeOf, ownBarParts, stackedOver, subscribeNever } from './searchChrome.ts'
 import { useSearchPresentation } from './useSearchPresentation.ts'
 
+/** The search presentation that made each hidden back control inert. */
+const inertBackOwners = new WeakMap<HTMLElement, object>()
+
 /*
  * A `searchable` field in the bottom toolbar (iOS 27.0 native reference, iPhone 17 Pro Max):
  * - at rest, a 48 pt glass capsule in the bottom bar (28,880 384x48 alone; 324x48 beside a compose
@@ -58,7 +61,7 @@ export function SearchToolbarField({
   navigation?: boolean
   drawer?: boolean
 }) {
-  const darkAppearance = useDarkAppearance()
+  const darkAppearance = useGlassDarkAppearance()
   const tabSearch = useContext(PadSearchPresentationContext)
   const searchTab = useContext(PadSearchTabContext)
   const setSearchOwner = tabSearch?.setOwner
@@ -115,26 +118,46 @@ export function SearchToolbarField({
     return () => setSearchOwner(null)
   }, [pad, searchTab, setSearchOwner, presented, stacked])
 
+  // The shared bar this screen draws into. It is re-read after every render, so a bar that mounts
+  // again while search is open gets the presented state below.
+  const [header, setHeader] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    const next = (element && navigationChromeOf(element).header) || null
+    if (next !== header) setHeader(next)
+  })
   // The bar's title and items give way while search is presented; its back control too, unless a
   // screen is stacked over this one (as the drawer, SearchDrawer.tsx).
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element || (navigation && !drawer)) return
     element.toggleAttribute('data-satin-search-presented', presented)
-    const { header } = navigationChromeOf(element)
     const parts = ownBarParts(header, screenKey)
     for (const part of parts) part.toggleAttribute('data-satin-search-presented', presented)
     const hidesBar = presented && !stacked
+    // The bar stays live because it holds the field, but its hidden back control must not take a
+    // tap or focus. Its visibility state is left alone: the back glass and title layout key on it.
+    // Two screens can share the bar around a push or pop: only the one that made it inert clears it.
+    const back = header?.querySelector<HTMLElement>('[data-satin-navigation-back-button]')
+    const owner = {}
     if (header) {
       if (hidesBar) header.setAttribute('data-satin-search-presented', 'toolbar')
       else header.removeAttribute('data-satin-search-presented')
+    }
+    if (back && hidesBar) {
+      back.inert = true
+      inertBackOwners.set(back, owner)
     }
     return () => {
       element.removeAttribute('data-satin-search-presented')
       for (const part of parts) part.removeAttribute('data-satin-search-presented')
       header?.removeAttribute('data-satin-search-presented')
+      if (back && inertBackOwners.get(back) === owner) {
+        back.inert = false
+        inertBackOwners.delete(back)
+      }
     }
-  }, [presented, scroller, screenKey, stacked, navigation, drawer])
+  }, [presented, scroller, screenKey, stacked, navigation, drawer, header])
 
   const prompt = configuration.prompt ?? 'Search'
   const row = (

@@ -1,4 +1,3 @@
-import { glassMaterialResponse } from '../../../glass/dist/rendererContract.js'
 import { describe, expect, it } from 'vitest'
 import {
   Glass,
@@ -102,23 +101,6 @@ describe('glass region contract', () => {
     expect(changes).toBe(2)
     expect(registry.size).toBe(0)
   })
-})
-
-it('interactive lift transmits the backdrop and leaves the reference rest descriptor untouched', () => {
-  const material = Glass.regular.tint([1, 0, 0, 0.4]).interactive().material
-  const rest = glassMaterialResponse(material, 0),
-    lift = glassMaterialResponse(material, 1)
-  expect(rest.rest).toBe(material)
-  expect(rest.liftMix).toBe(0)
-  expect(lift.lift).toEqual({
-    variant: 'clear',
-    source: 'transmitted-backdrop',
-    blurSigma: 0,
-    tintAlpha: 0,
-    rimProfile: 'measured-reference-native',
-    refractForeground: true,
-  })
-  expect(glassMaterialResponse(Glass.regular.material, 1).liftMix).toBe(0)
 })
 
 it('rejects conflicting attachment definitions for one layer', () => {

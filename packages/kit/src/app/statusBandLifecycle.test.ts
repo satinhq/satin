@@ -220,9 +220,10 @@ it('publishes the visible page colour through appearance changes and restores la
         appearanceChanged = undefined
       }
     },
-    getSnapshot: () => ({ dark: false, pending: false }),
+    getSnapshot: () => ({ dark: false, pending: false, glassDark: false }),
     getDiagnostics: () => [],
     setPreferredColorScheme: () => {},
+    setGlassDeferred: () => {},
   }
   restore = installStatusBand(root)
   expect(meta.content).toBe('rgb(255 192 203)')

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_PRESS_SETTLE_AMPLITUDE,
+  INTERACTIVE_GLASS_PRESS,
   InteractivePress,
   interactivePressScale,
 } from '../../../../glass/dist/lens/interactivePress.js'
@@ -60,6 +62,114 @@ describe('interactive glass press (native fit)', () => {
     const p = new InteractivePress()
     p.down(0)
     expect(p.sample(300, true)).toBe(0)
+  })
+  it('stops on the 1/512 energy envelope, snaps to exact rest, and bounds all future discrete rebound', () => {
+    expect(DEFAULT_PRESS_SETTLE_AMPLITUDE).toBe(1 / 512)
+    const p = new InteractivePress()
+    const ref = new InteractivePress(INTERACTIVE_GLASS_PRESS, 1e-12)
+    for (const s of [p, ref]) {
+      s.down(0)
+      run(s, 0, 600)
+      s.up(600)
+    }
+    let stoppedAt: number | undefined
+    let prevX = 1
+    let lastStoppedIndex = -1
+    const refTrace: number[] = []
+    const F = 1000 / 60
+    for (let i = 0, t = 600 + F; t <= 2600; i++, t += F) {
+      const rx = ref.sample(t)
+      refTrace.push(rx)
+      const x = p.sample(t)
+      if (!p.needsFrame && stoppedAt === undefined) {
+        stoppedAt = t - 600
+        lastStoppedIndex = i
+        // Snaps cleanly to exact rest (0) with sub-0.05 px edge step at 16 pt / 3x.
+        expect(x).toBe(0)
+        expect(Math.abs(prevX) * 24).toBeLessThan(0.05)
+      }
+      prevX = x
+    }
+    // Stops significantly earlier than the old 1e-4 / 1e-3 rule (~1500 ms), yet draws past ~950 ms
+    // so the final visible rim lobe (~934 ms, ~0.0033) is preserved (would fail at 1/256 or 1/64).
+    expect(stoppedAt).toBeDefined()
+    expect(stoppedAt!).toBeGreaterThan(950)
+    expect(stoppedAt!).toBeLessThan(1150)
+    // No future unstopped rebound exceeds the 1/512 threshold.
+    const futureMax = Math.max(...refTrace.slice(lastStoppedIndex).map(Math.abs))
+    expect(futureMax).toBeLessThanOrEqual(DEFAULT_PRESS_SETTLE_AMPLITUDE)
+    expect(p.amount).toBe(0)
+    expect(p.needsFrame).toBe(false)
+  })
+  it('includes velocity energy and uses release stiffness on release (does not stop prematurely at zero crossing)', () => {
+    // At a release zero-crossing where dx ≈ 0, velocity energy v^2 / k_release keeps the spring
+    // moving even when v^2 / k_press would fall below settleAmplitude^2.
+    const profile = {
+      ...INTERACTIVE_GLASS_PRESS,
+      press: { stiffness: 2500, damping: 40 },
+      release: { stiffness: 100, damping: 8 },
+    }
+    const p = new InteractivePress(profile, 1 / 512)
+    p.down(0)
+    run(p, 0, 600)
+    p.up(600)
+    let sawReleaseStiffnessDifference = false
+    const F = 1000 / 60
+    const thr2 = (1 / 512) * (1 / 512)
+    for (let t = 600 + F; t <= 2600; t += F) {
+      p.sample(t)
+      const st = p as unknown as { x: number; v: number }
+      const ePress = st.x * st.x + (st.v * st.v) / profile.press.stiffness
+      const eRelease = st.x * st.x + (st.v * st.v) / profile.release.stiffness
+      if (ePress <= thr2 && eRelease > thr2) {
+        sawReleaseStiffnessDifference = true
+        expect(p.needsFrame).toBe(true)
+      }
+    }
+    expect(sawReleaseStiffnessDifference).toBe(true)
+
+    // Velocity term check on INTERACTIVE_GLASS_PRESS: at the first zero crossing on release,
+    // |dx| is tiny but velocity carries a ~30% undershoot, so needsFrame must remain true.
+    const q = new InteractivePress()
+    q.down(0)
+    run(q, 0, 600)
+    q.up(600)
+    let crossedZero = false
+    let prev = 1
+    for (let t = 600; t <= 900; t += 1) {
+      const cur = q.sample(t)
+      if (prev > 0 && cur <= 0) {
+        crossedZero = true
+        expect(Math.abs(cur)).toBeLessThan(0.02)
+        expect(q.needsFrame).toBe(true)
+        break
+      }
+      prev = cur
+    }
+    expect(crossedZero).toBe(true)
+  })
+  it('handles re-press during decay, quick tap inside growth delay, and reset cleanly', () => {
+    const p = new InteractivePress()
+    p.down(0)
+    run(p, 0, 600)
+    p.up(600)
+    run(p, 600, 800)
+    p.down(800)
+    const held = run(p, 800, 1400)
+    expect(held.at(-1)).toBe(1)
+    expect(p.needsFrame).toBe(false)
+    p.up(1400)
+    const rel = run(p, 1400, 3400)
+    expect(rel.at(-1)).toBe(0)
+    expect(p.needsFrame).toBe(false)
+
+    // Quick tap inside 50 ms delay never grows and stays at exact 0.
+    const q = new InteractivePress()
+    q.down(5000)
+    q.up(5030)
+    const qt = run(q, 5030, 5600)
+    expect(Math.max(...qt)).toBe(0)
+    expect(q.needsFrame).toBe(false)
   })
 })
 

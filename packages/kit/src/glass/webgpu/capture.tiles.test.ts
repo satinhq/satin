@@ -458,3 +458,108 @@ it('widens interior seam halo for upscaled images and uses ceil(2 * resolution) 
     Object.assign(captureReaders, original)
   }
 })
+
+it('yields before every tile in rasterProductionSourceTiles, aborts cleanly without touching scratch, and matches unyielded output', async () => {
+  const nodes = Array.from({ length: 40 }, (_, index) => row(index))
+
+  // 1. Pre-tile-0 abort: scratch is never resized, drawn to, or read back, and bands stay empty.
+  const preAbort = recordingCanvas(true)
+  let preOnTile = 0
+  let preYields = 0
+  const abortedAtZero = await rasterProductionSourceTiles({
+    scratch: preAbort.canvas,
+    measured: measured(nodes, 1510),
+    width: 100,
+    height: 1510,
+    resolution: 3,
+    dark: false,
+    fill: '#000',
+    readback: true,
+    onTile: () => preOnTile++,
+    yieldTile: async () => {
+      preYields++
+      return false
+    },
+  })
+  expect(abortedAtZero.aborted).toBe(true)
+  expect(abortedAtZero.bands).toEqual([])
+  expect(preYields).toBe(1)
+  expect(preOnTile).toBe(0)
+  expect(preAbort.canvas.width).toBe(0)
+  expect(preAbort.canvas.height).toBe(0)
+  expect(preAbort.calls).toHaveLength(0)
+  expect(preAbort.readbacks).toHaveLength(0)
+
+  // 2. Mid-plane abort after tile 0: stops before tile 1 and discards partial bands.
+  const midAbort = recordingCanvas(true)
+  const midSeen: number[] = []
+  let midYields = 0
+  const abortedMid = await rasterProductionSourceTiles({
+    scratch: midAbort.canvas,
+    measured: measured(nodes, 1510),
+    width: 100,
+    height: 1510,
+    resolution: 3,
+    dark: false,
+    fill: '#000',
+    readback: true,
+    onTile: tile => midSeen.push(tile.row),
+    yieldTile: async () => {
+      midYields++
+      return midYields === 1
+    },
+  })
+  expect(abortedMid.aborted).toBe(true)
+  expect(abortedMid.bands).toEqual([])
+  expect(midYields).toBe(2)
+  expect(midSeen).toEqual([0])
+  expect(midAbort.readbacks).toHaveLength(1)
+
+  // 3. Full yielded run matches unyielded capture tile-for-tile and byte-for-byte.
+  const unyieldedCanvas = recordingCanvas(true)
+  const yieldedCanvas = recordingCanvas(true)
+  let fullYields = 0
+  const unyielded = await rasterProductionSourceTiles({
+    scratch: unyieldedCanvas.canvas,
+    measured: measured(nodes, 1510),
+    width: 100,
+    height: 1510,
+    resolution: 3,
+    dark: false,
+    fill: '#000',
+    readback: true,
+  })
+  const yielded = await rasterProductionSourceTiles({
+    scratch: yieldedCanvas.canvas,
+    measured: measured(nodes, 1510),
+    width: 100,
+    height: 1510,
+    resolution: 3,
+    dark: false,
+    fill: '#000',
+    readback: true,
+    yieldTile: async () => {
+      fullYields++
+      return true
+    },
+  })
+  expect(fullYields).toBe(4)
+  expect(yielded.aborted).toBeFalsy()
+  expect(yielded.bands.map(b => ({ row: b.row, rows: b.rows, len: b.bytes.byteLength }))).toEqual(
+    unyielded.bands.map(b => ({ row: b.row, rows: b.rows, len: b.bytes.byteLength })),
+  )
+  for (let i = 0; i < unyielded.bands.length; i++) {
+    const a = yielded.bands[i]!.bytes
+    const b = unyielded.bands[i]!.bytes
+    expect(a.byteLength).toBe(b.byteLength)
+    let mismatch = -1
+    for (let j = 0; j < a.length; j++) {
+      if (a[j] !== b[j]) {
+        mismatch = j
+        break
+      }
+    }
+    expect(mismatch).toBe(-1)
+  }
+  expect(yieldedCanvas.readbacks).toEqual(unyieldedCanvas.readbacks)
+})

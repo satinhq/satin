@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
-import type { RuntimeGeometry, RuntimeOptions, SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
+import type { RuntimeGeometry, SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 import { glyphSignature } from './productionPrepare.ts'
 
 // The ink capture draws every box of a tab that has a background (foreground.ts): a dot badge is
@@ -38,10 +38,7 @@ const signature = (element: HTMLElement) =>
       sampleInsetY: 128,
       shape: { first: { centerX: 0, centerY: 0, halfWidth: 0, halfHeight: 0 } },
     } as unknown as SurfaceRenderSpec,
-    {
-      chrome: { dock: element },
-      menu: { trigger: element },
-    } as unknown as RuntimeOptions['elements'],
+    element,
     'light',
     3,
     { width: 440, height: 956, tabBarCentres: [110, 330] } as unknown as RuntimeGeometry,

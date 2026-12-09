@@ -1,4 +1,4 @@
-import { MORPH_FIELD_GLSL, morphFieldUniforms } from '../morphField.ts'
+import { morphFieldUniforms } from '../morphField.ts'
 import { REFERENCE_LENS_PRESETS, referenceAmplitudeScale } from '../lens/referenceProfiles.ts'
 import type { SurfaceRenderSpec } from '../renderSpecs.ts'
 import { shaders } from './shaders.ts'
@@ -21,8 +21,6 @@ export function clearRestValues(spec: SurfaceRenderSpec): Values {
     ...Object.fromEntries(shaders.clear.uniforms.map(name => [name, [0, 0, 0, 0]])),
     ...morphFieldUniforms(spec),
     uResolution: [spec.sampleWidth, spec.sampleHeight],
-    uSurfaceCenter: shape.slice(0, 2),
-    uHalfSize: shape.slice(2),
     uRadius: first.radius,
     uShapeA: shape,
     uShapeB: shape,
@@ -44,28 +42,7 @@ export function clearRestValues(spec: SurfaceRenderSpec): Values {
     uMaterialGain: 1.12,
     uMaterialTint: spec.tint ?? [1, 1, 1, 0.075],
     uSpacing: (spec.blurSigmaCssPx ?? preset.blurSigmaCssPx) * 0.5,
-    uCornerRadius: first.radius,
     uWeightsA: weights.slice(0, 4),
     uWeightsB: [...weights.slice(4), 0],
   }
 }
-export const tintFragment =
-  MORPH_FIELD_GLSL +
-  /* glsl */ `
-precision highp float;
-in vec2 vTextureCoord;
-in vec2 vFilterCoord;
-out vec4 finalColor;
-uniform sampler2D uTexture;
-uniform vec4 uTint;
-uniform vec2 uResolution;
-uniform vec4 uShape;
-uniform float uRadius;
-void main(){
- vec4 source=texture(uTexture,vTextureCoord);
- vec2 q=abs(vFilterCoord*uResolution-uShape.xy)-uShape.zw+uRadius;
- float sd=min(max(q.x,q.y),0.0)+length(max(q,0.0))-uRadius;
- if(uMorphParams.x>.5)sd=morphDistance(vFilterCoord*uResolution);
- float amount=uTint.a*(1.0-step(0.0,sd));
- finalColor=vec4(mix(source.rgb,uTint.rgb*source.a,amount),source.a);
-}`

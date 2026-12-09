@@ -8,19 +8,24 @@ export function controlRimUniform(appearance: 'light' | 'dark'): [number, number
   return appearance === 'light' ? [0.5, 1, 0, 0.3] : [0.5, 1, 1, 0]
 }
 
-/** Dark regular glass changes with the short side. Hardware 44/62 pt white
- * interiors are about 185; the 80 pt rectangle is about 160 before edge attenuation.
- * Preserve the historical 64..100 pt bounded growth; only 44/62/80 are measured
- * on this hardware, so larger sizes remain an extrapolation.
+/** Regular glass face luminance changes with the short side.
+ * - Dark: hardware 44/62 pt white interiors are about 185; 80 pt is about 160 before edge
+ *   attenuation, growing across 64..100 pt.
+ * - Light: controls up to 80 pt match the base face matrix (measured flat grey 28..208 on
+ *   62 pt within 0.5 levels); larger cards lift mid-tones smoothly across 80..160 pt and hold
+ *   at 160 pt and above (validated 120..320 pt on physical iPhone 16e).
  */
 export function controlSizeResponse(
   appearance: 'light' | 'dark',
   width: number,
   height: number,
 ): number {
-  return appearance === 'dark'
-    ? (1.58676747 / 255) * Math.min(36, Math.max(0, Math.min(width, height) - 64))
-    : 0
+  const side = Math.min(width, height)
+  if (appearance === 'dark') {
+    return (1.58676747 / 255) * Math.min(36, Math.max(0, side - 64))
+  }
+  const t = Math.min(1, Math.max(0, (side - 80) / 80))
+  return t * t * (3 - 2 * t)
 }
 
 /** Hardware white exterior: 44 pt dark circle 113, 80 pt rectangle 87.
@@ -82,22 +87,26 @@ export function controlTransmission(
 
 /** Continuous backdrop blur for large regular glass controls (S > 64 pt),
  * calibrated on physical iPhone 16e (iOS 27.2.1 build 24B156, DPR 3; system glass setting 0.5
- * baseline): 68 / 72 / 80 pt fitted to stripes & dense lines, 120 / 160 pt hand-tuned to
- * rim-to-centre F1 profiles and validated across 200 / 240 / 320 pt plus shape-axis (300x120
- * vs 150x240 vs 120x300, proving short side S governs rather than area or height).
+ * baseline): 68 / 72 / 80 pt fitted to stripes & dense lines, 104 / 120 / 136 / 148 / 160 pt
+ * fitted with a C1-continuous transition from 92 pt into the 160 pt plateau and validated across
+ * 200 / 240 / 320 pt plus shape-axis (300x120 vs 150x240 vs 120x300, proving short side S governs
+ * rather than area or height).
  * - S <= 64 pt: returns [0, 0, 0, 0] so small controls stay on the 1-tap lod-0 fast path.
  * - 64 < S < ~91.94 pt (blur.x < 0.999; 68/72/80 pt): uniform 5-tap cross + sharp lod-0 blend
  *   (11 reads/px).
- * - S >= ~91.94 pt (blur.x >= 0.999; 120/160+ pt): 9-tap mip-capped octagonal ring (14 reads/px,
- *   skipping sharp lod-0). texelPt <= 5.333 pt keeps the shader's half-resolution pyramid
- *   sample at lod <= 3.0 at DPR 3 (equivalent to lod <= 4.0 at full resolution; never samples
- *   half-res mip 4 or 5), eliminating the 64-pt mip-5 stripe crawl jump on >= 160 pt cards.
+ * - S >= ~91.94 pt (blur.x >= 0.999; 104..160+ pt): 9-tap mip-capped octagonal ring (14 reads/px,
+ *   skipping sharp lod-0). Both offsetPt and texelPt join the 64..92 pt branch with C1 slope
+ *   continuity at S = 92 pt and level into the 160 pt plateau (o = 6.95, t = 5.333).
+ *   texelPt <= 5.333 pt keeps the shader's half-resolution pyramid sample at lod <= 3.0 at DPR 3
+ *   (equivalent to lod <= 4.0 at full resolution; never samples half-res mip 4 or 5), preventing
+ *   the 64-pt mip-5 stripe crawl jump on >= 160 pt cards.
  *   controlBackdropBlur modulates kernel scale with a normalized-depth concave ramp
  *   depthT = 1 - (1 - t)^1.6 over u = edgeDist / max(32, halfShort) in [0.06, 0.98]
- *   (C1 at the u = 0.98 plateau end; oRimScale 0.64 at 120 pt -> 0.77 dark / 0.76 light
- *   at >= 160 pt via explicit uControlRim_slot.z < 0.5f; tRimScale 0.75 at 120 pt -> 1.00
- *   at >= 160 pt, keeping >= 160 pt at the same half-res lod (~3.0 / 2.9999 at DPR 3) as
- *   uniform blur; DPR 2 uses fractional lod ~2.415).
+ *   (C1 at the u = 0.98 plateau end; rim scales ramp smoothly across 92..104 pt to 0.48 / 0.58
+ *   at 104 pt and relax across 104..148 pt to 0.785 dark / 0.76 light with dark centre scale
+ *   0.968 and tRimScale = 1.00 at >= 148 pt via explicit uControlRim_slot.z < 0.5f, keeping
+ *   >= 160 pt at the same half-res lod (~3.0 / 2.9999 at DPR 3) as uniform blur; DPR 2 uses
+ *   fractional lod ~2.415).
  *   Sizes above 160 pt hold the 160 pt plateau (validated across 200 / 240 / 320 pt on physical
  *   16e). Onset across 62..68 pt and DPR 1/2 mottling/beat behavior remain unmeasured.
  */
@@ -111,8 +120,20 @@ export function controlBlur(width: number, height: number): [number, number, num
     return [mix, offsetPt, texelPt, 0.25]
   }
   const u = (excess - 28) / 68
-  const offsetPt = 2.3788 + (4.5712 * (u * 1.6)) / (u + 0.6)
-  const texelPt = Math.min(5.333, 2.94488 + (2.38812 * (u * 1.42)) / (u + 0.42))
+  const om = 1 - u
+  const om2 = om * om
+  const u2 = u * u
+  const bubble = 16 * u2 * om2
+  const offsetPt =
+    2.3788 * (2 * u + 1) * om2 +
+    4.5696 * u * om2 +
+    6.95 * u2 * (3 - 2 * u) +
+    0.3 * bubble -
+    2.4 * bubble * (u - 0.5)
+  const texelPt = Math.min(
+    5.333,
+    2.94488 + (2.38812 * (u * 1.59726)) / (u + 0.59726) - 0.25 * bubble,
+  )
   const wRamp = Math.min(1, Math.max(0, (excess - 28) / 28))
   const smoothW = wRamp * wRamp * (3 - 2 * wRamp)
   const centerWeight = 0.25 - 0.09 * smoothW
@@ -143,7 +164,7 @@ fn materialBoundary(distance: f32, normal: vec2<f32>, uv: vec2<f32>) -> vec4<f32
     let radial = opacity * clamp(1.0 - max(distance, 0.0) / rim.x, 0.0, 1.0);
     // Size sweep: exterior contrast changes linearly above mid-grey, while the face
     // changes quadratically. Normalizing by luminance expresses that contrast as coverage.
-    let sizeContrast = global.uControlSize_slot.z * max(2.0 * luminance - 1.0, 0.0);
+    let sizeContrast = effControlSize.z * max(2.0 * luminance - 1.0, 0.0);
     let sizeCoverage = sizeContrast / max(0.6 * luminance, 0.001);
     let coverage = clamp(radial * angular * (1.0 + sizeCoverage), 0.0, 1.0);
     // Nine-level native sweep: light reflects a quadratic colour transform;

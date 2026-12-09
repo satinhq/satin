@@ -26,6 +26,12 @@ it('enumerates every PrepareReason in one urgency and policy table', () => {
   expect(PREPARE_POLICY['content-retarget'].urgency).toBe('urgent')
   expect(PREPARE_POLICY['post-navigation-settle'].urgency).toBe('urgent')
   expect(PREPARE_POLICY['host-resize'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['dom-damage'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['window-grow'].urgency).toBe('background')
+  expect(PREPARE_POLICY['post-minimize'].urgency).toBe('background')
+  expect(PREPARE_POLICY['post-pad-search'].urgency).toBe('background')
+  expect(PREPARE_POLICY['photo-recovery'].urgency).toBe('background')
+  expect(PREPARE_POLICY['coalesced-followup'].urgency).toBe('background')
 
   // Only the exact callers that previously passed afterMinimize=true bypass minimize motion.
   const bypassMinimize = reasons.filter(reason => PREPARE_POLICY[reason].bypassMinimize).sort()
@@ -42,13 +48,14 @@ it('enumerates every PrepareReason in one urgency and policy table', () => {
 })
 
 it('mergePrepareReason escalates monotonically from background to urgent', () => {
-  expect(mergePrepareReason(undefined, 'dom-damage')).toBe('dom-damage')
-  expect(mergePrepareReason('dom-damage', 'content-retarget')).toBe('content-retarget')
-  expect(mergePrepareReason('content-retarget', 'dom-damage')).toBe('content-retarget')
-  expect(mergePrepareReason('dom-damage', 'attach')).toBe('attach')
-  expect(mergePrepareReason('attach', 'dom-damage')).toBe('attach')
+  expect(mergePrepareReason(undefined, 'window-grow')).toBe('window-grow')
+  expect(mergePrepareReason('window-grow', 'dom-damage')).toBe('dom-damage')
+  expect(mergePrepareReason('dom-damage', 'window-grow')).toBe('dom-damage')
+  expect(mergePrepareReason('window-grow', 'content-retarget')).toBe('content-retarget')
+  expect(mergePrepareReason('content-retarget', 'window-grow')).toBe('content-retarget')
+  expect(mergePrepareReason('post-minimize', 'dom-damage')).toBe('dom-damage')
   expect(mergePrepareReason('coverage-demand', 'post-minimize')).toBe('coverage-demand')
-  expect(mergePrepareReason('post-minimize', 'dom-damage')).toBe('post-minimize')
+  expect(mergePrepareReason('post-minimize', 'window-grow')).toBe('post-minimize')
 })
 
 it('does not pollute pendingPrepareReason when gated out, and escalates when coalesced', () => {
@@ -176,7 +183,6 @@ it('preserves urgent reason when a run aborts without committing, and direct att
       preparingPlaneHosts: new Set(),
       damageGenerations: new Map(),
       fontGeneration: 0,
-      menuGeneration: 0,
       options: {
         appearance: 'light',
         geometry: { width: 390, height: 844, tabBarPlacement: 'bottom' },
@@ -199,7 +205,7 @@ it('preserves urgent reason when a run aborts without committing, and direct att
   expect(coveredRuntime.pendingPrepareReason).toBe('content-retarget')
   clearTimeout(coveredRuntime.coveredRetry)
 
-  // 2. SupersededImage abort during an urgent run carries urgent reason into coalesced-followup.
+  // 2. SupersededImage abort during an urgent run carries urgent reason into the follow-up.
   const supersededRuntime = makeRuntime({
     pendingPrepareReason: 'content-retarget',
     flushSourceDamage: () => {
@@ -207,14 +213,14 @@ it('preserves urgent reason when a run aborts without committing, and direct att
     },
   })
   await prepareSources(supersededRuntime)
-  expect(scheduled).toEqual(['coalesced-followup'])
+  expect(scheduled).toEqual(['content-retarget'])
   expect(supersededRuntime.pendingPrepareReason).toBe('content-retarget')
 
   // 3. Direct attach (`prepareSources(runtime, 'attach')`) overrides a stale background label
   // in both the actual run's `prepare-requested` trace and the carried `pendingPrepareReason`.
   setLagTrace(true)
   const beforeEvents = glassProfile().events.length
-  const attachRuntime = makeRuntime({ pendingPrepareReason: 'dom-damage' })
+  const attachRuntime = makeRuntime({ pendingPrepareReason: 'window-grow' })
   await prepareSources(attachRuntime, 'attach')
   const requestedEvent = glassProfile()
     .events.slice(beforeEvents)
@@ -273,7 +279,10 @@ it('preserves deferred urgent urgency across scroll-idle timer re-arms and immed
   expect(prepare).toHaveBeenCalledOnce()
 })
 
-it('upgrades visibility-resume only when an urgent run was cut off by backgrounding', async () => {
+it('treats visibility-resume, font-loaded, and covered-retry as urgent and preserves carried urgency', async () => {
+  expect(PREPARE_POLICY['visibility-resume'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['font-loaded'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['covered-retry'].urgency).toBe('urgent')
   setLagTrace(true)
   const host = document.createElement('div')
   document.body.append(host)
@@ -292,7 +301,6 @@ it('upgrades visibility-resume only when an urgent run was cut off by background
       preparingPlaneHosts: new Set(),
       damageGenerations: new Map(),
       fontGeneration: 0,
-      menuGeneration: 0,
       options: {
         appearance: 'light',
         geometry: { width: 390, height: 844, tabBarPlacement: 'bottom' },
@@ -306,7 +314,7 @@ it('upgrades visibility-resume only when an urgent run was cut off by background
     return runtime
   }
 
-  // 1. Plain visibility-resume with no interrupted urgent run stays background.
+  // 1. Plain visibility-resume is urgent and carries forward if cut off before committing.
   const plainRuntime = makeRuntime({ lifecycleHidden: true })
   const plainBefore = glassProfile().events.length
   await prepareSources(plainRuntime, 'visibility-resume')
@@ -314,9 +322,14 @@ it('upgrades visibility-resume only when an urgent run was cut off by background
     .events.slice(plainBefore)
     .find(event => event.stage === 'prepare-requested')
   expect(plainReq?.detail).toMatch(/:visibility-resume$/)
-  expect(plainRuntime.pendingPrepareReason).toBeUndefined()
+  expect(plainRuntime.pendingPrepareReason).toBe('visibility-resume')
 
-  // 2. Urgent run cut off by backgrounding carries urgency so the next visibility-resume is urgent.
+  // 2. A background run cut off by backgrounding does not persist into pendingPrepareReason.
+  const bgRuntime = makeRuntime({ lifecycleHidden: true })
+  await prepareSources(bgRuntime, 'window-grow')
+  expect(bgRuntime.pendingPrepareReason).toBeUndefined()
+
+  // 3. Urgent run cut off by backgrounding keeps its urgent reason on next visibility-resume.
   const interruptedRuntime = makeRuntime({
     lifecycleHidden: true,
     pendingPrepareReason: 'content-retarget',

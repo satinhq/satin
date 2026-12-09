@@ -19,12 +19,7 @@ import {
   type TiledRasterResult,
 } from './capture.ts'
 import { CAPTURE_CONTEXT } from './captureContext.ts'
-import {
-  releaseCaptureCanvas,
-  releaseCaptureCanvases,
-  releaseCaptureCanvasesAfter,
-} from './captureRelease.ts'
-import { captureRegionForeground } from './foreground.ts'
+import { releaseCaptureCanvases, releaseCaptureCanvasesAfter } from './captureRelease.ts'
 import { inkForRevision } from './keptGlyphs.ts'
 import { discardChangedPinnedTops, preparePinnedTops } from './productionPinnedTopPrepare.ts'
 import {
@@ -54,6 +49,7 @@ import {
   visiblePlaneSetKey,
   type MaterialContext,
   type Plane,
+  type PlaneCanvasEntry,
   type PlaneEntry,
   type PlaneCapture,
   type PlaneCaptureFrame,
@@ -71,9 +67,22 @@ import { readLayoutViewport } from '../../app/viewport.ts'
 import { lagTraceEnabled } from './lagTrace.ts'
 import { readScrollEdges } from './scrollEdgeBackdrop.ts'
 import type { SampleRect } from './captureDemand.ts'
-import { PREPARE_POLICY, mergePrepareReason, type PrepareReason } from './preparePolicy.ts'
+import {
+  MAX_YIELD_TOUCH_ABORTS,
+  MAX_YIELD_WATCHDOG_ABORTS,
+  PREPARE_POLICY,
+  YIELD_WATCHDOG_MS,
+  isBelowVisibleGlassReach,
+  mergePrepareReason,
+  type PrepareReason,
+} from './preparePolicy.ts'
 
 type RuntimeElements = RuntimeOptions['elements']
+
+/** Lifecycle aborts that have their own follow-up trigger (new revision, visibility resume,
+ * teardown, or navigation settle). Every other abort — including `yield-watchdog` — reschedules
+ * through `schedulePrepare`'s rAF so pending repairs never drop silently when frames resume. */
+const SELF_TRIGGERED_YIELD_ABORTS = new Set(['stale', 'hidden', 'teardown', 'navigation'])
 
 /** Opens the renderer's content-install barrier right at atomic commit time so the
  * outgoing tab and its spring thumb animate freely while the incoming tab prepares. */
@@ -155,6 +164,12 @@ export async function prepareSources(
         explicitReason,
       )
     runtime.prepareAgain = true
+    if (
+      (explicitReason && PREPARE_POLICY[explicitReason].urgency === 'urgent') ||
+      (runtime.domDamaged?.size ?? 0) > 0
+    ) {
+      runtime.cancelBackgroundYield?.(explicitReason ?? 'dom-damage')
+    }
     if (lagTraceEnabled()) glassTiming('prepare-coalesced')
     return runtime.preparing
   }
@@ -182,7 +197,7 @@ export async function prepareSources(
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          committed = await prepareRevision(runtime, revision, current)
+          committed = await prepareRevision(runtime, revision, current, reason)
           return
         } catch (error) {
           if (!current()) return
@@ -208,6 +223,7 @@ export async function prepareSources(
       if (!committed && runtime.attached && PREPARE_POLICY[reason].urgency === 'urgent') {
         runtime.pendingPrepareReason = mergePrepareReason(runtime.pendingPrepareReason, reason)
       }
+      runtime.stagedMemoryBytes = 0
       clearPreparation(runtime)
     }
   }
@@ -216,8 +232,11 @@ export async function prepareSources(
     runtime.preparing = undefined
     if (runtime.prepareAgain) {
       runtime.prepareAgain = false
-      // A recentre that arrived during this run must not wait for the scroll to end.
-      runtime.schedulePrepare(runtime.pendingRecentre ? 'window-recentre' : 'coalesced-followup')
+      // Preserve an urgent reason that preempted or coalesced into this run (with its flags).
+      const nextReason = runtime.pendingRecentre
+        ? 'window-recentre'
+        : (runtime.pendingPrepareReason ?? 'coalesced-followup')
+      runtime.schedulePrepare(nextReason)
     }
   })
   return runtime.preparing
@@ -227,7 +246,6 @@ function clearPreparation(runtime: ProductionGlassRuntime) {
   runtime.preparingPlaneHosts.clear()
   runtime.preparingPlaneWindows?.clear()
   runtime.preparingPinnedWindows?.clear()
-  runtime.menuStage = 'prepare'
 }
 
 /** A stack may mount its first glass region during a push. The navigation job already
@@ -250,15 +268,15 @@ async function prepareRevision(
   runtime: ProductionGlassRuntime,
   revision: number,
   current: () => boolean,
+  reason: PrepareReason = 'attach',
 ): Promise<boolean> {
   const started = glassNow()
+  const startedWall = performance.now()
   const viewport = readLayoutViewport()
   if (!current()) return false
   runtime.flushSourceDamage()
   const damageGenerations = new Map(runtime.damageGenerations)
   const fontGeneration = runtime.fontGeneration ?? 0
-  const menuGeneration = runtime.menuGeneration
-  runtime.menuStage = 'raster'
   const { geometry, appearance, elements } = runtime.options
   const resolution = devicePixelRatio
   const dark = appearance === 'dark'
@@ -353,6 +371,78 @@ async function prepareRevision(
     if (!current()) return dropped(runtime, revision)
     if (!visibleContent) planes.push(contentPlane)
     runtime.photoRecovery.retain(new Set(planes.map(plane => plane.id)))
+    // Revision-local staging: nothing mutates `runtime.planeCanvases`, `runtime.planeBytes`,
+    // `runtime.photoRecovery` swaps, or GPU textures until atomic commit, so an aborted or
+    // preempted yielding capture stays 100% invisible.
+    const stagedCanvases = new Map<string, PlaneCanvasEntry>()
+    const stagedPlaneBytes = new Map<string, number>()
+    const stagedSwaps = new Map<string, HTMLCanvasElement | undefined>()
+    const stagedCompletedPhotos = new Set<string>()
+    const mergedCanvases = {
+      get: (id: string) => stagedCanvases.get(id) ?? runtime.planeCanvases.get(id),
+    }
+    const updateStagedMemory = () => {
+      runtime.stagedMemoryBytes = stagedBandsBytes(stagedCanvases)
+    }
+    const applyStagedState = () => {
+      for (const [id, previous] of stagedSwaps) runtime.photoRecovery.swap(id, previous)
+      for (const [id, entry] of stagedCanvases) runtime.planeCanvases.set(id, entry)
+      for (const [id, bytes] of stagedPlaneBytes) runtime.planeBytes.set(id, bytes)
+      runtime.stagedMemoryBytes = 0
+    }
+    const canYield =
+      PREPARE_POLICY[reason].urgency === 'background' &&
+      runtime.planes.size > 0 &&
+      held.length === 0 &&
+      !backgroundYieldBlockReason(runtime) &&
+      !planesHaveVisiblePendingPhoto(planes, runtime.photoRecovery, viewport)
+    const snapScroll = new Map(
+      planes.map(plane => [plane.id, { top: plane.host.scrollTop, left: plane.host.scrollLeft }]),
+    )
+    const yieldState = canYield
+      ? createBackgroundYield({
+          runtime,
+          reason,
+          planes,
+          current,
+          viewport,
+          fontGeneration,
+          startedWall,
+          snapScroll,
+        })
+      : undefined
+    const yieldTile = yieldState?.yieldTile
+    const abortYield = () => {
+      const why = yieldState?.abortWhy ?? 'yield-aborted'
+      runtime.stagedMemoryBytes = 0
+      if (why === 'yield-watchdog') runtime.watchdogAborts = (runtime.watchdogAborts ?? 0) + 1
+      if (why === 'touch' && reason !== 'window-grow') {
+        runtime.touchYieldAborts = (runtime.touchYieldAborts ?? 0) + 1
+      }
+      // When a touch or DOM damage interrupts a window-grow, drop growPlanes and defer growth back
+      // to the idle timer so the urgent press/DOM repair captures only the current visible window
+      // (reusing its kept tiles) instead of synchronously growing the below-fold window.
+      if (reason === 'window-grow' && (why === 'touch' || why === 'dom-damage')) {
+        runtime.growPlanes?.clear()
+        runtime.scheduleIdleGrow?.()
+      }
+      if (!SELF_TRIGGERED_YIELD_ABORTS.has(why)) {
+        const needsDomRepair = why === 'dom-damage' || (runtime.domDamaged?.size ?? 0) > 0
+        if (needsDomRepair) {
+          // Always schedule an immediate atomic DOM-damage repair — including when `window-grow`
+          // flushed and cancelled the pending damage rAF at a yield boundary.
+          runtime.pendingPrepareReason = mergePrepareReason(
+            runtime.pendingPrepareReason,
+            'dom-damage',
+          )
+          runtime.prepareAgain = true
+        } else if (!(reason === 'window-grow' && why === 'touch')) {
+          runtime.pendingPrepareReason = mergePrepareReason(runtime.pendingPrepareReason, reason)
+          runtime.prepareAgain = true
+        }
+      }
+      return dropped(runtime, revision, opened, `yield:${why}`)
+    }
     const captures = new Map<string, PlaneCapture>()
     const reused = new Set<string>()
     /** Damaged planes whose measurement draws exactly what is installed. */
@@ -374,7 +464,7 @@ async function prepareRevision(
       const installedPlane = runtime.planes.get(plane.id)
       if (
         installedPlane?.signature === plane.signature &&
-        (runtime.context || runtime.planeCanvases.get(plane.id)?.signature === plane.signature)
+        (runtime.context || mergedCanvases.get(plane.id)?.signature === plane.signature)
       ) {
         if (!runtime.damaged.has(plane.id)) continue
         // Damage that changed no node's paint (a style written on `body`, a dialog inserted beside
@@ -415,19 +505,28 @@ async function prepareRevision(
       }
       // Planned before the raster replaces the installed capture: kept rows are sliced from it.
       const tiles = tileRaster(runtime, plane, resolution)
-      const rasterized = await rasterPlane(runtime, plane, resolution, dark, tiles)
+      const rasterized = await rasterPlane(runtime, plane, resolution, dark, tiles, {
+        stagedCanvases,
+        stagedSwaps,
+        stagedCompletedPhotos,
+        yieldTile,
+        forceSpare: canYield,
+      })
+      if (rasterized === 'aborted') return abortYield()
       if (!current()) return dropped(runtime, revision, opened)
       if (!rasterized) {
         pendingPhotos.add(plane.id)
         keepPendingPlane(runtime, plane)
         continue
       }
-      if (runtime.photoRecovery.pending(plane.id, 'main')) pendingPhotos.add(plane.id)
+      updateStagedMemory()
+      if (!stagedCompletedPhotos.has(plane.id) && runtime.photoRecovery.pending(plane.id, 'main'))
+        pendingPhotos.add(plane.id)
       const bitmap = await planeImage(runtime, rasterized)
       opened.push(bitmap)
-      runtime.planeBytes.set(plane.id, imageBytes(bitmap))
+      stagedPlaneBytes.set(plane.id, imageBytes(bitmap))
       glassTiming('dom-source', domStarted, plane.id)
-      captures.set(plane.id, { bitmap, signature: runtime.planeCanvases.get(plane.id)!.signature! })
+      captures.set(plane.id, { bitmap, signature: mergedCanvases.get(plane.id)!.signature! })
       if (!current()) return dropped(runtime, revision, opened)
     }
     if (reused.size) glassTiming('planes-retained', started, () => [...reused].join(','))
@@ -440,8 +539,15 @@ async function prepareRevision(
       text,
       damageGenerations,
       pendingPhotos,
+      yieldTile,
     )
     for (const entry of pinned.images) if (entry.image) opened.push(entry.image)
+    if (pinned.aborted) return abortYield()
+    // Separate the final tile turn from the Commit turn (context + commitPlaneSet + gpu-upload)
+    // so neither stacks past one 60 Hz frame.
+    if (yieldTile && (captures.size > 0 || pinned.images.length > 0)) {
+      if (!(await yieldTile())) return abortYield()
+    }
     contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
     if (!current()) return dropped(runtime, revision, opened)
     // The context is also rebuilt when only the visible plane SET changed (a popped page's plane
@@ -469,13 +575,13 @@ async function prepareRevision(
         if (
           !plane.hidden &&
           !pendingPhotos.has(plane.id) &&
-          runtime.planeCanvases.get(plane.id)?.signature !== plane.signature
+          mergedCanvases.get(plane.id)?.signature !== plane.signature
         ) {
           if (runtime.client.documentOwned && reused.has(plane.id)) {
             const retained = runtime.resident.get(plane.id)
             const retainedBands = retained?.image ? takeSourceBands(retained.image) : undefined
             if (retained?.image && retainedBands) {
-              runtime.planeCanvases.set(plane.id, {
+              stagedCanvases.set(plane.id, {
                 signature: retained.signature,
                 scale: retained.resolution,
                 bands: retainedBands,
@@ -486,9 +592,20 @@ async function prepareRevision(
               continue
             }
           }
-          const source = await rasterPlane(runtime, plane, resolution, dark)
+          const source = await rasterPlane(runtime, plane, resolution, dark, undefined, {
+            stagedCanvases,
+            stagedSwaps,
+            stagedCompletedPhotos,
+            yieldTile,
+            forceSpare: canYield,
+          })
+          if (source === 'aborted') return abortYield()
           if (!current()) return dropped(runtime, revision, opened)
-          if (!source || runtime.photoRecovery.pending(plane.id, 'main')) {
+          if (
+            !source ||
+            (!stagedCompletedPhotos.has(plane.id) &&
+              runtime.photoRecovery.pending(plane.id, 'main'))
+          ) {
             pendingPhotos.add(plane.id)
             keepPendingPlane(runtime, plane)
           }
@@ -499,7 +616,7 @@ async function prepareRevision(
       const composed = composeMaterialContext(
         runtime.contextCanvas,
         planes,
-        runtime.planeCanvases,
+        stagedCanvases.size ? new Map([...runtime.planeCanvases, ...stagedCanvases]) : runtime.planeCanvases,
         contentPlane,
         geometry,
         frame,
@@ -515,16 +632,19 @@ async function prepareRevision(
       contextBytes = composed.bytes
     }
     contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
-    for (const plane of planes)
-      if (!pendingPhotos.has(plane.id)) runtime.photoRecovery.complete(plane.id)
-    if (capture && contextBytes)
-      runtime.resident.storeContext(contextKey, capture.context, contextBytes)
+    if (yieldState) {
+      const preCommitWhy = yieldState.checkInterrupt()
+      if (preCommitWhy) {
+        yieldState.setAbortWhy(preCommitWhy)
+        return abortYield()
+      }
+    }
     const context = capture?.context ?? runtime.context!
     const baseSpecs = withoutDeferredOwners(runtime.currentSpecs(), deferred)
     const specs = baseSpecs.map(spec =>
-      spec.id === 'dock' && runtime.minimizeDom ? runtime.minimizeDom.current(spec) : spec,
+      runtime.minimizeDom?.current(spec) ?? spec,
     )
-    const dock = specs.find(spec => spec.id === 'dock')
+    const [dock] = specs
     if (dock) {
       applyTabGlyphContext(dock, elements, context, geometry, appearance)
       flushMaterialRowTiming(context, 'prepare-dock')
@@ -535,7 +655,7 @@ async function prepareRevision(
     const deferredInk = new Set<string>()
     const glyphSignatures = new Map(
       specs.map(spec => {
-        const signature = `${fontGeneration}:${glyphSignature(spec, elements, appearance, resolution, geometry)}`
+        const signature = `${fontGeneration}:${glyphSignature(spec, elements.chrome.dock, appearance, resolution, geometry)}`
         const ink = inkForRevision({
           signature,
           installed: runtime.glyphs.get(spec.id),
@@ -567,24 +687,12 @@ async function prepareRevision(
         canvas = document.createElement('canvas')
         runtime.glyphCanvases.set(spec.id, canvas)
       }
-      let glyphCanvas: HTMLCanvasElement
-      if (spec.id === 'right' && elements.menu) {
-        // The menu surface's glyph layer is its trigger ink alone (tab glyphs never apply).
-        glyphCanvas = canvas
-        const pixelWidth = Math.ceil(spec.sampleWidth * resolution)
-        const pixelHeight = Math.ceil(spec.sampleHeight * resolution)
-        if (glyphCanvas.width !== pixelWidth || glyphCanvas.height !== pixelHeight) {
-          glyphCanvas.width = pixelWidth
-          glyphCanvas.height = pixelHeight
-        }
-        const ink = await captureRegionForeground(elements.menu.trigger, resolution, 0)
-        try {
-          drawMenuTriggerInk(glyphCanvas, ink, spec, resolution, pixelWidth, pixelHeight)
-        } finally {
-          releaseCaptureCanvas(ink)
-        }
-      } else
-        glyphCanvas = await captureProductionGlyphs(elements.chrome.dock, spec, resolution, canvas)
+      const glyphCanvas = await captureProductionGlyphs(
+        elements.chrome.dock,
+        spec,
+        resolution,
+        canvas,
+      )
       const bitmap = await createImageBitmap(glyphCanvas)
       opened.push(bitmap)
       glyphs.set(spec.id, bitmap)
@@ -619,6 +727,15 @@ async function prepareRevision(
     // decoded again. Its retry will install the resized set together.
     if (runtime.sourceViewportChanged && pendingPhotos.size)
       return dropped(runtime, revision, opened, 'resized photo pending')
+    const commitStagedRevision = () => {
+      applyStagedState()
+      for (const plane of planes)
+        if (!pendingPhotos.has(plane.id)) runtime.photoRecovery.complete(plane.id)
+      if (capture && contextBytes)
+        runtime.resident.storeContext(contextKey, capture.context, contextBytes)
+      runtime.watchdogAborts = 0
+      runtime.touchYieldAborts = 0
+    }
     if (
       !captures.size &&
       !glyphs.size &&
@@ -629,16 +746,8 @@ async function prepareRevision(
       preparedSignature === runtime.preparedSignature
     ) {
       // Nothing the worker holds would change; only app regions may need a scene refresh.
-      // The worker acknowledged exactly this prepared state: a menu surface in it is ready.
-      if (
-        baseSpecs.some(spec => spec.id === 'right') &&
-        menuGeneration === runtime.menuGeneration &&
-        runtime.options.menuEnabled
-      ) {
-        runtime.menuReady = true
-        runtime.menuSurface.cancel()
-      }
       // The renderer already holds this tab's backdrop: its regions need not stay held.
+      commitStagedRevision()
       const switching = beginPendingContentInstall(runtime)
       runtime.appRegions.releaseHeldRegions()
       if (capture) {
@@ -658,7 +767,6 @@ async function prepareRevision(
           type: 'source-scroll',
           y: elements.scroller.scrollTop,
           x: elements.scroller.scrollLeft,
-          trigger: runtime.triggerValues(elements.scroller.scrollTop, 'commit-trigger'),
           layer: runtime.scrollerPlane,
         })
       }
@@ -699,9 +807,17 @@ async function prepareRevision(
       runtime.pendingRecentre = true
       return dropped(runtime, revision, opened, `capture demand moved: ${uncovered}`)
     }
+    if (yieldState) {
+      const preCommitWhy = yieldState.checkInterrupt()
+      if (preCommitWhy) {
+        yieldState.setAbortWhy(preCommitWhy)
+        return abortYield()
+      }
+    }
     const commitStarted = traceStageStart()
     // Commit: one synchronous block, so nothing (navigation included) can interleave
     // its own source messages between this revision's transport numbers.
+    commitStagedRevision()
     // Regions of unselected tabs are held on their own backdrop; the selected tab's resume.
     const suspendedRegions = runtime.appRegions.inactiveRegionIds()
     discardChangedPinnedTops(runtime, pinned, opened)
@@ -837,38 +953,22 @@ async function prepareRevision(
     // rejects it, held regions stay held (RegionBridge.sourceInstalled).
     const regionsInstalled = runtime.appRegions.sourceInstalled(sent[0], appearance)
     sent.push(regionsInstalled)
-    const trigger = runtime.triggerValues(elements.scroller.scrollTop, 'commit-trigger')
     const installs: Request[] = placeSurfaceCanvases(
       baseSpecs,
       geometry,
       {
         chrome: runtime.canvas,
-        menu: runtime.menuCanvas,
         chromeLift: runtime.liftCanvas,
-        menuLift: runtime.menuLiftCanvas,
       },
       runtime.liftAttached,
       runtime.liftViewports,
     )
-    const menuTrack = runtime.menuTrackSince('right', started)
-    const barTrack = runtime.menuTrackSince('region:bar-trigger', started)
-    const now = glassNow()
-    runtime.record({
-      kind: 'prepare-menu',
-      revision,
-      started: Math.round(started - performance.timeOrigin),
-      tracked: !!menuTrack,
-    })
     installs.push(
       ...surfaceInstalls(runtime, specs, {
-        menuTrack,
-        barTrack,
-        now,
         appearance,
         sourceKey: installed.key,
         contentLayer: contentPlane.id,
         sourceScrollY: elements.scroller.scrollTop,
-        trigger,
         geometry,
         resolution,
       }),
@@ -896,9 +996,6 @@ async function prepareRevision(
             : ({ ...install, settle: false } as Request)
       sent.push(runtime.post(req))
     })
-    // Queued after the installs: a run that ended while they were in flight still settles on its end state.
-    for (const track of [menuTrack, barTrack])
-      if (track) runtime.fire({ type: 'region-track', track })
     sent.push(runtime.post({ type: 'source-scroll', y: elements.scroller.scrollTop }))
     if (deferSettle) {
       sent.push(
@@ -911,13 +1008,6 @@ async function prepareRevision(
     // Visibility restoration already presented retained planes. This completes only
     // the background source refresh.
     const resuming = runtime.resumePending
-    // A held menu run waits until the worker has acknowledged its surface's install, not only until it is posted.
-    const installsMenu = specs.some(spec => spec.id === 'right')
-    // A new menu surface install is pending until the worker acknowledges it.
-    if (installsMenu) {
-      runtime.menuStage = 'install-ack'
-      runtime.menuReady = false
-    }
     traceStage('prepare-commit-post', commitStarted)
     // Released once the worker has acknowledged (or rejected) the batch. The release is a
     // synchronous GPU-process round trip that waits behind whatever the GPU process is doing: 80 ms
@@ -933,10 +1023,6 @@ async function prepareRevision(
     if (!current()) return false
     if (!(await commitPreparedAppearance(runtime, appearance, current))) return false
     if (!(await commitPreparedContent(runtime, current))) return false
-    if (installsMenu && menuGeneration === runtime.menuGeneration && runtime.options.menuEnabled) {
-      runtime.menuReady = true
-      runtime.menuSurface.cancel()
-    }
     if (resuming) {
       runtime.resumePending = false
       glassTiming('resume-ready', runtime.resumeAt || started)
@@ -1183,13 +1269,22 @@ function keepPendingPlane(runtime: ProductionGlassRuntime, plane: Plane) {
  * are staged directly for GPU upload and retained on `planeCanvases` for CPU material-context
  * downsampling (zero full-plane or 1x summary canvas allocation and zero GPU blits). In worker
  * mode, each tile blits into a full-res destination canvas and verifies probes on that destination. */
+type RasterPlaneStaging = {
+  stagedCanvases: Map<string, PlaneCanvasEntry>
+  stagedSwaps: Map<string, HTMLCanvasElement | undefined>
+  stagedCompletedPhotos: Set<string>
+  yieldTile?: () => Promise<boolean>
+  forceSpare?: boolean
+}
+
 async function rasterPlane(
   runtime: ProductionGlassRuntime,
   plane: Plane,
   resolution: number,
   dark: boolean,
   keptTiles?: PlaneTilePlan,
-): Promise<RasterizedPlane | undefined> {
+  staging?: RasterPlaneStaging,
+): Promise<RasterizedPlane | 'aborted' | undefined> {
   const entry = runtime.planeCanvases.get(plane.id)
   const pixelWidth = texelCount(plane.width, resolution)
   const pixelHeight = texelCount(productionSourceHeight(plane.measured, plane.height), resolution)
@@ -1203,7 +1298,9 @@ async function rasterPlane(
     const moved = !!keptTiles?.kept.some(run => run.source !== run.row)
     const resized =
       !entry?.canvas || entry.canvas.width !== pixelWidth || entry.canvas.height !== pixelHeight
-    spare = photos || moved || (!!keptTiles?.kept.length && resized)
+    // Yielding worker-mode captures always draw into a spare destination canvas so an abort
+    // never overwrites the live installed canvas in place.
+    spare = !!staging?.forceSpare || photos || moved || (!!keptTiles?.kept.length && resized)
     canvas = spare
       ? runtime.photoRecovery.canvas(plane.id)
       : (entry?.canvas ?? document.createElement('canvas'))
@@ -1275,6 +1372,7 @@ async function rasterPlane(
       paint,
       readback: documentOwned,
       destination,
+      yieldTile: staging?.yieldTile,
     })
   }
 
@@ -1286,9 +1384,12 @@ async function rasterPlane(
   }
 
   let result = await raster(runtime.photoRecovery.unavailable(plane.id))
+  if (result.aborted) return 'aborted'
   if (!runtime.attached) return undefined
-  if (!result.incomplete) runtime.photoRecovery.complete(plane.id)
-  else {
+  if (!result.incomplete) {
+    if (staging) staging.stagedCompletedPhotos.add(plane.id)
+    else runtime.photoRecovery.complete(plane.id)
+  } else {
     const missing = result.missingPhotos
     deferMissing(missing)
     if (runtime.photoRecovery.pending(plane.id, 'main')) {
@@ -1296,6 +1397,7 @@ async function rasterPlane(
       // A first capture has no previous pixels. Publish silent material until readiness settles.
       result = await raster(new Set([...runtime.photoRecovery.unavailable(plane.id), ...missing]))
     } else result = await raster(runtime.photoRecovery.unavailable(plane.id))
+    if (result.aborted) return 'aborted'
     if (!runtime.attached) return undefined
     if (result.incomplete) {
       // A second photo dropped during the re-raster: defer it while preserving earlier pending
@@ -1324,27 +1426,195 @@ async function rasterPlane(
     }
   }
   plane.verifiable = verifiableRaster(runtime, plane, result, keptTiles)
-  const signature = runtime.photoRecovery.pending(plane.id, 'main')
-    ? `pending:${plane.signature}`
-    : plane.signature
+  const completedNow = staging?.stagedCompletedPhotos.has(plane.id) ?? false
+  const signature =
+    !completedNow && runtime.photoRecovery.pending(plane.id, 'main')
+      ? `pending:${plane.signature}`
+      : plane.signature
   const bands = keptTiles?.keptBands?.length
     ? [...keptTiles.keptBands, ...result.bands].sort((a, b) => a.row - b.row)
     : result.bands
-  if (spare) runtime.photoRecovery.swap(plane.id, entry?.canvas)
-  runtime.planeCanvases.set(
-    plane.id,
-    documentOwned
-      ? {
-          signature,
-          scale: resolution,
-          bands,
-          width: result.width,
-          height: result.height,
-          fill: plane.fill,
-        }
-      : { canvas, signature, scale: resolution },
-  )
+  const nextEntry: PlaneCanvasEntry = documentOwned
+    ? {
+        signature,
+        scale: resolution,
+        bands,
+        width: result.width,
+        height: result.height,
+        fill: plane.fill,
+      }
+    : { canvas, signature, scale: resolution }
+  if (staging) {
+    if (spare) staging.stagedSwaps.set(plane.id, entry?.canvas)
+    staging.stagedCanvases.set(plane.id, nextEntry)
+  } else {
+    if (spare) runtime.photoRecovery.swap(plane.id, entry?.canvas)
+    runtime.planeCanvases.set(plane.id, nextEntry)
+  }
   return { result, bands, canvas, plan: keptTiles }
+}
+
+/** Whether any plane has a pending photo-recovery URL that is not wholly below the viewport
+ * expanded by `VISIBLE_GLASS_REACH_POINTS` (or cannot be matched to a measured node). Visible
+ * or above-viewport pictures must repair atomically without yielding between tiles. */
+function planesHaveVisiblePendingPhoto(
+  planes: readonly Plane[],
+  photoRecovery: ProductionGlassRuntime['photoRecovery'],
+  viewport: { width: number; height: number },
+) {
+  for (const plane of planes) {
+    if (plane.hidden) continue
+    const mainPending = photoRecovery.pendingSources(plane.id, 'main')
+    const topPending = photoRecovery.pendingSources(plane.id, 'top')
+    if (!mainPending.size && !topPending.size) continue
+    const sources = new Set([...mainPending, ...topPending])
+    const scrollTop = plane.host.scrollTop
+    let matched = 0
+    for (const node of plane.measured.layout.nodes) {
+      if (node.kind !== 'image' || node.regionId || !node.imageSource) continue
+      if (!sources.has(node.imageSource)) continue
+      matched++
+      const top = plane.origin.y + (plane.measured.top ?? 0) + node.y - scrollTop
+      if (!isBelowVisibleGlassReach({ top }, viewport)) {
+        return true
+      }
+    }
+    // Conservatively treat an unmatched pending photo (e.g. a pinned-top photo outside the
+    // main window or a URL whose node was not measured) as visible.
+    if (matched === 0) return true
+  }
+  return false
+}
+
+/** Shared eligibility and preemption check for yielding background captures. */
+export function backgroundYieldBlockReason(runtime: ProductionGlassRuntime): string | undefined {
+  if ((runtime.domDamaged?.size ?? 0) > 0) return 'dom-damage'
+  if ((runtime.watchdogAborts ?? 0) >= MAX_YIELD_WATCHDOG_ABORTS) return 'watchdog-cap'
+  if ((runtime.touchYieldAborts ?? 0) >= MAX_YIELD_TOUCH_ABORTS) return 'touch-abort-cap'
+  if (
+    runtime.pendingPrepareReason &&
+    PREPARE_POLICY[runtime.pendingPrepareReason].urgency === 'urgent'
+  ) {
+    return 'urgent-preempt'
+  }
+  if (
+    runtime.isPresentationAwaitingSource?.() ||
+    runtime.contentSwitchPending ||
+    runtime.contentInstall !== undefined ||
+    runtime.coverageWaiting
+  ) {
+    return 'urgent-consumer'
+  }
+  if (runtime.sourceViewportChanged) return 'viewport'
+  return undefined
+}
+
+function stagedBandsBytes(staged: ReadonlyMap<string, PlaneCanvasEntry>) {
+  const seen = new Set<ArrayBufferLike>()
+  let bytes = 0
+  for (const entry of staged.values()) {
+    for (const band of entry.bands ?? []) {
+      if (seen.has(band.bytes.buffer)) continue
+      seen.add(band.bytes.buffer)
+      bytes += band.bytes.byteLength
+    }
+  }
+  return bytes
+}
+
+function createBackgroundYield(options: {
+  runtime: ProductionGlassRuntime
+  reason: PrepareReason
+  planes: readonly Plane[]
+  current: () => boolean
+  viewport: { width: number; height: number }
+  fontGeneration: number
+  startedWall: number
+  snapScroll: ReadonlyMap<string, { top: number; left: number }>
+}) {
+  const {
+    runtime,
+    reason,
+    planes,
+    current,
+    viewport,
+    fontGeneration,
+    startedWall,
+    snapScroll,
+  } = options
+  let abortWhy: string | undefined
+
+  const checkInterrupt = (): string | undefined => {
+    if (!current()) return 'stale'
+    runtime.flushPendingDamageForYield?.()
+    const blocked = backgroundYieldBlockReason(runtime)
+    if (blocked) return blocked
+    const liveVp = readLayoutViewport()
+    if (liveVp.width !== viewport.width || liveVp.height !== viewport.height) return 'viewport'
+    if ((runtime.fontGeneration ?? 0) !== fontGeneration) return 'font'
+    if (installsUnderMorph(runtime)) return 'menu-morph'
+    if (!PREPARE_POLICY[reason].bypassMinimize && runtime.isMinimizing) {
+      return 'minimize'
+    }
+    if (runtime.isSceneInMotion?.()) return 'motion'
+    if (runtime.lastContactAt > startedWall) return 'touch'
+    if (runtime.lastScrollAt > startedWall) return 'scroll'
+    for (const plane of planes) {
+      const snap = snapScroll.get(plane.id)
+      if (snap && (plane.host.scrollTop !== snap.top || plane.host.scrollLeft !== snap.left)) {
+        return 'scroll'
+      }
+    }
+    return undefined
+  }
+
+  const yieldTile = (): Promise<boolean> => {
+    const immediate = checkInterrupt()
+    if (immediate) {
+      abortWhy = immediate
+      glassTiming('capture-yield-abort', glassNow(), immediate)
+      return Promise.resolve(false)
+    }
+    return new Promise<boolean>(resolve => {
+      let settled = false
+      let frame = 0
+      let watchdog = 0
+      const finish = (ok: boolean, why?: string) => {
+        if (settled) return
+        settled = true
+        if (frame) cancelAnimationFrame(frame)
+        if (watchdog) clearTimeout(watchdog)
+        if (runtime.activeYield?.cancel === cancel) runtime.activeYield = undefined
+        if (!ok) {
+          abortWhy = why ?? 'yield-aborted'
+          glassTiming('capture-yield-abort', glassNow(), abortWhy)
+        }
+        resolve(ok)
+      }
+      const cancel = (why: string) => finish(false, why)
+      runtime.activeYield = { cancel, reason }
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const why = checkInterrupt()
+        finish(!why, why)
+      })
+      watchdog = setTimeout(() => {
+        watchdog = 0
+        finish(false, 'yield-watchdog')
+      }, YIELD_WATCHDOG_MS) as unknown as number
+    })
+  }
+
+  return {
+    yieldTile,
+    checkInterrupt,
+    get abortWhy() {
+      return abortWhy
+    },
+    setAbortWhy(why: string) {
+      abortWhy = why
+    },
+  }
 }
 
 /** Each tab's glyph colours follow the material context under its slot of the dock. */
@@ -1383,20 +1653,15 @@ function quantizeGlyphColor(value: string) {
   return `rgb(${Math.round(Number(match[1]))} ${Math.round(Number(match[2]))} ${Math.round(Number(match[3]))})`
 }
 
-/** Everything a surface's glyph ink depends on: its controls' content and computed paint, the
- * sample envelope and the trigger outline (menu) or tab centres (dock). */
+/** The tab glyph capture key includes each tab's content and computed paint. */
 export function glyphSignature(
   spec: SurfaceRenderSpec,
-  elements: RuntimeElements,
+  dock: HTMLElement,
   appearance: Appearance,
   resolution: number,
   geometry: RuntimeGeometry,
 ) {
-  const host =
-    spec.id === 'dock' ? elements.chrome.dock : (elements.menu?.trigger ?? elements.chrome.right)
-  const controls =
-    spec.id === 'dock' ? [...host.querySelectorAll<HTMLElement>('[role="tab"]')] : [host]
-  const first = spec.shape.first
+  const controls = [...dock.querySelectorAll<HTMLElement>('[role="tab"]')]
   return JSON.stringify([
     appearance,
     resolution,
@@ -1406,33 +1671,19 @@ export function glyphSignature(
     spec.sampleHeight,
     spec.sampleInsetX,
     spec.sampleInsetY,
-    spec.id === 'right'
-      ? [first.centerX, first.centerY, first.halfWidth, first.halfHeight]
-      : geometry.tabBarCentres,
+    geometry.tabBarCentres,
     controls.map(control => {
       const style = getComputedStyle(control)
       const selectedIcon = style.getPropertyValue('--tab-selected-icon').trim()
       const selectedLabel = style.getPropertyValue('--tab-selected-label').trim()
-      // captureProductionGlyphs paints dock tabs exclusively with --tab-selected-icon/label
-      // (falling back to style.color), never the unselected style.color when those custom
-      // properties are set. Including unselected style.color falsely busted dock ink on every
-      // backdrop change under tinted tab bars.
-      const colours =
-        spec.id === 'dock'
-          ? [
-              quantizeGlyphColor(selectedIcon || style.color),
-              quantizeGlyphColor(selectedLabel || style.color),
-            ]
-          : [
-              quantizeGlyphColor(style.color),
-              quantizeGlyphColor(selectedIcon),
-              quantizeGlyphColor(selectedLabel),
-            ]
+      // Capture uses the selected colours. Keying on unselected ink would invalidate
+      // the glyph capture when backdrop luminance changes under a tinted tab bar.
       return [
         control.textContent,
         [...control.querySelectorAll('svg')].map(svg => svg.outerHTML),
         style.font,
-        ...colours,
+        quantizeGlyphColor(selectedIcon || style.color),
+        quantizeGlyphColor(selectedLabel || style.color),
         inkBoxes(control),
       ]
     }),
@@ -1465,29 +1716,6 @@ function inkBoxes(control: HTMLElement) {
     ])
   }
   return boxes
-}
-
-/** Draw the menu trigger's captured ink at the trigger's place in the surface's sample envelope. */
-function drawMenuTriggerInk(
-  glyphCanvas: HTMLCanvasElement,
-  ink: CanvasImageSource,
-  spec: SurfaceRenderSpec,
-  resolution: number,
-  pixelWidth: number,
-  pixelHeight: number,
-) {
-  const first = spec.shape.first
-  const context = glyphCanvas.getContext('2d', CAPTURE_CONTEXT)!
-  context.setTransform(1, 0, 0, 1, 0, 0)
-  context.clearRect(0, 0, pixelWidth, pixelHeight)
-  context.scale(resolution, resolution)
-  context.drawImage(
-    ink,
-    spec.sampleInsetX + first.centerX - first.halfWidth,
-    spec.sampleInsetY + first.centerY - first.halfHeight,
-    first.halfWidth * 2,
-    first.halfHeight * 2,
-  )
 }
 
 /** The sample rectangle of every glass surface on screen, in viewport points: the chrome surfaces

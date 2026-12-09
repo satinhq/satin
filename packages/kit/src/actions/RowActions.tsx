@@ -42,6 +42,7 @@ import {
   type NormalizedPointerSample,
 } from '../gestures/arena.ts'
 import { cancelPointerPressForOwnedGesture } from '../press/gestureArbitration.ts'
+import { beforePressLift } from '../press/session/registry.ts'
 import { armPointerClickSuppression } from '../press/activation.ts'
 import { Pressable } from '../press/Pressable.tsx'
 import { createRowArena, rowBlocksNativeBack, rowCanPop } from './recognizers.ts'
@@ -586,7 +587,7 @@ function RowActionsEngine({
       return position
     }
     const cancelPress = () => {
-      if (pointerId !== undefined) cancelPointerPressForOwnedGesture(pointerId)
+      if (pointerId !== undefined) cancelPointerPressForOwnedGesture(pointerId, 'other')
       armPointerClickSuppression(performance.now())
     }
     const consume = (sample: NormalizedPointerSample, event?: Event) => {
@@ -859,6 +860,9 @@ function RowActionsEngine({
       live.current.offset = initial
       current = initial
       owned = false
+      // A contact on an open row's content closes the row (or drags it); it never presses the
+      // content. Claim it now: the press session decides the lift before this row hears it.
+      if (initial !== 0 && !startedOnAction) cancelPress()
       arena = createRowArena(rect, {
         canPop: rowCanPop(target, x),
         leading:
@@ -901,6 +905,9 @@ function RowActionsEngine({
       const onAction = target.closest('[data-satin-swipe-action]')
       if (onAction && (event.pointerType !== 'touch' || !live.current.offset)) return
       pointerId = event.pointerId
+      // A finger on an open row's content: claim it before the content's own pointerdown handler
+      // presses it (the row's touch path starts at touchstart, after that handler).
+      if (event.pointerType === 'touch' && live.current.offset && !onAction) cancelPress()
       if (event.pointerType !== 'touch') {
         start(
           event.pointerId,
@@ -1078,7 +1085,16 @@ function RowActionsEngine({
     element.addEventListener('touchstart', touchStart, { passive: true })
     // Cancelable moves are delegated to the list: one WebKit touch region, not one per row.
     const stopListeningForTouches = listenForRowTouches(element, touch)
+    // A lift past the hold slop fails the row's press though no move passed it (the last sample
+    // can be the first past it). The press session decides the lift before this row hears it, so
+    // the check runs there first, for every pointer type.
+    const releaseLiftCheck = beforePressLift(event => {
+      if (!session || owned || pointerId !== event.pointerId) return
+      const moved = Math.hypot(event.clientX - session.start.x, event.clientY - session.start.y)
+      if (moved > calibration.holdSlop) cancelPress()
+    })
     return () => {
+      releaseLiftCheck()
       element.removeEventListener('pointerleave', leave)
       element.removeEventListener('lostpointercapture', lostCapture)
       if (pointerId !== undefined && captureOwner?.hasPointerCapture?.(pointerId))

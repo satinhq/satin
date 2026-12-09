@@ -201,6 +201,9 @@ describe('row feedback integration', () => {
     act(() => vi.advanceTimersByTime(ROW_HIGHLIGHT_DELAY_MS - 1))
     expect(button.dataset.satinRowFeedback).toBe('pending')
     act(() => vi.advanceTimersByTime(1))
+    // The delay has passed; the highlight is written in the next animation frame.
+    expect(button.dataset.satinRowFeedback).toBe('pending')
+    act(() => vi.advanceTimersByTime(16))
     expect(button.dataset.satinRowFeedback).toBe('pressed')
     dispatchPointer('pointerup', 80)
     expect(button.dataset.satinRowFeedback).toBe('releasing')

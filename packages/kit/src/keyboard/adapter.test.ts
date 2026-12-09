@@ -775,3 +775,357 @@ it('treats visualViewport.height === 0 as no report and keeps an open keyboard (
   expect(currentKeyboardHeight()).toBe(0)
   dispose()
 })
+
+it('drops the keyboard when editing ends while a folded viewport reports no height', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 378,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: field as Node | null,
+    compatMode: 'CSS1Compat',
+    documentElement: { clientWidth: 382, clientHeight: 678 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  expect(currentKeyboardHeight()).toBe(300)
+  // The search key ends editing; the folded viewport keeps reporting zero instead of 678.
+  doc.activeElement = null
+  viewport.height = 0
+  root.dispatchEvent(new Event('focusout'))
+  // Nothing focused for one grace period ends editing.
+  vi.advanceTimersByTime(60)
+  expect(currentKeyboardHeight()).toBe(0)
+  dispose()
+})
+
+it('keeps the keyboard when focus passes between fields through a gap with a bad report in it', () => {
+  const root = new Node(),
+    surface = new Node(),
+    first = new Node(),
+    second = new Node()
+  first.surface = surface
+  second.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 378,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: first as Node | null,
+    compatMode: 'CSS1Compat',
+    documentElement: { clientWidth: 382, clientHeight: 678 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  const heights: number[] = []
+  const stop = subscribeKeyboardMetrics(() => heights.push(currentKeyboardHeight()))
+  expect(currentKeyboardHeight()).toBe(300)
+  // A blurs; focus reaches B after an async gap, and WebKit reports a zero viewport in between.
+  doc.activeElement = null
+  root.dispatchEvent(new Event('focusout'))
+  viewport.height = 0
+  viewport.dispatchEvent(new Event('resize'))
+  vi.advanceTimersByTime(20)
+  doc.activeElement = second
+  root.dispatchEvent(new Event('focusin'))
+  viewport.height = 378
+  viewport.dispatchEvent(new Event('resize'))
+  vi.advanceTimersByTime(200)
+  expect(currentKeyboardHeight()).toBe(300)
+  expect(heights).not.toContain(0)
+  stop()
+  dispose()
+})
+
+it('publishes the keyboard leaving during a push so carried chrome leaves with it', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 390,
+    height: 428,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 390,
+    innerHeight: 797,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: field as Node | null,
+    compatMode: 'CSS1Compat',
+    documentElement: { clientWidth: 390, clientHeight: 797 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  const motions: number[] = []
+  const stop = onKeyboardMotion(motion => motions.push(motion.height))
+  expect(currentKeyboardHeight()).toBe(369)
+  // A row press pushes a message: navigation blurs the field and the transition starts.
+  let moving = true
+  Object.assign(root, {
+    querySelector: (selector: string) =>
+      moving && selector.includes('data-satin-transition-active') ? new Node() : null,
+  })
+  doc.activeElement = null
+  root.dispatchEvent(new Event('focusout'))
+  viewport.height = 797
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(0)
+  expect(motions).toEqual([0])
+  moving = false
+  stop()
+  dispose()
+})
+
+it('forgets a transient taller window once editing ends, so no phantom keyboard strands the field', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 378,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: field as Node | null,
+    compatMode: 'CSS1Compat',
+    documentElement: { clientWidth: 382, clientHeight: 678 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  expect(currentKeyboardHeight()).toBe(300)
+  // Mid-fold, WebKit reports a taller window for a moment while the field is still focused.
+  page.innerHeight = 781
+  page.dispatchEvent(new Event('scroll'))
+  page.innerHeight = 678
+  // Editing ends and the keyboard leaves: the visual viewport fills the window again.
+  doc.activeElement = null
+  root.dispatchEvent(new Event('focusout'))
+  viewport.height = 678
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(0)
+  dispose()
+})
+
+it('drops a keyboard the window no longer has room for when the page comes back from hidden', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 382,
+    height: 378,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 382,
+    innerHeight: 678,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: field as Node | null,
+    compatMode: 'CSS1Compat',
+    visibilityState: 'visible',
+    documentElement: { clientWidth: 382, clientHeight: 678 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  expect(currentKeyboardHeight()).toBe(300)
+  // Backgrounded with the keyboard up; the window changes size while hidden (another posture).
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  page.innerHeight = 600
+  doc.documentElement.clientHeight = 600
+  viewport.height = 600
+  // Back in front, the field still focused and no keyboard on screen: viewport fit must be chosen
+  // for the new window, not the layout height kept for the keyboard before it hid.
+  doc.visibilityState = 'visible'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  expect(currentKeyboardHeight()).toBe(0)
+  expect(readKeyboardLayoutHeight(382, 600)).toBe(600)
+  dispose()
+})
+
+it('keyboard up, hidden, shown, window unchanged: keeps the keyboard iOS is bringing back', () => {
+  const root = new Node(),
+    surface = new Node(),
+    field = new Node()
+  field.surface = surface
+  const viewport = Object.assign(new EventTarget(), {
+    width: 390,
+    height: 428,
+    offsetTop: 0,
+    scale: 1,
+  })
+  const page = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: 390,
+    innerHeight: 797,
+    scrollX: 0,
+    scrollY: 0,
+  })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: field as Node | null,
+    compatMode: 'CSS1Compat',
+    visibilityState: 'visible',
+    documentElement: { clientWidth: 390, clientHeight: 797 },
+  })
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('HTMLInputElement', Node)
+  vi.stubGlobal('HTMLTextAreaElement', class extends Node {})
+  vi.stubGlobal('Element', Node)
+  vi.stubGlobal('getComputedStyle', () => ({ paddingBottom: '0px' }))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(0)
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
+  const heights: number[] = []
+  const stop = subscribeKeyboardMetrics(() => heights.push(currentKeyboardHeight()))
+  expect(currentKeyboardHeight()).toBe(369)
+  doc.visibilityState = 'hidden'
+  // The app switcher reports its own window size to the hidden page.
+  page.innerWidth = 260
+  page.innerHeight = 560
+  doc.dispatchEvent(new Event('visibilitychange'))
+  page.innerWidth = 390
+  page.innerHeight = 797
+  // Measured on the iPhone 16e: visible first with the hidden page's viewport (404 of 797),
+  // then the viewport full (797) 36 ms later, then the restored keyboard (428) about 100 ms in.
+  viewport.height = 404
+  doc.visibilityState = 'visible'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  expect(currentKeyboardHeight()).toBe(369)
+  vi.advanceTimersByTime(36)
+  viewport.height = 797
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(369)
+  vi.advanceTimersByTime(66)
+  page.innerHeight = 639
+  viewport.height = 428
+  viewport.dispatchEvent(new Event('resize'))
+  page.innerHeight = 797
+  vi.advanceTimersByTime(18)
+  viewport.height = 428
+  viewport.dispatchEvent(new Event('resize'))
+  vi.advanceTimersByTime(1000)
+  expect(currentKeyboardHeight()).toBe(369)
+  expect(heights).not.toContain(0)
+  // On the phone WebKit can report the full viewport before visibilitychange fires.
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  doc.visibilityState = 'visible'
+  viewport.height = 797
+  page.dispatchEvent(new Event('resize'))
+  viewport.dispatchEvent(new Event('resize'))
+  expect(currentKeyboardHeight()).toBe(369)
+  doc.dispatchEvent(new Event('visibilitychange'))
+  vi.advanceTimersByTime(100)
+  viewport.height = 428
+  viewport.dispatchEvent(new Event('resize'))
+  vi.advanceTimersByTime(1000)
+  expect(currentKeyboardHeight()).toBe(369)
+  expect(heights).not.toContain(0)
+  // A keyboard that does not come back is dropped once the grace ends.
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  viewport.height = 797
+  doc.visibilityState = 'visible'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  expect(currentKeyboardHeight()).toBe(369)
+  vi.advanceTimersByTime(600)
+  expect(currentKeyboardHeight()).toBe(0)
+  stop()
+  dispose()
+})

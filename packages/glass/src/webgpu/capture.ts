@@ -534,6 +534,10 @@ export type TiledRasterOptions = {
     bytes: Uint8ClampedArray | undefined,
     padTop: number,
   ) => void
+  /** Optional inter-tile yield hook for background captures. Invoked before each tile (including
+   * tile 0, separating measure/decode from raster) and returns `false` if the capture was aborted
+   * or preempted while yielded. */
+  yieldTile?: () => Promise<boolean>
 }
 
 export type TiledRasterResult = {
@@ -544,6 +548,7 @@ export type TiledRasterResult = {
   missingPhotos: readonly string[]
   omittedImages: ReadonlySet<string>
   unjudgedImages: ReadonlySet<string>
+  aborted?: boolean
 }
 
 function tileContext2d(
@@ -765,6 +770,7 @@ export async function rasterProductionSourceTiles(
     readback,
     destination,
     onTile,
+    yieldTile,
   } = options
   const started = glassNow()
   const pixelWidth = texelCount(width, resolution)
@@ -823,18 +829,29 @@ export async function rasterProductionSourceTiles(
   let retryFramesLeft = 3
   const tileMs: number[] = []
 
+  let aborted = false
   try {
     if (tiles.length && pixelWidth > 0 && pixelHeight > 0) {
       const neededHeight = Math.max(...tileGeometries.map(g => g.drawRows))
-      const scratchCtx = tileContext2d(scratch, pixelWidth, neededHeight, maxScratchHeight)
+      let lazyScratchCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | undefined
       const destCtx = destination
         ? (destination.getContext('2d', CAPTURE_CONTEXT) as CanvasRenderingContext2D | null)
         : null
       const verifiesDestination = !!destCtx
-      const verifyCtx = destCtx ?? scratchCtx
-      const canReadback = readback && typeof scratchCtx.getImageData === 'function'
 
       for (let tileIndex = 0; tileIndex < tiles.length; tileIndex++) {
+        if (yieldTile && !(await yieldTile())) {
+          aborted = true
+          break
+        }
+        const scratchCtx = (lazyScratchCtx ??= tileContext2d(
+          scratch,
+          pixelWidth,
+          neededHeight,
+          maxScratchHeight,
+        ))
+        const verifyCtx = destCtx ?? scratchCtx
+        const canReadback = readback && typeof scratchCtx.getImageData === 'function'
         const tileStarted = glassNow()
         const tile = tiles[tileIndex]!
         const { drawRow, padTop, drawRows } = tileGeometries[tileIndex]!
@@ -914,6 +931,19 @@ export async function rasterProductionSourceTiles(
     }
   } finally {
     for (const bg of referenceBackgrounds.values()) releaseCaptureCanvas(bg)
+  }
+
+  if (aborted) {
+    return {
+      width: pixelWidth,
+      height: pixelHeight,
+      bands: [],
+      incomplete: false,
+      missingPhotos: [],
+      omittedImages: new Set(),
+      unjudgedImages: new Set(),
+      aborted: true,
+    }
   }
 
   glassTiming('capture-draw', glassNow() - drawMs)

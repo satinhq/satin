@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { installAppearanceStore } from './appearanceStore.ts'
+import { deferGlassAppearance } from './appearance.ts'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -17,6 +18,114 @@ it('publishes a visible change immediately while protecting the pre-hide resume 
   state.expectAppearance(true)
   state.show()
   expect(visible).toEqual([false, true])
+})
+
+const glassAttribute = (state: ReturnType<typeof fixture>) =>
+  (state.page.documentElement.dataset as Record<string, string>).satinGlassAppearance
+
+it('GPU glass never draws a visible change that the page hides within the pre-hide window', () => {
+  const state = fixture(null, true)
+  state.store.setGlassDeferred(true)
+  const glass: boolean[] = []
+  state.store.subscribe(() => glass.push(state.store.getSnapshot().glassDark))
+  // WebKit reported light 35 ms before hiding on the phone; the page takes it at once.
+  state.change(false)
+  state.expectAppearance(false)
+  expect(state.store.getSnapshot().glassDark).toBe(true)
+  expect(glassAttribute(state)).toBe('dark')
+  state.advance(35)
+  state.hide()
+  state.change(true)
+  state.show()
+  state.advance(2000)
+  expect(glass.every(dark => dark)).toBe(true)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: true, glassDark: true })
+  expect(glassAttribute(state)).toBe('dark')
+})
+
+it('GPU glass and its glass attribute take a visible change once it outlasts the pre-hide window', () => {
+  const state = fixture(null, true)
+  state.store.setGlassDeferred(true)
+  state.change(false)
+  state.advance(749)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: true })
+  expect(glassAttribute(state)).toBe('dark')
+  state.advance(1)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+  expect(glassAttribute(state)).toBe('light')
+})
+
+it('CSS glass follows the page at once', () => {
+  const state = fixture(null, true)
+  expect(glassAttribute(state)).toBe('dark')
+  state.change(false)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+  expect(glassAttribute(state)).toBe('light')
+  state.advance(750)
+  // GPU glass arriving mid-change keeps what the glass already shows: no flip back to the old one.
+  state.change(true)
+  const glass: boolean[] = []
+  const stop = state.store.subscribe(() => glass.push(state.store.getSnapshot().glassDark))
+  state.store.setGlassDeferred(true)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: true, glassDark: true })
+  state.advance(750)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: true, glassDark: true })
+  expect(glass).not.toContain(false)
+  stop()
+  // Once deferred, a later change waits again; leaving GPU glass follows the page at once.
+  state.change(false)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: true })
+  state.store.setGlassDeferred(false)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+})
+
+it('glass waits while any GPU glass owner presents, whichever owner announced last', () => {
+  const state = fixture(null, true)
+  deferGlassAppearance('gpu-root', true)
+  deferGlassAppearance('css-root', false)
+  state.change(false)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: true })
+  deferGlassAppearance('gpu-root', false)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+})
+
+it('glass follows an explicit scene scheme at once, and its clearing while a change is pending', () => {
+  const state = fixture(null, true)
+  state.store.setGlassDeferred(true)
+  state.change(false)
+  state.store.setPreferredColorScheme('light')
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+  // Cleared inside the window: glass returns to the settled system appearance until it settles.
+  state.store.setPreferredColorScheme('system')
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: true })
+  expect(glassAttribute(state)).toBe('dark')
+  state.advance(750)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+  expect(glassAttribute(state)).toBe('light')
+})
+
+it('two flips inside the pre-hide window never reach GPU glass', () => {
+  const state = fixture(null, true)
+  state.store.setGlassDeferred(true)
+  const glass: boolean[] = []
+  state.store.subscribe(() => glass.push(state.store.getSnapshot().glassDark))
+  state.change(false)
+  state.advance(300)
+  state.change(true)
+  state.advance(2000)
+  expect(glass.every(dark => dark)).toBe(true)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: true, glassDark: true })
+})
+
+it('a restored session starts glass in the restored appearance', () => {
+  const state = fixture('light', true)
+  state.store.setGlassDeferred(true)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: false, glassDark: false })
+  expect(glassAttribute(state)).toBe('light')
+  // The held resume confirms the dark trait after its guard; glass takes it with the page.
+  state.advance(2000)
+  expect(state.store.getSnapshot()).toMatchObject({ dark: true, glassDark: true })
+  expect(glassAttribute(state)).toBe('dark')
 })
 
 function fixture(
@@ -83,7 +192,7 @@ function fixture(
     if (notify) media.dispatchEvent(new Event('change'))
   }
   const expectAppearance = (dark: boolean) => {
-    expect(store.getSnapshot()).toEqual({ dark, pending: false })
+    expect(store.getSnapshot()).toMatchObject({ dark, pending: false })
     expect(page.documentElement.dataset).toMatchObject({
       satinAppearance: dark ? 'dark' : 'light',
       satinAppearancePending: 'false',

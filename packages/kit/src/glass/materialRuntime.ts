@@ -11,6 +11,7 @@ import {
 } from './errors.ts'
 import { GLASS_READINESS_BUDGET_MS, VisibleDeadline } from './visibleDeadline.ts'
 import { recordGraphicsEvent } from '../graphicsProbe.ts'
+import { deferGlassAppearance } from '../app/appearance.ts'
 
 type Runtime = ProductionGlassRuntime | FallbackGlassRuntime
 let ownerSequence = 0
@@ -83,6 +84,7 @@ export class GlassMaterialRuntime {
     document.documentElement.dataset.satinGlassRenderer = this.fallback
       ? (this.active as FallbackGlassRuntime).renderer
       : 'webgpu'
+    deferGlassAppearance(this.token, !this.fallback)
   }
   private mask() {
     document.documentElement.dataset.satinMaterialRecovery = this.token
@@ -265,5 +267,6 @@ export class GlassMaterialRuntime {
     this.active?.dispose(this.activeOptions)
     this.unmask()
     if (announcer === this.token) delete document.documentElement.dataset.satinGlassRenderer
+    deferGlassAppearance(this.token, false)
   }
 }

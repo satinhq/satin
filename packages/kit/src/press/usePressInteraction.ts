@@ -1,11 +1,14 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   startTransition,
   type KeyboardEvent,
-  type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import {
   armPointerClickSuppression,
   beginKeyboardActivation,
@@ -18,22 +21,34 @@ import {
   transitionRowFeedback,
   type RowFeedbackState,
   type RowFeedbackEvent,
-  beginPointerPress,
-  cancelPointerPress,
-  movePointerPress,
-  updatePointerPressBounds,
-  releasePointerPress,
-  type PointerPressSession,
   type PressState,
 } from './stateMachine.ts'
 import { ROW_HIGHLIGHT_DELAY_MS, PRESSABLE_RETENTION_OFFSET_PX } from './tokens.ts'
-import { registerPointerPressCancellation } from './gestureArbitration.ts'
 import { afterPressFrame } from './afterPressFrame.ts'
+import { onPressTouchDown } from './session/dispatcher.ts'
+import {
+  beginPressSession,
+  clearPress,
+  declarePressTarget,
+  pressSessionFor,
+  type LivePressSession,
+} from './session/registry.ts'
+import type { PressTransition } from './session/pressSession.ts'
 
 const PRESS_KEYS = new Set<PressKey>(['Enter', ' '])
 const CLICK_SESSION_TIMEOUT_MS = 1_000
 
-/** Shared contact feedback. Native inputs keep their own browser activation. */
+const epochNow = () => performance.timeOrigin + performance.now()
+
+/**
+ * Shared contact feedback. Native inputs keep their own browser activation.
+ *
+ * A pointer press is a view of the touch's press session (one owner per touch, from touch-down to
+ * its end): the control declares itself and its retention to the session registry, and its
+ * pressed state, activation and row highlight follow the session's transitions. The session owns
+ * the clock, the retention, the claims and the end; this view keeps none of its own. Keyboard and
+ * click activation do not go through a session.
+ */
 export function usePressInteraction<T extends HTMLButtonElement | HTMLInputElement>({
   disabled = false,
   feedback = 'opacity',
@@ -51,19 +66,25 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
 }) {
   const [pressState, setRenderedPressState] = useState<PressState>('idle')
   const [pressTransition, setPressTransition] = useState<'instant' | 'return' | 'cancel'>('instant')
+  /** How far past its bounds a finger keeps the press: buttons 69 px, rows none. */
+  const retention = feedback === 'row' ? 0 : PRESSABLE_RETENTION_OFFSET_PX
   const [rowFeedback, setRowFeedback] = useState<RowFeedbackState>('idle')
   const rowFeedbackRef = useRef<RowFeedbackState>('idle')
   const rowDelayRef = useRef<number | undefined>(undefined)
+  const rowFrameRef = useRef<number | undefined>(undefined)
   const elementRef = useRef<T | null>(null)
   const pressStateRef = useRef<PressState>('idle')
-  const pointerSessionRef = useRef<PointerPressSession | undefined>(undefined)
-  const pointerCancellationCleanupRef = useRef<(() => void) | undefined>(undefined)
+  /** The touch this control is a view of, while it is down and unclaimed. */
+  const sessionRef = useRef<{ session: LivePressSession; unsubscribe: () => void } | undefined>(
+    undefined,
+  )
   const keyboardSessionRef = useRef<KeyboardActivationSession | undefined>(undefined)
   const keyboardCleanupRef = useRef<number | undefined>(undefined)
   const prefetchControllerRef = useRef<AbortController | undefined>(undefined)
   const prefetchRef = useRef(prefetch)
   const onPressRef = useRef(onPress)
   const onPressStateChangeRef = useRef(onPressStateChange)
+  const disabledRef = useRef(disabled)
 
   useEffect(() => {
     prefetchRef.current = prefetch
@@ -121,44 +142,232 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
   }
 
   const clearRowDelay = () => {
-    if (rowDelayRef.current === undefined) return
-    window.clearTimeout(rowDelayRef.current)
+    if (rowDelayRef.current !== undefined) window.clearTimeout(rowDelayRef.current)
+    if (rowFrameRef.current !== undefined) window.cancelAnimationFrame(rowFrameRef.current)
     rowDelayRef.current = undefined
+    rowFrameRef.current = undefined
   }
 
-  const updateRowFeedback = (event: RowFeedbackEvent) => {
+  /**
+   * The row highlight: a row lights `ROW_HIGHLIGHT_DELAY_MS` after `from` (the touch-down's own
+   * time, on the session clock) unless the touch was claimed or ended first.
+   *
+   * The timer only asks for the next animation frame, and the highlight is written there. WebKit
+   * hands the page a lift 10-25 ms after the finger left, so a tap lifted just before the delay is
+   * often still waiting when the timer fires. A lift handled before that frame cancels the
+   * highlight, which is then never painted. The write is committed synchronously inside the frame
+   * callback (React would otherwise commit it in a later task, after the frame has painted), so a
+   * highlight that stands is painted in that frame.
+   */
+  const updateRowFeedback = (event: RowFeedbackEvent, from?: number) => {
     if (feedback !== 'row') return
     clearRowDelay()
     rowFeedbackRef.current = transitionRowFeedback(rowFeedbackRef.current, event)
     setRowFeedback(rowFeedbackRef.current)
     if (event === 'down') {
+      const delay =
+        from === undefined ? ROW_HIGHLIGHT_DELAY_MS : from + ROW_HIGHLIGHT_DELAY_MS - epochNow()
       rowDelayRef.current = window.setTimeout(
-        () => updateRowFeedback('hold'),
-        ROW_HIGHLIGHT_DELAY_MS,
+        () => {
+          rowDelayRef.current = undefined
+          rowFrameRef.current = window.requestAnimationFrame(() => {
+            rowFrameRef.current = undefined
+            flushSync(() => updateRowFeedback('hold'))
+          })
+        },
+        Math.max(0, delay),
       )
     }
   }
 
-  const clearPointerSession = (element = elementRef.current) => {
+  /** This view lets go of its session (it ended, it was claimed, or the control left it). */
+  const leaveSession = () => {
+    const current = sessionRef.current
+    if (!current) return undefined
+    sessionRef.current = undefined
+    current.unsubscribe()
+    const element = elementRef.current
+    if (element?.hasPointerCapture(current.session.pointerId))
+      element.releasePointerCapture(current.session.pointerId)
+    return current.session
+  }
+
+  /** The press ends without activating: a claim, a browser cancel, a clear. */
+  const cancelPress = (pointerId: number) => {
     cancelPrefetch()
-    const session = pointerSessionRef.current
-    // A native input's browser click must retire with its cancelled contact.
-    // Buttons already own activation; leave their receipt path unchanged.
-    if (nativeActivation && session) {
-      armPointerClickSuppression(performance.now(), session.pointerId)
-    }
-    if (session || rowFeedbackRef.current === 'pending' || rowFeedbackRef.current === 'pressed') {
-      updateRowFeedback('cancel')
-    }
-    pointerSessionRef.current = undefined
-    pointerCancellationCleanupRef.current?.()
-    pointerCancellationCleanupRef.current = undefined
-    if (session && element?.hasPointerCapture(session.pointerId)) {
-      element.releasePointerCapture(session.pointerId)
-    }
-    renderPressState(cancelPointerPress().state)
+    // The click WebKit synthesizes after a cancelled contact must not activate anything.
+    armPointerClickSuppression(performance.now(), pointerId)
+    updateRowFeedback('cancel')
+    renderPressState('idle')
     setPressTransition('cancel')
   }
+
+  /**
+   * A lift's activation, waiting for the lift's own listener: the session decides the lift, then
+   * this control acts in a later listener of the same event. The glass's release (another view)
+   * reaches the renderer before the app's action and its render start, as it did when the action
+   * ran in React's bubble-phase handler.
+   */
+  const liftRef = useRef<
+    { decided: boolean; fire: boolean; stop: () => void; timer: number | undefined } | undefined
+  >(undefined)
+  const dropLift = () => {
+    const lift = liftRef.current
+    if (!lift) return undefined
+    liftRef.current = undefined
+    lift.stop()
+    if (lift.timer !== undefined) window.clearTimeout(lift.timer)
+    return lift
+  }
+  const activateLift = () => {
+    const lift = dropLift()
+    if (!lift) return
+    if (lift.fire) acceptPrefetch()
+    else cancelPrefetch()
+    updateRowFeedback(lift.fire ? 'release' : 'cancel')
+    renderPressState('idle')
+    if (lift.fire && !nativeActivation) onPressRef.current?.()
+  }
+  const activateLiftRef = useRef(activateLift)
+
+  const hear = (transition: PressTransition) => {
+    const session = sessionRef.current?.session
+    if (!session) return
+    switch (transition.type) {
+      case 'deactivate':
+        cancelPrefetch()
+        updateRowFeedback('cancel')
+        renderPressState('deactivated')
+        return
+      case 'reactivate':
+        if (rowFeedbackRef.current === 'idle') updateRowFeedback('down', transition.at)
+        renderPressState('pressed')
+        return
+      case 'claim':
+        // Every claim ends the control's press (a scroll, a swipe, a menu's hold, navigation).
+        leaveSession()
+        dropLift()
+        cancelPress(session.pointerId)
+        return
+      case 'end': {
+        leaveSession()
+        if (transition.cause !== 'up') {
+          dropLift()
+          cancelPress(session.pointerId)
+          return
+        }
+        // Arm the shared receipt for accepted AND rejected releases: WebKit's synthesized click
+        // follows either, and after a navigation unmount it can retarget to a different
+        // Pressable entirely. A native input's own click is its activation.
+        if (!nativeActivation || !transition.fire)
+          armPointerClickSuppression(performance.now(), session.pointerId)
+        // The highlight lights the delay after the down's own time, but the lift is handled late
+        // (WebKit delivers it 10-25 ms after the finger left). A lift that came, by its own time,
+        // before the delay is a tap that never lit: the highlight the timer showed while the lift
+        // waited goes out at once, with no release fade.
+        if (transition.at < session.state().downAt + ROW_HIGHLIGHT_DELAY_MS)
+          updateRowFeedback('cancel')
+        const lift = liftRef.current
+        if (!lift) {
+          activateLiftRef.current()
+          return
+        }
+        lift.decided = true
+        lift.fire = transition.fire
+        // The lift's own listener acts; a lift whose dispatch stopped before it acts a task later.
+        lift.timer = window.setTimeout(() => activateLiftRef.current(), 0)
+        return
+      }
+      // `press` came before this view subscribed; `move` changes nothing here.
+    }
+  }
+  const hearRef = useRef(hear)
+
+  /**
+   * The touch this control took at touch-down, until its own pointerdown handler confirms it. The
+   * dispatcher offers the touch before any element handler, so the session (its clock, a glass
+   * around the control, claims) starts at once; the control becomes a view of it only when the
+   * touch-down reaches its own handler. A descendant that stops the touch-down's propagation (a
+   * button inside a row) keeps the row from pressing, as it would with any handler.
+   */
+  const reservedRef = useRef<{ event: PointerEvent; session: LivePressSession } | undefined>(
+    undefined,
+  )
+
+  /** A touch-down on the control or inside it, before any element handler (the dispatcher). */
+  const touchDown = (event: PointerEvent) => {
+    const element = elementRef.current
+    reservedRef.current = undefined
+    if (!element || disabledRef.current || sessionRef.current) return
+    // Join the session a glass around this control started for the touch, if it did.
+    const session =
+      beginPressSession(event, { target: element, control: element, retention }) ??
+      pressSessionFor(event)
+    // A control inside this one owns the touch (nested pressables: the innermost presses).
+    if (!session || session.control !== element) return
+    reservedRef.current = { event, session }
+  }
+  const touchDownRef = useRef(touchDown)
+
+  /** The touch-down reached this control's own handler: it presses. */
+  const handlePointerDown = (event: ReactPointerEvent<T>) => {
+    const reserved = reservedRef.current
+    if (!reserved || reserved.event !== event.nativeEvent) return
+    reservedRef.current = undefined
+    const element = elementRef.current
+    const { session } = reserved
+    const state = session.state()
+    // Claimed or ended before it got here (an open swipe row claims at its own touch-down).
+    if (!element || state.claim || state.end || sessionRef.current) return
+    const unsubscribe = session.subscribe((transition, _state) => hearRef.current(transition))
+    sessionRef.current = { session, unsubscribe }
+    // A decided lift still waiting for its task (its dispatch stopped before this control's
+    // listener) acts now, before this touch takes the control.
+    if (liftRef.current?.decided) activateLiftRef.current()
+    else dropLift()
+    // After the registry's own lift listeners (they were added when the session began).
+    const document = element.ownerDocument
+    const onLift = () => {
+      if (liftRef.current?.decided) activateLiftRef.current()
+    }
+    for (const type of ['pointerup', 'touchend'])
+      document.addEventListener(type, onLift, { capture: true, passive: true })
+    liftRef.current = {
+      decided: false,
+      fire: false,
+      timer: undefined,
+      stop: () => {
+        for (const type of ['pointerup', 'touchend'])
+          document.removeEventListener(type, onLift, { capture: true })
+      },
+    }
+    // Direct-manipulation pointers receive implicit capture. Asking WebKit
+    // for a second explicit capture can keep a control's recognizer alive
+    // after a ScrollSurface has won the pan; mouse input still needs it.
+    if (event.pointerType === 'mouse') element.setPointerCapture(event.pointerId)
+    updateRowFeedback('down', state.downAt)
+    renderPressState(state.phase === 'deactivated' ? 'deactivated' : 'pressed')
+    beginPrefetchAfterPressFrame()
+  }
+
+  // The handlers the session and the dispatcher call see this render's props and state.
+  useLayoutEffect(() => {
+    disabledRef.current = disabled
+    activateLiftRef.current = activateLift
+    hearRef.current = hear
+    touchDownRef.current = touchDown
+  })
+
+  useLayoutEffect(() => {
+    const element = elementRef.current
+    if (!element) return
+    const undeclare = declarePressTarget(element, retention)
+    const stop = onPressTouchDown(element, event => touchDownRef.current(event))
+    return () => {
+      stop()
+      undeclare()
+    }
+  }, [retention])
 
   const clearKeyboardSession = () => {
     keyboardSessionRef.current = undefined
@@ -180,91 +389,9 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     }, CLICK_SESSION_TIMEOUT_MS)
   }
 
-  const handlePointerDown = (event: PointerEvent<T>) => {
-    if (disabled || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) {
-      return
-    }
-    if (pointerSessionRef.current) return
-
-    const element = event.currentTarget
-    const bounds = element.getBoundingClientRect()
-    pointerSessionRef.current = beginPointerPress(event.pointerId, bounds)
-    pointerCancellationCleanupRef.current = registerPointerPressCancellation(
-      event.pointerId,
-      () => {
-        if (pointerSessionRef.current?.pointerId !== event.pointerId) return
-        armPointerClickSuppression(performance.now(), event.pointerId)
-        clearPointerSession(element)
-      },
-    )
-    // Direct-manipulation pointers receive implicit capture. Asking WebKit
-    // for a second explicit capture can keep a control's recognizer alive
-    // after a ScrollSurface has won the pan; mouse input still needs it.
-    if (event.pointerType === 'mouse') element.setPointerCapture(event.pointerId)
-    updateRowFeedback('down')
-    renderPressState('pressed')
-    beginPrefetchAfterPressFrame()
-  }
-
-  const handlePointerMove = (event: PointerEvent<T>) => {
-    const session = pointerSessionRef.current
-    if (!session || session.pointerId !== event.pointerId) return
-
-    const nextSession = movePointerPress(
-      updatePointerPressBounds(session, event.currentTarget.getBoundingClientRect()),
-      { x: event.clientX, y: event.clientY },
-      feedback === 'row' ? 0 : PRESSABLE_RETENTION_OFFSET_PX,
-    )
-    pointerSessionRef.current = nextSession
-    if (nextSession.state === 'deactivated') {
-      cancelPrefetch()
-      updateRowFeedback('cancel')
-    } else if (rowFeedbackRef.current === 'idle') updateRowFeedback('down')
-    renderPressState(nextSession.state)
-  }
-
-  const handlePointerUp = (event: PointerEvent<T>) => {
-    const session = pointerSessionRef.current
-    if (!session || session.pointerId !== event.pointerId) {
-      if (!event.isPrimary) armPointerClickSuppression(performance.now(), event.pointerId)
-      return
-    }
-
-    const finalSession = movePointerPress(
-      updatePointerPressBounds(session, event.currentTarget.getBoundingClientRect()),
-      { x: event.clientX, y: event.clientY },
-      feedback === 'row' ? 0 : PRESSABLE_RETENTION_OFFSET_PX,
-    )
-    const release = releasePointerPress(finalSession)
-    if (release.fire) acceptPrefetch()
-    else cancelPrefetch()
-    pointerSessionRef.current = undefined
-    pointerCancellationCleanupRef.current?.()
-    pointerCancellationCleanupRef.current = undefined
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    updateRowFeedback(release.fire ? 'release' : 'cancel')
-    renderPressState(release.state)
-    // Arm the shared receipt for accepted AND rejected releases: WebKit's
-    // synthesized click follows either, and after a navigation unmount it
-    // can retarget to a different Pressable entirely.
-    if (!nativeActivation || !release.fire) {
-      armPointerClickSuppression(performance.now(), event.pointerId)
-    }
-    if (release.fire && !nativeActivation) onPressRef.current?.()
-  }
-
-  const handlePointerCancel = (event: PointerEvent<T>) => {
-    const session = pointerSessionRef.current
-    if (!session || session.pointerId !== event.pointerId) return
-    clearPointerSession(event.currentTarget)
-  }
-
-  const handleLostPointerCapture = (event: PointerEvent<T>) => {
-    if (pointerSessionRef.current?.pointerId === event.pointerId) {
-      clearPointerSession()
-    }
+  /** A second finger's lift: its synthesized click must not activate the control. */
+  const handlePointerUp = (event: ReactPointerEvent<T>) => {
+    if (!event.isPrimary) armPointerClickSuppression(performance.now(), event.pointerId)
   }
 
   const handleKeyDown = (event: KeyboardEvent<T>) => {
@@ -292,8 +419,12 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     scheduleKeyboardSessionCleanup(result.session)
   }
 
-  const handleClick = () => {
+  const handleClick = (event: ReactMouseEvent<T>) => {
     if (disabled) return
+    // A click on content the control renders through a portal (a popover, a sheet) reaches it
+    // through React's tree, not the page's: that content is not part of the control, so it does
+    // not activate it, as a touch there does not press it.
+    if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return
     const keyboardClick = resolveClickActivation(keyboardSessionRef.current)
     keyboardSessionRef.current = keyboardClick.session
     if (!keyboardClick.fire) {
@@ -310,7 +441,7 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     const hadKeyboardSession = !!keyboardSessionRef.current
     if (hadKeyboardSession) cancelPrefetch()
     clearKeyboardSession()
-    if (!pointerSessionRef.current) {
+    if (!sessionRef.current) {
       // Pointer activation can blur while its release animation is still visible.
       if (hadKeyboardSession) updateRowFeedback('cancel')
       renderPressState('idle')
@@ -320,20 +451,22 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
   useEffect(() => {
     if (!disabled) return
     clearKeyboardSession()
-    clearPointerSession()
+    // A control disabled without a `disabled` attribute (a covered screen's file picker) ends
+    // its touch as the attribute would.
+    const session = sessionRef.current?.session
+    if (session) clearPress(session.pointerId, 'disabled')
   }, [disabled])
 
   useEffect(
     () => () => {
+      dropLift()
       cancelPrefetch()
       clearKeyboardSession()
       clearRowDelay()
-      const session = pointerSessionRef.current
-      pointerCancellationCleanupRef.current?.()
-      pointerCancellationCleanupRef.current = undefined
-      if (session && elementRef.current?.hasPointerCapture(session.pointerId)) {
-        elementRef.current.releasePointerCapture(session.pointerId)
-      }
+      // The control left the document under the finger: its touch ends (`detached`), and every
+      // other view of it (its glass) lets go at once.
+      const session = leaveSession()
+      if (session) clearPress(session.pointerId, 'detached')
     },
     [],
   )
@@ -351,10 +484,7 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
       onBlur: handleBlur,
       onKeyDown: handleKeyDown,
       onKeyUp: handleKeyUp,
-      onLostPointerCapture: handleLostPointerCapture,
-      onPointerCancel: handlePointerCancel,
       onPointerDown: handlePointerDown,
-      onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
     },
     onClick: handleClick,

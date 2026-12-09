@@ -11,11 +11,11 @@ import {
   type ReactNode,
 } from 'react'
 import { Pressable, type PressableProps } from '../press/Pressable.tsx'
-import { useDarkAppearance } from '../app/appearance.ts'
+import { useGlassDarkAppearance } from '../app/appearance.ts'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { glassPressHighlight } from './pressHighlight.ts'
-import { GlassContact, type GlassContactPhase } from './glassContact.ts'
-import { onGlassTouchDown } from './pressDispatcher.ts'
+import { GlassContact, glassRegionClock, type GlassContactPhase } from './glassContact.ts'
+import { onPressTouchDown } from '../press/session/dispatcher.ts'
 import { GLASS_BACK_SWIPE, type GlassPressKind } from './contactPhysics.ts'
 import { nearestSegment } from './lens/scopeSegments.ts'
 import {
@@ -138,22 +138,26 @@ export function GlassEffect({
   const sendContact = useRef<
     (phase: GlassContactPhase, epoch: number, x?: number, y?: number) => void
   >(() => {})
+  /** The renderer region the glass draws in now (the shared toolbar material's, when slot-owned). */
+  const contactRegion = useRef<() => string>(() => id)
   const contact = useRef<GlassContact | undefined>(undefined)
   contact.current ??= new GlassContact({
     send: (phase, point, epoch) => sendContact.current(phase, epoch, point?.x, point?.y),
     yieldsTo: owner => owner !== 'back-swipe' || !yieldsBackSwipeRef.current,
+    region: () => contactRegion.current(),
   })
   const touchDown = useRef<(event: PointerEvent) => void>(() => {})
   useLayoutEffect(() => {
     const host = element.current
     if (!host) return
-    return onGlassTouchDown(host, event => touchDown.current(event))
+    return onPressTouchDown(host, event => touchDown.current(event))
   }, [])
   useEffect(() => {
     const current = contact.current
     // Unmounting, or turning non-interactive, clears a held contact at once.
     return () => current?.end('rest')
   }, [glass.material.interactive])
+  useEffect(() => () => glassRegionClock.forget(id), [id])
   const settled = useRef(onEmergeSettled)
   settled.current = onEmergeSettled
   const closing = !!emerge?.closing,
@@ -268,8 +272,8 @@ export function GlassEffect({
     const bounds = (sharedMaterial() ?? element.current)?.getBoundingClientRect()
     return bounds ? { x: x - bounds.left, y: y - bounds.top } : undefined
   }
-  // The press starts in the touch-down dispatcher (pressDispatcher.ts), before the app's own
-  // touch-down handlers and before React commits anything they changed.
+  // The press starts in the touch-down dispatcher (press/session/dispatcher.ts), before the
+  // app's own touch-down handlers and before React commits anything they changed.
   touchDown.current = event => {
     fieldTap.current = undefined
     if (!glass.material.interactive || !element.current) return
@@ -283,7 +287,7 @@ export function GlassEffect({
         'input, textarea, select, [contenteditable], [data-satin-role="text-input"]',
       ) &&
       !ownEditor(element.current, target)
-    if (foreignInput || !contact.current?.down(event, element.current.ownerDocument)) return
+    if (foreignInput || !contact.current?.down(event, element.current)) return
     if (editor) {
       // A text field's glass: its padding and rounded edge belong to the editor, as a native
       // field's whole shape does. The tap focuses it (on release, still a tap).
@@ -291,12 +295,14 @@ export function GlassEffect({
       element.current.setAttribute('data-satin-keep-keyboard', 'true')
     }
   }
-  // `epoch` is the touch's own time (GlassContact's clock): the press curve starts at
-  // touch-down and the hold ends at touch-up, however long the events waited.
+  contactRegion.current = () => sharedMaterial()?.dataset.satinGlassRegionId ?? id
+  // `epoch` is the touch's own time (its press session's clock, through the region clock): the
+  // press curve starts at touch-down and the hold ends at touch-up, however long the events
+  // waited.
   sendContact.current = (phase, epoch, x, y) => {
     if (phase !== 'dragging') highlight(phase, epoch)
     liquid?.regions?.interact({
-      regionId: sharedMaterial()?.dataset.satinGlassRegionId ?? id,
+      regionId: contactRegion.current(),
       phase,
       epoch,
       contact: x !== undefined && y !== undefined ? contactPoint(x, y) : undefined,
@@ -448,7 +454,7 @@ export const GlassButton = forwardRef<
   ref,
 ) {
   const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const darkAppearance = useDarkAppearance()
+  const darkAppearance = useGlassDarkAppearance()
   const [resolvedTint, setResolvedTint] = useState<readonly [number, number, number, number]>()
   useLayoutEffect(() => {
     if (buttonStyle !== 'glassProminent' || props.disabled) {
@@ -675,6 +681,7 @@ export function GlassBackground({
     const yieldsBackSwipe = GLASS_BACK_SWIPE.yieldingKinds.includes('bar')
     const contact = new GlassContact({
       yieldsTo: owner => owner !== 'back-swipe' || !yieldsBackSwipe,
+      region: () => id,
       send: (phase, point, epoch) => {
         if (phase !== 'dragging')
           glassPressHighlight(
@@ -695,9 +702,9 @@ export function GlassBackground({
     const down = (event: PointerEvent) => {
       const disabled =
         button.matches(':disabled') || button.getAttribute('aria-disabled') === 'true'
-      if (!disabled) contact.down(event, button.ownerDocument, button)
+      if (!disabled) contact.down(event, host, button)
     }
-    const stopTouchDown = onGlassTouchDown(button, down)
+    const stopTouchDown = onPressTouchDown(button, down)
     // Like every interactive glass, the button owns a drag that starts on it (no back swipe),
     // unless bar buttons let the back swipe through (GLASS_BACK_SWIPE).
     const ownedDrag = button.dataset.satinHorizontalDrag
@@ -707,6 +714,7 @@ export function GlassBackground({
       if (ownedDrag === undefined) delete button.dataset.satinHorizontalDrag
       else button.dataset.satinHorizontalDrag = ownedDrag
       contact.end('rest')
+      glassRegionClock.forget(id)
     }
   }, [interactive, liquid?.regions, id])
   return (
@@ -792,6 +800,7 @@ function useSelectionThumbContact(
     let lastX = 0
     const contact = new GlassContact({
       yieldsTo: owner => owner !== 'back-swipe',
+      region: () => id,
       send: (phase, point, epoch, end) => {
         const bounds = host.getBoundingClientRect()
         if (point) lastX = point.x - bounds.left
@@ -826,9 +835,10 @@ function useSelectionThumbContact(
     })
     const down = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0) return
-      contact.down(event, host.ownerDocument, host)
+      // The bar is its own control: a disabled bar ends the touch's session.
+      contact.down(event, host, host)
     }
-    const stopTouchDown = onGlassTouchDown(host, down)
+    const stopTouchDown = onPressTouchDown(host, down)
     // The thumb owns a horizontal drag that starts on the bar (no back swipe from it).
     const ownedDrag = host.dataset.satinHorizontalDrag
     host.dataset.satinHorizontalDrag = 'both'
@@ -837,6 +847,7 @@ function useSelectionThumbContact(
       if (ownedDrag === undefined) delete host.dataset.satinHorizontalDrag
       else host.dataset.satinHorizontalDrag = ownedDrag
       contact.end('rest')
+      glassRegionClock.forget(id)
     }
   }, [id, canvas, selection, enabled, liquid?.regions])
 }

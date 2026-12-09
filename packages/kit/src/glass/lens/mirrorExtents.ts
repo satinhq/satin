@@ -317,11 +317,6 @@ const extentOf = ({ width, height, above, below, top }: Extent): MirrorExtent =>
   top,
 })
 
-/** Forget every recorded extent of `host` (text size or appearance changed). */
-export function dropMirrorExtents(host: HTMLElement) {
-  trackers.get(host)?.clear()
-}
-
 type Open = {
   element: Element
   top: number

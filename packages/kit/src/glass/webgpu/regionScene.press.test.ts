@@ -467,3 +467,219 @@ it('applies a live press’s release or move at once, and nothing else', async (
   )!
   expect(state.upAt).toBe(epoch + 60)
 })
+
+it('stops non-control button held frames after highlight plateau and post-lift frames on the 1/512 press stop (no TabMotion tail)', async () => {
+  const button: GlassRegion = {
+    id: 'add',
+    layer,
+    frame: { x: 300, y: 200, width: 44, height: 44 },
+    shape: 'capsule',
+    material: { ...Glass.regular.interactive().material, press: 'button' },
+  }
+  const scene = new RegionScene({} as LayerDevice)
+  await scene.request({
+    type: 'initialize',
+    protocol: GLASS_RENDERER_PROTOCOL,
+    appearance: 'light',
+    reducedMotion: false,
+  })
+  await scene.request({
+    type: 'scene',
+    snapshot: { revision: 1, layers: [layer], regions: [button], scrolls: [] },
+  })
+  const presenter = presenterOf(['add'])
+  ;(scene as unknown as { presenters: Map<string, unknown> }).presenters.set('slot', presenter)
+  const epoch = performance.timeOrigin + performance.now()
+  const contact = { x: 22, y: 22 }
+  await scene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'pressed', epoch, contact },
+  })
+  const F = 1000 / 60
+  let heldDraws = 0
+  let drewAt400 = false
+  for (let frame = 0; frame * F < 1000; frame++) {
+    const at = epoch + frame * F
+    presenter.raster.updateSpec.mockClear()
+    scene.sample(at)
+    const drew = presenter.raster.updateSpec.mock.calls.length > 0
+    if (drew) heldDraws++
+    if (frame * F >= 380 && frame * F <= 440 && drew) drewAt400 = true
+  }
+  // Light BUTTON_LIGHT plateaus at 70 ms and press spring settles ~300 ms: no draws at 400 ms
+  // (old fixed 620 ms highlight rise drew through 620 ms / ~37 frames).
+  expect(drewAt400).toBe(false)
+  expect(heldDraws).toBeLessThanOrEqual(24)
+
+  const upAt = epoch + 1000
+  await scene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'releasing', epoch: upAt, contact },
+  })
+  let releaseDraws = 0
+  for (let frame = 0; frame * F <= 1800; frame++) {
+    const at = upAt + frame * F
+    presenter.raster.updateSpec.mockClear()
+    scene.sample(at)
+    if (presenter.raster.updateSpec.mock.calls.length > 0) releaseDraws++
+  }
+  // Stops around ~61–64 frames (~1050 ms), not ~91 frames (~1520 ms with 1e-4 tail).
+  expect(releaseDraws).toBeGreaterThanOrEqual(55)
+  expect(releaseDraws).toBeLessThanOrEqual(68)
+  // Non-control button never starts TabMotion (checking directly on press and release).
+  const state = (
+    scene as unknown as { motions: Map<string, { motion: { needsFrame: boolean } }> }
+  ).motions.get('add')!
+  await scene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'pressed', epoch: upAt + 2000, contact },
+  })
+  expect(state.motion.needsFrame).toBe(false)
+  await scene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'releasing', epoch: upAt + 2030, contact },
+  })
+  expect(state.motion.needsFrame).toBe(false)
+})
+
+it('finger-lit surface skips whole-shape highlighting, and late-release seam keeps button highlight alive past releaseMs', async () => {
+  // 1. Finger-lit surface held past MenuTouchLight rise (160 ms) and press settle (~300 ms) goes idle
+  //    before the old 620 ms whole-shape highlight window.
+  const card: GlassRegion = {
+    id: 'card',
+    layer,
+    frame: { x: 20, y: 200, width: 200, height: 120 },
+    shape: 'capsule',
+    material: Glass.regular.interactive().material,
+  }
+  const scene = new RegionScene({} as LayerDevice)
+  await scene.request({
+    type: 'initialize',
+    protocol: GLASS_RENDERER_PROTOCOL,
+    appearance: 'light',
+    reducedMotion: false,
+  })
+  await scene.request({
+    type: 'scene',
+    snapshot: { revision: 1, layers: [layer], regions: [card], scrolls: [] },
+  })
+  const presenter = presenterOf(['card'])
+  ;(scene as unknown as { presenters: Map<string, unknown> }).presenters.set('slot', presenter)
+  const epoch = performance.timeOrigin + performance.now()
+  await scene.request({
+    type: 'interaction',
+    interaction: { regionId: 'card', phase: 'pressed', epoch, contact: { x: 50, y: 50 } },
+  })
+  const F = 1000 / 60
+  for (let t = epoch; t <= epoch + 420; t += F) scene.sample(t)
+  presenter.raster.updateSpec.mockClear()
+  scene.sample(epoch + 450)
+  expect(presenter.raster.updateSpec).not.toHaveBeenCalled()
+
+  // 2. Late-release seam extends button highlighting past `upAt + releaseMs + 20` (dark releaseMs = 240).
+  const button: GlassRegion = {
+    id: 'add',
+    layer,
+    frame: { x: 300, y: 200, width: 44, height: 44 },
+    shape: 'capsule',
+    material: { ...Glass.regular.interactive().material, press: 'button' },
+  }
+  const btnScene = new RegionScene({} as LayerDevice)
+  await btnScene.request({
+    type: 'initialize',
+    protocol: GLASS_RENDERER_PROTOCOL,
+    appearance: 'dark',
+    reducedMotion: false,
+  })
+  await btnScene.request({
+    type: 'scene',
+    snapshot: { revision: 1, layers: [layer], regions: [button], scrolls: [] },
+  })
+  const btnPresenter = presenterOf(['add'])
+  ;(btnScene as unknown as { presenters: Map<string, unknown> }).presenters.set('slot', btnPresenter)
+  await btnScene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'pressed', epoch, contact: { x: 22, y: 22 } },
+  })
+  for (let t = epoch; t <= epoch + 600; t += F) btnScene.sample(t)
+  // Deliver release 300 ms late (past dark BUTTON_LIGHT releaseMs 240 + 20 = 260 ms).
+  const upAt = epoch + 600
+  const lateNow = upAt + 300
+  btnScene.sample(lateNow)
+  await btnScene.request({
+    type: 'interaction',
+    interaction: { regionId: 'add', phase: 'releasing', epoch: upAt, contact: { x: 22, y: 22 } },
+  })
+  const state = (
+    btnScene as unknown as {
+      motions: Map<string, { lightSeam?: { highlight?: { at: number; ms: number } } }>
+    }
+  ).motions.get('add')!
+  expect(state.lightSeam?.highlight).toBeDefined()
+  const seamAt = state.lightSeam!.highlight!.at
+  expect(seamAt).toBeGreaterThan(upAt + 260)
+  const highlighting = (
+    btnScene as unknown as { highlighting: (m: unknown, at: number) => boolean }
+  ).highlighting.bind(btnScene)
+  // Past `upAt + releaseMs + 20` (260 ms), ONLY the seam clause keeps highlighting active.
+  expect(highlighting(state, seamAt + 10)).toBe(true)
+})
+
+it('skips the first idle-wake f0->f1 interval when estimating frameIntervalMs, then resumes adapting', async () => {
+  const scene = new RegionScene({} as LayerDevice)
+  await scene.request({
+    type: 'initialize',
+    protocol: GLASS_RENDERER_PROTOCOL,
+    appearance: 'dark',
+    reducedMotion: false,
+  })
+  const intervalOf = () => (scene as unknown as { frameIntervalMs: number }).frameIntervalMs
+  // Steady 60 Hz frames, then a 400 ms idle pause, then an idle-wake 24 ms f0->f1 interval.
+  scene.sample(1000)
+  scene.sample(1016.67)
+  scene.sample(1033.34)
+  const beforeIdle = intervalOf()
+  scene.sample(1433.34) // >= 35.7 ms idle gap arms skipNextIntervalEstimate
+  scene.sample(1457.34) // 24 ms idle-wake f0->f1 interval: MUST be skipped (no EMA jump)
+  expect(intervalOf()).toBeCloseTo(beforeIdle, 6)
+
+  // Subsequent normal 120 Hz frames (8.33 ms) DO adapt frameIntervalMs (flag reset after 1 skip).
+  let t = 1457.34
+  for (let i = 0; i < 20; i++) {
+    t += 1000 / 120
+    scene.sample(t)
+  }
+  expect(intervalOf()).toBeLessThan(12)
+})
+
+it('pins the 1000/28 (~35.7 ms) idle-wake threshold on both sides', async () => {
+  const scene = new RegionScene({} as LayerDevice)
+  await scene.request({
+    type: 'initialize',
+    protocol: GLASS_RENDERER_PROTOCOL,
+    appearance: 'dark',
+    reducedMotion: false,
+  })
+  const intervalOf = () => (scene as unknown as { frameIntervalMs: number }).frameIntervalMs
+
+  // Steady 60 Hz baseline
+  scene.sample(1000)
+  scene.sample(1016.67)
+  scene.sample(1033.34)
+  const baseline = intervalOf()
+
+  // 36 ms gap (just above 1000/28 ≈ 35.71 ms, well below 50 ms): arms skipNextIntervalEstimate
+  // so the immediately following 24 ms f0->f1 interval does NOT move frameIntervalMs.
+  scene.sample(1069.34) // +36 ms
+  expect(intervalOf()).toBeCloseTo(baseline, 6)
+  scene.sample(1093.34) // +24 ms (skipped)
+  expect(intervalOf()).toBeCloseTo(baseline, 6)
+
+  // 34 ms gap (below 1000/28 ≈ 35.71 ms, e.g. a 28-34 ms lift gap): updates EMA directly
+  // and does NOT skip the following 24 ms interval.
+  scene.sample(1127.34) // +34 ms
+  const after34 = intervalOf()
+  expect(after34).toBeGreaterThan(baseline + 1)
+  scene.sample(1151.34) // +24 ms (also integrated, not skipped)
+  expect(intervalOf()).toBeGreaterThan(after34 + 0.4)
+})

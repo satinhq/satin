@@ -63,21 +63,28 @@ function sheet(retain = false) {
 
 it('releases pending GPU admission when the material demotes to CSS fallback', async () => {
   const { layer, motion } = sheet(true)
-  let frame: FrameRequestCallback | undefined
+  let scheduled!: (callback: FrameRequestCallback) => void
+  const frameReady = new Promise<FrameRequestCallback>(resolve => (scheduled = resolve))
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
-    frame = callback
+    scheduled(callback)
     return 1
   })
-  const running = motion.start()
-  const fallback = document.createElement('div')
-  fallback.setAttribute('data-satin-fallback-material', '')
-  layer.firstElementChild!.append(fallback)
-  await new Promise(resolve => setTimeout(resolve, 0))
-  expect(frame).toBeDefined()
-  frame!(performance.now())
-  expect(Number.isFinite(await running)).toBe(true)
-  expect(motion.admitted).toBe(true)
-  motion.dispose()
+  try {
+    const running = motion.start()
+    const fallback = document.createElement('div')
+    fallback.setAttribute('data-satin-fallback-material', '')
+    layer.firstElementChild!.append(fallback)
+    const frame = await Promise.race([
+      frameReady,
+      new Promise<undefined>(resolve => setTimeout(resolve, 0)),
+    ])
+    expect(frame, 'the fallback should request a frame within one macrotask').toBeDefined()
+    frame!(performance.now())
+    expect(Number.isFinite(await running)).toBe(true)
+    expect(motion.admitted).toBe(true)
+  } finally {
+    motion.dispose()
+  }
 })
 
 it('retargets admitted coverage without another content generation or admission wait', () => {

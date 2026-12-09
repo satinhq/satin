@@ -4,7 +4,7 @@ Search by Satin export name. Each entry describes its behavior and limits and li
 
 Generated from package declarations and reviewed behavior metadata. Run `pnpm --filter @satinhq/kit api:write` after building. Signature, export and source changes invalidate this reference; changes to behavior descriptions require review.
 
-Coverage: 952 named exports across 9 declaration entry points. 160 exports have reviewed behavior metadata. 792 type and integration declarations are identified separately in the behavior review inventory. CSS is a stylesheet, not a named export.
+Coverage: 939 named exports across 9 declaration entry points. 160 exports have reviewed behavior metadata. 779 type and integration declarations are identified separately in the behavior review inventory. CSS is a stylesheet, not a named export.
 
 An API description establishes the supported contract. It does not certify pixels, motion, touch or installed-app lifecycle behavior. Experimental entry points remain experimental. An empty Limits cell means there are no limits beyond what the declaration states.
 
@@ -491,7 +491,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`AxisLayoutClass`](../layout/layoutClass.d.ts) |  |  |  |
 | [`bindMenuGestures`](../menu/menuGesture.d.ts) | One pointer owns a menu session, including the trigger-to-panel handoff. Native buttons retain their click/keyboard/assistive activation path. Hosts must declare touch-action:none on these gesture owners, never the document. |  |  |
 | [`BitmapBackdropMode`](../glass/lens/bitmapBackdrop.d.ts) | Measurement fixtures share a decoded bitmap between DOM and GPU sources. |  |  |
-| [`blendMenuFrames`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`BridgeMode`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`ButtonRow`](../list-form/ListForm.d.ts) |  |  |  |
 | [`cancelStackTransition`](../navigation/stack.d.ts) |  |  |  |
@@ -520,7 +519,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`createRouteCodec`](../navigation/routeCodec.d.ts) | Each route is independently versioned so updates keep the deepest valid ancestor. |  |  |
 | [`createSceneRestoration`](../restoration/scene.d.ts) |  |  |  |
 | [`createScreenRegistry`](../navigation/registry.d.ts) |  |  |  |
-| [`createSurfaceClipPath`](../../../glass/dist/renderSpecs.d.ts) |  |  |  |
 | [`decodePushRoute`](../push/routes.d.ts) |  |  |  |
 | [`defineApp`](../app/definition.d.ts) | Validates a full app definition and fills in its defaults. `defineApp` uses it; lab fixtures call it directly. |  | app manifest; app config |
 | [`defineDatabase`](../data/database.d.ts) | Opens the app's local database, stored in IndexedDB. Each collection becomes a property of the result. Bump `version` with a migration whenever the schema changes. Export and import are built in, so offer them to the user. |  | local database; offline storage; IndexedDB |
@@ -603,7 +601,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`GlassMaterial`](../../../glass/dist/regions.d.ts) |  |  |  |
 | [`GlassMaterialDiagnostics`](../glass/context.d.ts) |  |  |  |
 | [`GlassMaterialResponse`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
-| [`GlassOutlinePoint`](../glass/unionOutline.d.ts) | One point in a diagnostic glass outline, in field coordinates. |  |  |
 | [`GlassPresenter`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
 | [`GlassRegion`](../../../glass/dist/regions.d.ts) |  |  |  |
 | [`GlassRendererDiagnostics`](../../../glass/dist/rendererContract.d.ts) |  |  |  |
@@ -622,7 +619,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`glassTokens`](../../../glass/dist/tokens.d.ts) |  |  |  |
 | [`GlassTouchLight`](../../../glass/dist/renderSpecs.d.ts) | A sampled light field, independent of the renderer and of row selection. Coordinates and radius are CSS pixels relative to the surface frame. |  |  |
 | [`GlassUnionFrame`](../../../glass/dist/fieldGeometry.d.ts) | A diagnostic glass union outline and its bounds in field coordinates. |  |  |
-| [`glassUnionOutline`](../glass/unionOutline.d.ts) | Closed contours, including disconnected members. Coordinates use the frame's local CSS pixels. Diagnostic/export operation: never run it in the render loop. Marching triangles avoid ambiguous saddle cells; roots use the shader's field. |  |  |
 | [`GlassVariant`](../../../glass/dist/tokens.d.ts) |  |  |  |
 | [`ICON_GRADIENTS`](../../../glass/dist/lens/theme.d.ts) |  |  |  |
 | [`ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
@@ -650,16 +646,9 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`measureMirrorLayout`](../glass/lens/Scene.d.ts) |  |  |  |
 | [`measureMirrorLayoutRelative`](../glass/lens/Scene.d.ts) | A host whose origin moves on every read (a route inside a running navigation transform) never passes the absolute-origin check. Its own layout is still stable: two consecutive snapshots with identical host-relative geometry are a consistent reading, whatever the origin did. Additive; measureMirrorLayout is unchanged. |  |  |
 | [`Menu`](../glass/Menu.d.ts) |  |  | dropdown menu; more button |
-| [`MENU_BUTTON`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_CADENCE`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_ENVELOPE`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MENU_GESTURE_REST`](../menu/menuGesture.d.ts) |  |  |  |
 | [`MENU_ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
-| [`MENU_MOTION_DURATIONS`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
-| [`MENU_PANEL`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MENU_TAP_FEEDBACK_MS`](../menu/menuGesture.d.ts) |  |  |  |
-| [`menuCadenceDuration`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
-| [`MenuDirection`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`MenuGestureDecision`](../menu/menuGesture.d.ts) |  |  |  |
 | [`MenuGestureFrame`](../../../glass/dist/menuGestureFrame.d.ts) |  |  |  |
 | [`MenuGestureMotion`](../menu/menuGesture.d.ts) |  |  |  |
@@ -672,7 +661,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`menuPanelPull`](../menu/menuGesture.d.ts) | Fit to axis controls plus the held diagonal, with its origin in the panel's resting coordinate space. Over-pull begins outside the panel; the anchored right edge couples vertical stretch to horizontal displacement. |  |  |
 | [`MenuProps`](../glass/menuPresenter.d.ts) | Props for `Menu`. |  |  |
 | [`menuPull`](../../../glass/dist/contactPhysics.d.ts) |  |  |  |
-| [`menuRetargetTime`](../../../glass/dist/lens/menuMotion.d.ts) | Restart an interrupted transition near the current geometry, not at its opposite endpoint. This is an interruption policy, not a native timing fit. |  |  |
 | [`menuReturn`](../../../glass/dist/contactPhysics.d.ts) |  |  |  |
 | [`MenuTriggerProps`](../glass/menuPresenter.d.ts) | The props a custom `Menu` trigger receives. Forward all of them to the element that opens the menu. |  |  |
 | [`MirrorCaptureRange`](../../../glass/dist/lens/mirrorTypes.d.ts) |  |  |  |
@@ -788,7 +776,6 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`SafeAreaMetrics`](../safe-area/useSafeAreaMetrics.d.ts) | The full safe-area and viewport geometry Satin works from, including the diagnostic coordinate spaces installed-app fixtures compare. Apps want only `insets`. |  |  |
 | [`SampledMotion`](../menu/sampledMotion.d.ts) | A document-timeline animation, submitted once per input or state transition. Sampling density controls interpolation error, not the display refresh rate. Keep accelerated properties in separate effects from paint-bound properties. |  |  |
 | [`sampleLiquidShape`](../../../glass/dist/lens/liquidMotion.d.ts) |  |  |  |
-| [`sampleMenuCadence`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`sampleMenuMotion`](../../../glass/dist/lens/menuMotion.d.ts) |  |  |  |
 | [`sampleNavigationCurve`](../navigation/motionTokens.d.ts) |  |  |  |
 | [`SatinAppShellRegistration`](../sw/registerAppShell.d.ts) |  |  |  |
@@ -1375,7 +1362,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:AxisLayoutClass` (Type)
 - `@satinhq/kit/internal:bindMenuGestures` (Value)
 - `@satinhq/kit/internal:BitmapBackdropMode` (Type)
-- `@satinhq/kit/internal:blendMenuFrames` (Value)
 - `@satinhq/kit/internal:BridgeMode` (Type)
 - `@satinhq/kit/internal:ButtonRow` (Value)
 - `@satinhq/kit/internal:cancelStackTransition` (Value)
@@ -1404,7 +1390,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:createRouteCodec` (Value)
 - `@satinhq/kit/internal:createSceneRestoration` (Value)
 - `@satinhq/kit/internal:createScreenRegistry` (Value)
-- `@satinhq/kit/internal:createSurfaceClipPath` (Value)
 - `@satinhq/kit/internal:decodePushRoute` (Value)
 - `@satinhq/kit/internal:defineApp` (Value)
 - `@satinhq/kit/internal:defineDatabase` (Value)
@@ -1487,7 +1472,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:GlassMaterial` (Type)
 - `@satinhq/kit/internal:GlassMaterialDiagnostics` (Type)
 - `@satinhq/kit/internal:GlassMaterialResponse` (Type)
-- `@satinhq/kit/internal:GlassOutlinePoint` (Type)
 - `@satinhq/kit/internal:GlassPresenter` (Type)
 - `@satinhq/kit/internal:GlassRegion` (Type)
 - `@satinhq/kit/internal:GlassRendererDiagnostics` (Type)
@@ -1506,7 +1490,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:glassTokens` (Value)
 - `@satinhq/kit/internal:GlassTouchLight` (Type)
 - `@satinhq/kit/internal:GlassUnionFrame` (Type)
-- `@satinhq/kit/internal:glassUnionOutline` (Value)
 - `@satinhq/kit/internal:GlassVariant` (Type)
 - `@satinhq/kit/internal:ICON_GRADIENTS` (Value)
 - `@satinhq/kit/internal:ICON_SVG` (Value)
@@ -1534,16 +1517,9 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:measureMirrorLayout` (Value)
 - `@satinhq/kit/internal:measureMirrorLayoutRelative` (Value)
 - `@satinhq/kit/internal:Menu` (Value)
-- `@satinhq/kit/internal:MENU_BUTTON` (Value)
-- `@satinhq/kit/internal:MENU_CADENCE` (Value)
-- `@satinhq/kit/internal:MENU_ENVELOPE` (Value)
 - `@satinhq/kit/internal:MENU_GESTURE_REST` (Value)
 - `@satinhq/kit/internal:MENU_ICON_SVG` (Value)
-- `@satinhq/kit/internal:MENU_MOTION_DURATIONS` (Value)
-- `@satinhq/kit/internal:MENU_PANEL` (Value)
 - `@satinhq/kit/internal:MENU_TAP_FEEDBACK_MS` (Value)
-- `@satinhq/kit/internal:menuCadenceDuration` (Value)
-- `@satinhq/kit/internal:MenuDirection` (Type)
 - `@satinhq/kit/internal:MenuGestureDecision` (Type)
 - `@satinhq/kit/internal:MenuGestureFrame` (Type)
 - `@satinhq/kit/internal:MenuGestureMotion` (Type)
@@ -1556,7 +1532,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:menuPanelPull` (Value)
 - `@satinhq/kit/internal:MenuProps` (Type)
 - `@satinhq/kit/internal:menuPull` (Value)
-- `@satinhq/kit/internal:menuRetargetTime` (Value)
 - `@satinhq/kit/internal:menuReturn` (Value)
 - `@satinhq/kit/internal:MenuTriggerProps` (Type)
 - `@satinhq/kit/internal:MirrorCaptureRange` (Type)
@@ -1672,7 +1647,6 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit/internal:SafeAreaMetrics` (Type)
 - `@satinhq/kit/internal:SampledMotion` (Value)
 - `@satinhq/kit/internal:sampleLiquidShape` (Value)
-- `@satinhq/kit/internal:sampleMenuCadence` (Value)
 - `@satinhq/kit/internal:sampleMenuMotion` (Value)
 - `@satinhq/kit/internal:sampleNavigationCurve` (Value)
 - `@satinhq/kit/internal:SatinAppShellRegistration` (Type)
@@ -1885,7 +1859,7 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit:2bd18ae948e1c89a8ded75f5b761af53d87e189f4b326c89f6a86ce6b706a809`
 - `@satinhq/kit/vite:2a5c37d7a4a86a6f4e93516451716df9b5c73b3c81ac98509061536453d43207`
 - `@satinhq/kit/install:e080a0874c9490077cf9cbb117e03d5d58252226e9424d84101be7ee4454a422`
-- `@satinhq/kit/internal:e01c3c9696e4369c42d17c7456ffcbf2cf9eb575606cc2c809c9cdd0e0159836`
+- `@satinhq/kit/internal:3dd6e419db43f30075c6d8d279359fb7011de8df39b0c42ff6689dce98b8e526`
 - `@satinhq/kit/unstable:61f29eb9a126fadb3b5048057316992788967112158b471c7cb9d2ceb7aae490`
 - `@satinhq/kit/server:7d2b996d9541bd82fd0936e0482554f3182ffe004be56928e590ad4c4c8c79bd`
 - `@satinhq/kit/testing:04a86ddf0741e53228777bd599cbd00ff503b9e216a1f86a9791fdbee1bd5e12`
@@ -1894,4 +1868,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 00d60e8add4f1aee6eb8b5b3566717a77c091d944945c853ff272c430d772f8f
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: cb7ca4436ca8658cfe2f7a5ae0c05d10f51aed795014074eff859c29469b5571

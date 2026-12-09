@@ -93,6 +93,10 @@ function ToggleControl({
   const lensPhase = useRef<'hidden' | 'lifted' | 'restoring'>('hidden')
   const lensCenter = useRef(0)
   const endListeners = useRef<(() => void) | undefined>(undefined)
+  /** The model's and the lens's clock: a touch's session time for its input, the frame's time for
+   * the springs' own steps, never earlier than the time it last used. */
+  const clock = useRef(-Infinity)
+  const time = (at = now()) => (clock.current = Math.max(clock.current, at))
 
   function paint(state: ToggleFrame) {
     const element = thumb.current
@@ -108,11 +112,11 @@ function ToggleControl({
     element.style.opacity = `${1 - Math.min(1, Math.max(0, state.lift))}`
     const moved = lensCenter.current !== center
     lensCenter.current = center
-    if (moved && lensPhase.current !== 'hidden') lens.current?.interact('dragging', center, now())
+    if (moved && lensPhase.current !== 'hidden') lens.current?.interact('dragging', center, time())
   }
   function tick() {
     frame.current = 0
-    const at = now()
+    const at = time()
     // Lift only once the renderer has the lens: glass shows in the lift's first frame.
     const lifting = contact.liftDue(at) && !!lens.current?.ready
     if (lifting) contact.lift(at)
@@ -128,7 +132,7 @@ function ToggleControl({
     }
     // A settled hold keeps its lens. Input wakes this same transaction when the finger moves.
     if (contact.active) return
-    if (lensPhase.current !== 'hidden') lens.current?.interact('rest', lensCenter.current, now())
+    if (lensPhase.current !== 'hidden') lens.current?.interact('rest', lensCenter.current, time())
     lensPhase.current = 'hidden'
     setLensActive(false)
   }
@@ -150,12 +154,12 @@ function ToggleControl({
   const mounted = useRef(false)
   useLayoutEffect(() => {
     contact.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
-    contact.setChecked(checked, now(), mounted.current)
+    contact.setChecked(checked, time(), mounted.current)
     // Without a track transition there is no transitionend to recapture on.
     const visual = thumb.current?.closest('[data-satin-toggle]')
     if (mounted.current && contact.reducedMotion && visual) requestGlassSourceDamage(visual)
     mounted.current = true
-    paint(contact.sample(now()))
+    paint(contact.sample(time()))
     if (contact.needsFrame) schedule()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checked])
@@ -194,18 +198,19 @@ function ToggleControl({
     let ended = false
     // The finger arrives through the one contact path of interactive glass. A scroll that claims
     // the touch before the thumb drags cancels it; a dragging thumb (or a sheet's) keeps it.
-    const finger = trackThumbContact(event.nativeEvent, {
-      move(x, y) {
-        if (contact.move(pointerId, x, y, now()) === 'vertical') finish()
+    const finger = trackThumbContact(event.nativeEvent, labelElement, {
+      move(x, y, moved) {
+        const at = time(moved)
+        if (contact.move(pointerId, x, y, at) === 'vertical') finish(at)
         paintNow()
       },
-      up(x, y) {
-        const at = now()
+      up(x, y, lifted) {
+        const at = time(lifted)
         // The release position is the contact's last sample.
         contact.move(pointerId, x, y, at)
         const result = contact.up(pointerId, at)
         releaseLens(at)
-        finish()
+        finish(at)
         if (!result) return
         // Every physical release commits here, whether or not WebKit later generates a click.
         ownPhysicalContact(document, contactOwner, TOGGLE_CONTACT_CLICK_WINDOW_MS, {
@@ -214,8 +219,8 @@ function ToggleControl({
         })
         if (result.value !== latest.current.checked) latest.current.onChange(result.value)
       },
-      cancel(end) {
-        finish()
+      cancel(end, at) {
+        finish(time(at))
         if (end === 'cancel') retirePhysicalContact(document, contactOwner)
       },
       yields: () => !ownsVertical && !contact.dragging,
@@ -227,14 +232,13 @@ function ToggleControl({
       event.clientX,
       event.clientY,
       latest.current.checked,
-      now(),
+      time(finger.downAt),
       ownsVertical,
     )
     setLensActive(true)
-    function finish() {
+    function finish(at = time()) {
       if (ended) return
       ended = true
-      const at = now()
       contact.cancel(at)
       releaseLens(at)
       endListeners.current?.()

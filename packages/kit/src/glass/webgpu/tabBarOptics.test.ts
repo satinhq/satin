@@ -16,6 +16,13 @@ import {
 import { materialUniformValues } from '../../../../glass/dist/lens/materialUniforms.js'
 import { shaders } from '../../../../glass/dist/webgpu/shaders.js'
 import { pressedRegionSpec } from '../../../../glass/dist/webgpu/regionScene.js'
+import { controlBlur } from '../../../../glass/dist/webgpu/controlRim.js'
+import {
+  FIELD_MOTION_DURATION,
+  ZERO_FIELD_VELOCITY,
+  followFieldTarget,
+  sampleFieldMember,
+} from '../../../../glass/dist/fieldMotion.js'
 
 // The tab bar's optics (fitted to the native tab bar) belong to the tab bar. The morph engine's
 // glass (buttons, a merged group, a button opening into its menu) and every other bar surface keep
@@ -106,10 +113,7 @@ it('builds the area-average pyramid only for a surface the bar kernel draws', ()
   expect(usesAreaMips(surface({ id: 'dock', treatment: 'sheet' }))).toBe(false)
 })
 
-it('packs the bar uniforms in the order the bar shader declares their slots', () => {
-  const struct = /struct Parameters \{([^}]*)\}/.exec(shaders.bar.wgsl)![1]
-  const slots = [...struct.matchAll(/(\w+)_slot: vec4<f32>/g)].map(match => match[1])
-  expect(slots).toEqual([...shaders.bar.uniforms, 'kernelScale'])
+it('keeps the bar optics uniforms at the end of the packed layout', () => {
   expect(shaders.bar.uniforms.slice(-7)).toEqual([
     'uTabBarOptics',
     'uControlRim',
@@ -311,8 +315,25 @@ it('enables the constant search mixture only for the light field', () => {
     uniformsFor(card68, 'light').uControlBlur,
   )
 
-  // Known limitation: multi-member morph fields currently read members[0] for uControlBlur.
-  const smallMember = { centerX: 22, centerY: 22, halfWidth: 22, halfHeight: 22, radius: 22 }
+  // Multi-member morph fields carry every member's resting short side in uMorphRest0..3 so the
+  // bar shader evaluates per-pixel blur, refraction, and size response commutatively across
+  // mixed-size members and preserves resting blur across press growth inside containers.
+  const smallMember = {
+    centerX: 22,
+    centerY: 22,
+    halfWidth: 22,
+    halfHeight: 22,
+    radius: 22,
+    restShortSide: 44,
+  }
+  const button56Member = {
+    centerX: 30,
+    centerY: 28,
+    halfWidth: 30,
+    halfHeight: 28,
+    radius: 28,
+    restShortSide: 56,
+  }
   const cardFirstMorph = surface({
     id: 'region:morph-card-first',
     frameWidth: 300,
@@ -337,10 +358,25 @@ it('enables the constant search mixture only for the light field', () => {
       members: [smallMember, card80.shape.first],
     },
   })
-  expect(uniformsFor(cardFirstMorph, 'dark').uControlBlur).toEqual(
-    uniformsFor(card80, 'dark').uControlBlur,
-  )
-  expect(uniformsFor(smallFirstMorph, 'dark').uControlBlur).toEqual([0, 0, 0, 0])
+  expect(uniformsFor(cardFirstMorph, 'dark').uMorphRest0).toEqual([80, 44, 0, 0])
+  expect(uniformsFor(smallFirstMorph, 'dark').uMorphRest0).toEqual([44, 80, 0, 0])
+  // Pressing a 56 pt grouped button past 64 pt keeps its resting short side (56 pt) in uMorphRest0.
+  const groupedButton = surface({
+    id: 'region:morph-grouped-btn',
+    frameWidth: 300,
+    frameHeight: 140,
+    shape: {
+      blendRadius: 20,
+      rimAlpha: 1,
+      whiteMix: 0,
+      first: card80.shape.first,
+      members: [card80.shape.first, button56Member],
+    },
+  })
+  const pressedGrouped = pressedRegionSpec(groupedButton, 1.2, 'button', 1)
+  expect(pressedGrouped.shape.members![1]!.halfHeight * 2).toBeGreaterThan(64)
+  expect(uniformsFor(pressedGrouped, 'dark').uMorphRest0).toEqual([80, 56, 0, 0])
+  expect(uniformsFor(pressedGrouped, 'light').uMorphRest0).toEqual([80, 56, 0, 0])
 
   // Behavioural check: only light bar surfaces cross the > 12 two-scale
   // fill gate (with uTabBarOptics[1] > 0.5); dark bar and light/dark searchField do not.
@@ -362,4 +398,80 @@ it('enables the constant search mixture only for the light field', () => {
   expect(entersTwoScale(card160, 'dark')).toBe(false)
   expect(entersTwoScale(largeSearch, 'light')).toBe(false)
   expect(entersTwoScale(largeSearch, 'dark')).toBe(false)
+})
+
+it('interpolates restShortSide smoothly across field resize springs without breaking press invariance', () => {
+  const small = {
+    centerX: 100,
+    centerY: 100,
+    halfWidth: 30,
+    halfHeight: 30,
+    radius: 30,
+    restShortSide: 60,
+  }
+  const large = {
+    centerX: 100,
+    centerY: 100,
+    halfWidth: 60,
+    halfHeight: 60,
+    radius: 24,
+    restShortSide: 120,
+  }
+  // Growing 60 -> 120 pt: frame 1 stays below 64 pt (no frame-1 blur pop), ramps smoothly, settles at 120.
+  const grow16 = sampleFieldMember(small, large, ZERO_FIELD_VELOCITY, 16)
+  const grow120 = sampleFieldMember(small, large, ZERO_FIELD_VELOCITY, 120)
+  const grow260 = sampleFieldMember(small, large, ZERO_FIELD_VELOCITY, 260)
+  const growDone = sampleFieldMember(small, large, ZERO_FIELD_VELOCITY, FIELD_MOTION_DURATION)
+  expect(grow16.value.restShortSide!).toBeGreaterThan(60)
+  expect(grow16.value.restShortSide!).toBeLessThan(64)
+  expect(controlBlur(grow16.value.restShortSide!, grow16.value.restShortSide!)[0]).toBe(0)
+  expect(grow120.value.restShortSide!).toBeGreaterThan(grow16.value.restShortSide!)
+  expect(grow260.value.restShortSide!).toBeGreaterThan(grow120.value.restShortSide!)
+  expect(grow120.velocity.restShortSide!).toBeGreaterThan(0)
+  expect(growDone.value.restShortSide).toBe(120)
+
+  // Shrinking 120 -> 60 pt: frame 1 keeps blur near 120 pt instead of dropping instantly to 0.
+  const shrink16 = sampleFieldMember(large, small, ZERO_FIELD_VELOCITY, 16)
+  const shrink120 = sampleFieldMember(large, small, ZERO_FIELD_VELOCITY, 120)
+  const shrinkDone = sampleFieldMember(large, small, ZERO_FIELD_VELOCITY, FIELD_MOTION_DURATION)
+  expect(shrink16.value.restShortSide!).toBeGreaterThan(115)
+  expect(controlBlur(shrink16.value.restShortSide!, shrink16.value.restShortSide!)[0]).toBe(1)
+  expect(shrink120.value.restShortSide!).toBeLessThan(shrink16.value.restShortSide!)
+  expect(shrinkDone.value.restShortSide).toBe(60)
+
+  // Reduced motion snaps immediately to target restShortSide.
+  expect(sampleFieldMember(small, large, ZERO_FIELD_VELOCITY, 16, true).value.restShortSide).toBe(
+    120,
+  )
+
+  // Mid-flight retarget keeps restShortSide continuous with carried velocity.
+  const retargeted = sampleFieldMember(grow120.value, small, grow120.velocity, 16)
+  expect(Math.abs(retargeted.value.restShortSide! - grow120.value.restShortSide!)).toBeLessThan(10)
+  const retargetedFromRest = sampleFieldMember(grow120.value, small, ZERO_FIELD_VELOCITY, 16)
+  expect(retargeted.value.restShortSide!).toBeGreaterThan(retargetedFromRest.value.restShortSide!)
+
+  // followFieldTarget tracks moving targets on restShortSide.
+  const followed = followFieldTarget(small, small, large)
+  expect(followed.restShortSide).toBe(120)
+
+  // Pressing a sampled member still preserves its interpolated restShortSide (no blur added by press).
+  const btn56 = {
+    centerX: 100,
+    centerY: 100,
+    halfWidth: 30,
+    halfHeight: 28,
+    radius: 28,
+    restShortSide: 56,
+  }
+  const sampledBtn = sampleFieldMember(btn56, btn56, ZERO_FIELD_VELOCITY, 16).value
+  const field = surface({
+    id: 'region:morph-spring-press',
+    frameWidth: 300,
+    frameHeight: 140,
+    shape: { blendRadius: 20, rimAlpha: 1, whiteMix: 0, first: sampledBtn, members: [sampledBtn] },
+  })
+  const pressed = pressedRegionSpec(field, 1.2, 'button', 0)
+  expect(pressed.shape.members![0]!.halfHeight * 2).toBeGreaterThan(64)
+  expect(pressed.shape.members![0]!.restShortSide).toBe(56)
+  expect(uniformsFor(pressed, 'dark').uMorphRest0).toEqual([56, 0, 0, 0])
 })

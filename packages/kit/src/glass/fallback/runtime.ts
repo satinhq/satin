@@ -285,13 +285,10 @@ export class FallbackGlassRuntime {
     setProgrammaticScrollTop(this.options.elements.scroller, offset)
   }
   setScreen(_screen: ScreenId) {}
-  setBridgeEnabled(_enabled: boolean) {}
   setGlassEnabled(enabled: boolean) {
     if (!enabled) throw Error('Fallback glass cannot be disabled')
   }
   setLensMode(_mode: LensMode) {}
-  setMarkers(_enabled: boolean) {}
-  setVelocityFadeEnabled(_enabled: boolean) {}
   setDragProgress(_progress: number) {
     throw Error('Use production navigation gestures')
   }
@@ -302,7 +299,7 @@ export class FallbackGlassRuntime {
     return undefined
   }
   resetMetrics() {}
-  exportFrameTrace(_includeBuffers = true) {
+  exportFrameTrace() {
     return { backend: 'fallback', events: [], errors: getGlassErrors() }
   }
   benchmarkRestingMaterials(): Record<string, unknown> {

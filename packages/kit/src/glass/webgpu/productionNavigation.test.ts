@@ -7,7 +7,6 @@ it('releases region admission when an unsupported route set fails before capture
   const release = vi.fn()
   const runtime = {
     appRegions: { holdNavigation: () => release },
-    menuCancel: vi.fn(),
     tabInput: vi.fn(),
     scheduleEdges: vi.fn(),
     options: { geometry: {} },

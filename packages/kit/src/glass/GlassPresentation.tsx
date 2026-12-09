@@ -19,7 +19,7 @@ import type { FallbackGlassRuntime } from './fallback/runtime.ts'
 import { fallbackGlassRequested } from './fallback/selection.ts'
 import { GLASS_COMPACT_TAB_BAR_HEIGHT_PX } from './tokens.ts'
 import { isBitmapBackdrop, prepareGlassBitmapBackdrop } from './lens/bitmapBackdrop.ts'
-import { readDarkAppearance, subscribeAppearance } from '../app/appearance.ts'
+import { readGlassDarkAppearance, subscribeAppearance } from '../app/appearance.ts'
 import { useSafeAreaMetrics } from '../safe-area/useSafeAreaMetrics.ts'
 import { flushSync } from 'react-dom'
 import {
@@ -80,15 +80,12 @@ type DebugApi = Readonly<{
   motion: () => MotionRun | undefined
   navigate: (screen: ScreenId) => void
   resetMetrics: () => void
-  setBridge: (enabled: boolean) => void
   setGlass: (enabled: boolean) => void
   setLens: (mode: LensMode) => void
-  setMarkers: (enabled: boolean) => void
   setPage: (page: ContentPage, offset?: number) => void
   setRim: (enabled: boolean) => void
   setScroll: (offset: number) => void
   setTabSelection: (index: number) => void
-  setVelocityFade: (enabled: boolean) => void
   startLiquidMotion: (repeats?: number, speed?: number) => void
   startMotion: (mode: ScriptedMotionMode) => Promise<MotionRun>
 }>
@@ -640,7 +637,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
               body: JSON.stringify({
                 build,
                 client: measurementClientRef.current,
-                trace: runtime.exportFrameTrace(false),
+                trace: runtime.exportFrameTrace(),
               }),
             })
           }
@@ -651,7 +648,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
               body: JSON.stringify({
                 build,
                 client: measurementClientRef.current,
-                ...runtime.exportFrameTrace(false),
+                ...runtime.exportFrameTrace(),
               }),
             })
           }
@@ -699,7 +696,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           }
           if (command.bridge !== undefined) {
             setBridgeEnabled(command.bridge)
-            runtime.setBridgeEnabled(command.bridge)
           }
           if (command.glass !== undefined) {
             setGlassEnabled(command.glass)
@@ -713,7 +709,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           }
           if (command.markers !== undefined) {
             setMarkers(command.markers)
-            runtime.setMarkers(command.markers)
           }
           if (command.rim !== undefined) {
             setRimEnabled(command.rim)
@@ -722,7 +717,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           if (command.velocityFade !== undefined) {
             setVelocityFadeEnabled(command.velocityFade)
             persistFlag('velocity-fade', command.velocityFade ? '1' : '0')
-            runtime.setVelocityFadeEnabled(command.velocityFade)
           }
           if (command.screen) navigate(command.screen)
           if (command.page) selectPage(command.page, command.offset)
@@ -800,14 +794,13 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           (consumerRef.current
             ? undefined
             : (measurementAppearanceRef.current ?? requestedAppearance())) ??
-          (readDarkAppearance() ? 'dark' : 'light'),
+          (readGlassDarkAppearance() ? 'dark' : 'light'),
         bridgeEnabled,
         elements: elements as never,
         geometry,
         glassEnabled,
         lensMode,
         liquidMotion,
-        menuEnabled: false,
         markers,
         launchContentReady: consumer?.launchContentReady,
         onSnapshot,
@@ -870,14 +863,12 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
           motion: () => motionRunRef.current,
           navigate,
           resetMetrics: () => runtime.resetMetrics(),
-          setBridge: enabled => runtime.setBridgeEnabled(enabled),
           setGlass: enabled => runtime.setGlassEnabled(enabled),
           setLens: mode => {
             setLensMode(mode)
             persistLens(mode)
             runtime.setLensMode(mode)
           },
-          setMarkers: enabled => runtime.setMarkers(enabled),
           setPage: (page, offset) => selectPage(page, offset),
           setRim: enabled => {
             setRimEnabled(enabled)
@@ -889,7 +880,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
             setSelectedTab(selected)
             runtime.setTabSelection(selected)
           },
-          setVelocityFade: enabled => runtime.setVelocityFadeEnabled(enabled),
           startLiquidMotion: (repeats, speed) => runtime.startLiquidMotion(repeats, speed),
           startMotion,
         }
@@ -1081,7 +1071,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     const next = !bridgeEnabled
     setBridgeEnabled(next)
     persistFlag('bridge', next ? '1' : '0')
-    runtimeRef.current?.setBridgeEnabled(next)
   }
   const toggleGlass = () => {
     const next = !glassEnabled
@@ -1100,7 +1089,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     const next = !markers
     setMarkers(next)
     persistFlag('markers', next ? '1' : '0')
-    runtimeRef.current?.setMarkers(next)
   }
   const toggleTelemetry = () => {
     const next = !telemetryEnabled
@@ -1116,7 +1104,6 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     const next = !velocityFadeEnabled
     setVelocityFadeEnabled(next)
     persistFlag('velocity-fade', next ? '1' : '0')
-    runtimeRef.current?.setVelocityFadeEnabled(next)
   }
   flagsRef.current = `flags b${bridgeEnabled ? 1 : 0} g${glassEnabled ? 1 : 0} ${lensMode} ${contentPage}@${backgroundOffset} anchor-combined vf${velocityFadeEnabled ? 1 : 0} m${markers ? 1 : 0} t${telemetryEnabled ? 1 : 0} tab${tabBarVisible ? selectedTab : 'off'}`
   const tabNames = consumer?.tabs?.items.map(item => item.label) ?? [

@@ -7,9 +7,7 @@ export type CanvasViewport = readonly [number, number, number, number]
 /** The chrome and lift canvases a runtime presents on. */
 export type SurfaceCanvases = {
   chrome: HTMLCanvasElement
-  menu: HTMLCanvasElement
   chromeLift: HTMLCanvasElement
-  menuLift: HTMLCanvasElement
 }
 
 /** Place a canvas element on its band of the layer. */
@@ -22,34 +20,17 @@ export function placeCanvas(canvas: HTMLCanvasElement, [left, top, width, height
   })
 }
 
-/** The band a surface's canvas covers. A surface draws only inside its sample rectangle. The
- * dock's band spans the full width from its highest sample row to the bottom (minimized pills
- * stay inside); the menu's is its envelope (open and closed). */
+/** The dock's band spans the full width from its highest painted row to the bottom. */
 export function surfaceViewport(
   spec: SurfaceRenderSpec,
   geometry: RuntimeGeometry,
-  lift = false,
+  lift: boolean,
 ): CanvasViewport {
-  if (spec.id !== 'right') {
-    // The resting/minimized dock paints only its ~16 pt top shadow above frameY (never across the
-    // full 128 pt backdrop-sampling inset), so capping the chrome canvas headroom to 44 pt cuts
-    // chrome swapchain pixels by ~40% during scroll. The chrome-lift overlay is empty at rest
-    // and keeps the full sampleInsetY so a lifted/stretched tab lens is never clipped.
-    const headroom = lift ? spec.sampleInsetY : Math.min(spec.sampleInsetY, 44)
-    const top = Math.max(0, Math.floor(spec.frameY - headroom))
-    return [0, top, Math.ceil(geometry.width), Math.ceil(geometry.height) - top]
-  }
-  const top = Math.max(0, Math.floor(spec.frameY - spec.sampleInsetY))
-  const left = Math.max(0, Math.floor(spec.frameX - spec.sampleInsetX))
-  const right = Math.min(
-    Math.ceil(geometry.width),
-    Math.ceil(spec.frameX - spec.sampleInsetX + spec.sampleWidth),
-  )
-  const bottom = Math.min(
-    Math.ceil(geometry.height),
-    Math.ceil(spec.frameY - spec.sampleInsetY + spec.sampleHeight),
-  )
-  return [left, top, right - left, bottom - top]
+  // The resting dock needs room for its shadow. Its lift overlay keeps the full sample inset
+  // so a lifted tab lens is never clipped.
+  const headroom = lift ? spec.sampleInsetY : Math.min(spec.sampleInsetY, 44)
+  const top = Math.max(0, Math.floor(spec.frameY - headroom))
+  return [0, top, Math.ceil(geometry.width), Math.ceil(geometry.height) - top]
 }
 
 /** Move each surface's canvas (and its lift canvas) onto the band it reaches. Returns the
@@ -66,16 +47,16 @@ export function placeSurfaceCanvases(
     {
       spec,
       lift: false,
-      layerId: spec.id === 'right' ? 'menu' : 'chrome',
-      canvas: spec.id === 'right' ? canvases.menu : canvases.chrome,
+      layerId: 'chrome',
+      canvas: canvases.chrome,
     },
     ...(liftAttached
       ? [
           {
             spec,
             lift: true,
-            layerId: spec.id === 'right' ? 'menu-lift' : 'chrome-lift',
-            canvas: spec.id === 'right' ? canvases.menuLift : canvases.chromeLift,
+            layerId: 'chrome-lift',
+            canvas: canvases.chromeLift,
           },
         ]
       : []),

@@ -30,6 +30,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   remove?.()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 it('warm mounts reuse metadata and refresh errors retain it for both hooks', async () => {
   const cache = fileCache('hooks-warm')
@@ -198,6 +199,7 @@ it('reference same-metadata replacement changes the URL by payload revision', as
 })
 
 it('reference useFileURL replaces equal-metadata previews and unmount releases its pin', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.stubGlobal('indexedDB', new IDBFactory())
   vi.stubGlobal('Blob', NodeBlob)
   vi.stubGlobal('File', NodeFile)
@@ -243,7 +245,7 @@ it('reference useFileURL replaces equal-metadata previews and unmount releases i
   }
   await act(async () => root.render(<View />))
   await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await vi.advanceTimersByTimeAsync(50)
   })
   const first = element.textContent
   expect(first).toContain('blob:')
@@ -252,7 +254,7 @@ it('reference useFileURL replaces equal-metadata previews and unmount releases i
     await files.put('file', new File(['new'], 'file.txt', { type: 'text/plain', lastModified: 1 }))
   })
   await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await vi.advanceTimersByTimeAsync(50)
   })
   expect(element.textContent).not.toBe(first)
   expect(await (await fetch(element.textContent!)).text()).toBe('new')
@@ -260,5 +262,5 @@ it('reference useFileURL replaces equal-metadata previews and unmount releases i
   await files.delete('file')
   await vi.waitFor(() => expect(blobs.size).toBe(0))
   files.close()
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await vi.advanceTimersByTimeAsync(50)
 })

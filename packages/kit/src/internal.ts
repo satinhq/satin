@@ -400,8 +400,6 @@ export {
   type DisplayCornerMetrics,
 } from './safe-area/displayCorners.ts'
 
-export { glassUnionOutline, type GlassOutlinePoint } from './glass/unionOutline.ts'
-
 export {
   glassFieldDistance,
   glassBlendRadius,

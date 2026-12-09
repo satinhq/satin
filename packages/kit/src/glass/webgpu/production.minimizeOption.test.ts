@@ -17,7 +17,7 @@ function minimizedRuntime() {
     currentSpecs: () => [{ id: 'dock' }],
     minimize,
     minimizeDom: { start },
-    track: vi.fn(),
+    trackDock: vi.fn(),
   })
   return { runtime, start, minimize: () => runtime['minimize'] as TabBarMinimization }
 }
@@ -56,10 +56,8 @@ it('keeps the option across a teardown, so a rebound runtime still minimizes', (
     minimizeDom: undefined,
     photoRecovery: { dispose: vi.fn() },
     appRegions: { unbind: vi.fn() },
-    menuCancel: vi.fn(),
     coverageInstalled: vi.fn(),
     releasePinnedTops: vi.fn(),
-    menuSurface: { cancel: vi.fn() },
     scrollScopes: [],
   })
   try {

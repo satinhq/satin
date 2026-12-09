@@ -333,7 +333,8 @@ export function createGestureScope(options: GestureScopeOptions = {}): GestureSc
   }
 
   const claimPresses = (sequence: ActiveSequence) => {
-    if (sequence.pointerId !== undefined) cancelPointerPressForOwnedGesture(sequence.pointerId)
+    if (sequence.pointerId !== undefined)
+      cancelPointerPressForOwnedGesture(sequence.pointerId, 'other')
     armPointerClickSuppression(performance.now())
   }
 

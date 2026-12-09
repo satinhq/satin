@@ -21,7 +21,7 @@ export function bindMenuTriggerHold(
       const sample = pending
       pending = undefined
       show(sample)
-      cancelPointerPressForOwnedGesture(sample.pointerId)
+      cancelPointerPressForOwnedGesture(sample.pointerId, 'menu-hold')
     }, 400)
   }
   const touchStart = (event: TouchEvent) => {

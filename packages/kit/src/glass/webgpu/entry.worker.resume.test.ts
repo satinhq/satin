@@ -1,4 +1,3 @@
-import { PageFrameHost } from '../../../../glass/dist/webgpu/frameClock.js'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('../../../../glass/dist/webgpu/passes.js', () => ({ prewarmKernels: async () => {} }))
@@ -138,7 +137,6 @@ beforeEach(async () => {
   replies = new Map()
   completions = new Map()
   vi.stubGlobal('self', globalThis)
-  const pageFrames = new PageFrameHost()
   vi.stubGlobal(
     'postMessage',
     (reply: {
@@ -146,15 +144,7 @@ beforeEach(async () => {
       error?: string
       adapterRecovery?: boolean
       appearanceRevision?: number
-      glassFrame?: { token: number; cancel?: boolean }
     }) => {
-      if (
-        pageFrames.receive(reply, data => {
-          const handler = globalThis.onmessage as (event: MessageEvent) => void
-          handler({ data } as MessageEvent)
-        })
-      )
-        return
       if (typeof reply.adapterRecovery === 'boolean')
         frames.recoveryEvents.push(reply.adapterRecovery)
       if (reply.appearanceRevision) {

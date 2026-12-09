@@ -556,14 +556,12 @@ export class TabMotion {
   optics(): TabMotionOptics {
     if (!this.active)
       return {
-        backgroundWarpPt: 0,
         foregroundChroma: 0,
         foregroundScaleX: 0,
         foregroundScaleY: 0,
         foregroundLabelScaleX: 0,
         foregroundLabelScaleY: 0,
         motionMix: 0,
-        rimGradient: 0,
         travelWarpPt: 0,
       }
     const scale = TAB_MOTION_FIT.featureScale
@@ -580,14 +578,12 @@ export class TabMotion {
       lightingDark: this.lensPress.lighting(this.lastAt, 'dark'),
       lensLight: this.lensPress.sample(this.lastAt, 'light'),
       lensDark: this.lensPress.sample(this.lastAt, 'dark'),
-      backgroundWarpPt: response(TAB_MOTION_FIT.backgroundRadialWarpPt),
       foregroundChroma: response(TAB_MOTION_FIT.foregroundChromaRgb),
       foregroundScaleX: response(TAB_MOTION_FIT.foregroundScaleX),
       foregroundScaleY: response(TAB_MOTION_FIT.foregroundScaleY),
       foregroundLabelScaleX: response(TAB_MOTION_FIT.foregroundLabelScaleX),
       foregroundLabelScaleY: response(TAB_MOTION_FIT.foregroundLabelScaleY),
       motionMix: clamp(Math.max(this.lensMix, press, stretch, speed, release), 0, 1),
-      rimGradient: response(TAB_MOTION_FIT.rimGradientLumaPerPt),
       travelWarpPt:
         TAB_MOTION_FIT.signedTravelWarpPt *
         clamp(this.velocity.centre / scale.speedPtPerSecond, -1, 1),

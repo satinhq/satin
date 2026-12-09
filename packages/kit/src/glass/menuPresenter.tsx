@@ -72,7 +72,7 @@ import {
 import { bindMenuOutside, holdEmbeddedFrameInput } from '../menu/menuOutside.ts'
 import { focusFromFramework } from '../focus/programmaticFocus.ts'
 import { readLayoutViewport } from '../app/viewport.ts'
-import { useDarkAppearance } from '../app/appearance.ts'
+import { useDarkAppearance, useGlassDarkAppearance } from '../app/appearance.ts'
 import { GlassEffect, GlassLayer, type GlassEffectProps } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { GLASS_MENU_MORPH } from './lens/interactivePress.ts'
@@ -314,7 +314,7 @@ export function useMenuPresenter({
     }
     const stopObserving = context
       ? () => {}
-      : observePointerPressCancellation(preparingPointerId.current!, retire)
+      : observePointerPressCancellation(preparingPointerId.current!, retire, anchor.current!)
     const end = (event: PointerEvent) => {
       if (event.pointerId !== preparingPointerId.current) return
       clearTimeout(retirement)
@@ -629,7 +629,9 @@ export function useMenuPresenter({
   // No glass can draw again until the page is captured in its new appearance, and that capture
   // waits for a menu's morph: the close froze, its rows already handed to the glass, for the
   // whole morph and then vanished (the glass playground's Daylight item, about 0.8 s on the phone).
-  const dark = useDarkAppearance()
+  // Glass takes a system change up to 0.75 s after the page (AppearanceSnapshot.glassDark); a menu
+  // opened in between draws, and is inked, in the glass appearance, and ends again when it switches.
+  const dark = `${useDarkAppearance()}:${useGlassDarkAppearance()}`
   const appearanceShown = useRef(dark)
   useLayoutEffect(() => {
     if (appearanceShown.current === dark) return

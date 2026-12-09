@@ -11,7 +11,6 @@ import { glassFailureCode } from './errorCode.ts'
 import { reportGlassError, setGlassAdapterRecovery } from '../errors.ts'
 import { GLASS_READINESS_BUDGET_MS, VisibleDeadline } from '../visibleDeadline.ts'
 import type { GlassLayer } from './layers.ts'
-import { PageFrameHost } from './frameClock.ts'
 import type { Envelope, Request } from '../worker/protocol.ts'
 
 /** Apply the DOM policy before a presenter acquires its rendering context. */
@@ -76,7 +75,6 @@ export class WebGPUClient {
   private adapterDeadline?: VisibleDeadline
   private failed?: Error
   private startingTransport = false
-  private frames = new PageFrameHost()
   private webgpu = false
   private currentAppearance: () => 'dark' | 'light' = () =>
     clientHost.readDarkAppearance() ? 'dark' : 'light'
@@ -101,7 +99,6 @@ export class WebGPUClient {
       void this.request({ type: 'visible', visible }).catch(error => {
         reportGlassError(glassFailureCode('worker control', error), error, 'worker control')
       })
-    if (!visible) this.frames.cancel()
   }
   readonly work: { at: number; ms: number }[] = []
 
@@ -177,7 +174,6 @@ export class WebGPUClient {
     this.webgpu = webgpu
     if (worker) {
       const receive = (event: MessageEvent) => {
-        if (this.frames.receive(event.data, data => this.transport!.postMessage(data))) return
         const {
           id,
           value,
@@ -442,7 +438,6 @@ export class WebGPUClient {
   }
   /** Dispose a failed transport before constructing its replacement. */
   close() {
-    this.frames.cancel()
     this.adapterDeadline?.cancel()
     this.adapterDeadline = undefined
     document.removeEventListener('visibilitychange', this.visibility, true)
@@ -460,7 +455,6 @@ export class WebGPUClient {
     this.pending.clear()
   }
   park() {
-    this.frames.cancel()
     document.removeEventListener('visibilitychange', this.visibility, true)
     window.removeEventListener('pagehide', this.visibility, true)
     window.removeEventListener('pageshow', this.visibility)

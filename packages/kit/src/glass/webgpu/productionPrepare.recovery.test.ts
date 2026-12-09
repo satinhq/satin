@@ -58,8 +58,6 @@ it('the bounded retry of a failed preparation replaces a failed upload worker, a
     navigationRevision: 0,
     navigationActive: false,
     lifecycleHidden: false,
-    menuGeneration: 0,
-    menuStage: 'prepare',
     serial: Promise.resolve(),
     preparing: undefined,
     prepareAgain: false,

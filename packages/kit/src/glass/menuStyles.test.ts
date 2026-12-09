@@ -18,7 +18,8 @@ it('gives a general menu its own label colour in both appearances and a destruct
   expect(rule('[data-satin-general-menu]')).toMatch(
     /--satin-action-destructive: #ff383c;\s+color: #000;/,
   )
-  expect(rule(":where(html[data-satin-appearance='dark']) [data-satin-general-menu]")).toMatch(
+  // Menu ink sits on glass, so it switches with the glass appearance, not the page's.
+  expect(rule(":where(html[data-satin-glass-appearance='dark']) [data-satin-general-menu]")).toMatch(
     /--satin-action-destructive: #ff4245;\s+color: #fff;/,
   )
   // Destructive rows take that red through the shared action-menu rule.

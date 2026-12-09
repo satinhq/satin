@@ -336,7 +336,7 @@ it('emits pending-compile heartbeats while compiling, stops before realize, and 
   }
 })
 
-it('stops emitting compile heartbeats after the 6 s ceiling on a wedged compile (REVIEW-6 SF1)', async () => {
+it('stops emitting compile heartbeats after the 12 s ceiling on a wedged compile', async () => {
   vi.useFakeTimers()
   const { setGlassTimingSink } = await import('../../../../glass/dist/webgpu/profile.js')
   const stages: string[] = []
@@ -345,9 +345,13 @@ it('stops emitting compile heartbeats after the 6 s ceiling on a wedged compile 
     // Compile promise that never settles.
     state.compilation = new Promise<void>(() => {})
     enqueue({ type: 'canonical', request: { type: 'diagnostics' } })
-    await vi.advanceTimersByTimeAsync(6200)
+    // An uncached compile took 8 s on an iPhone 16e, so heartbeats must still arrive then.
+    await vi.advanceTimersByTimeAsync(8200)
+    const countDuringCompile = stages.filter(s => s === 'prewarm-pipeline-pending').length
+    expect(countDuringCompile).toBeGreaterThanOrEqual(15)
+    await vi.advanceTimersByTimeAsync(4000)
     const countAtCeiling = stages.filter(s => s === 'prewarm-pipeline-pending').length
-    expect(countAtCeiling).toBeGreaterThanOrEqual(10)
+    expect(countAtCeiling).toBeGreaterThan(countDuringCompile)
     await vi.advanceTimersByTimeAsync(3000)
     expect(stages.filter(s => s === 'prewarm-pipeline-pending').length).toBe(countAtCeiling)
   } finally {

@@ -487,13 +487,11 @@ it('teardown releases installed and orphaned pinned slots', () => {
   Object.assign(glass, {
     coverageWaiters: [],
     unbindAppearance: vi.fn(),
-    menuCancel: vi.fn(),
     options: { elements: { scroller, menu: { trigger: scroller } } },
     appRegions: { unbind: vi.fn() },
     minimize: { unbind: vi.fn() },
     scrollScopes: [],
     menuDom: { dispose: vi.fn() },
-    menuSurface: { cancel: vi.fn() },
     client: { park },
   })
   if (!document.fonts)

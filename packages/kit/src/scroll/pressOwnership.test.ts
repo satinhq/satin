@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installScrollPressOwnership } from './pressOwnership.ts'
-import { registerPointerPressCancellation } from '../press/gestureArbitration.ts'
+import { observePointerPressCancellation } from '../press/gestureArbitration.ts'
 import {
   consumePointerClickSuppression,
   resetPointerClickSuppression,
@@ -22,7 +22,7 @@ describe('ScrollSurface press ownership', () => {
     const surface = new Surface(),
       cancel = vi.fn()
     const dispose = installScrollPressOwnership(surface as unknown as HTMLElement, 'vertical')
-    const unregister = registerPointerPressCancellation(1, cancel)
+    const unregister = observePointerPressCancellation(1, cancel)
     surface.pointer('pointerdown', 200, 433)
     surface.pointer('pointermove', 200, 424)
     expect(cancel).not.toHaveBeenCalled()
@@ -39,7 +39,7 @@ describe('ScrollSurface press ownership', () => {
     const surface = new Surface(),
       cancel = vi.fn()
     const dispose = installScrollPressOwnership(surface as unknown as HTMLElement, 'vertical')
-    const unregister = registerPointerPressCancellation(1, cancel)
+    const unregister = observePointerPressCancellation(1, cancel)
     for (const [x, y, type] of [
       [204, 429, 'touch'],
       [250, 434, 'touch'],
@@ -60,7 +60,7 @@ describe('ScrollSurface press ownership', () => {
     const surface = new Surface(),
       cancel = vi.fn()
     const dispose = installScrollPressOwnership(surface as unknown as HTMLElement, 'horizontal')
-    const unregister = registerPointerPressCancellation(7, cancel)
+    const unregister = observePointerPressCancellation(7, cancel)
     surface.pointer('pointerdown', 0, 0, 7)
     surface.pointer('pointermove', 0, 20, 7)
     expect(cancel).not.toHaveBeenCalled()
@@ -74,7 +74,7 @@ describe('ScrollSurface press ownership', () => {
     dispose()
     unregister()
     const other = vi.fn(),
-      cleanup = registerPointerPressCancellation(8, other)
+      cleanup = observePointerPressCancellation(8, other)
     surface.pointer('pointerdown', 0, 0, 8)
     surface.pointer('pointermove', 20, 0, 8)
     expect(other).not.toHaveBeenCalled()

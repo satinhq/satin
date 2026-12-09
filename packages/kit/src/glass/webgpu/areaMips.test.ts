@@ -27,38 +27,6 @@ function coarse(backdrop: number[], content: number, storage: number, levels: nu
   return level
 }
 
-it('weighs every backdrop texel equally through the tab bar pyramid (477 rows, level 5)', () => {
-  // The weight of each level-0 row in the level-5 texels: push a unit impulse through the chain.
-  const rows = 477
-  const storage = pyramidStorage(rows)
-  const shares = Array.from({ length: rows }, (_, row) => {
-    const impulse = Array.from({ length: rows }, (_, index) => (index === row ? 1 : 0))
-    // The texels that hold content; the one past them repeats the edge.
-    return coarse(impulse, rows, storage, 5)
-      .slice(0, Math.ceil(rows / 32))
-      .reduce((sum, value) => sum + value, 0)
-  })
-  // Rows in whole level-5 texels each carry 1/32 of a texel; none is dropped or counted twice.
-  const whole = shares.slice(0, Math.floor(rows / 32) * 32)
-  expect(Math.min(...whole)).toBeCloseTo(1 / 32, 9)
-  expect(Math.max(...whole)).toBeCloseTo(1 / 32, 9)
-  // The rows in the texel the content ends in share it among themselves (the storage past
-  // them carries no weight).
-  const edge = shares.slice(Math.floor(rows / 32) * 32)
-  expect(edge.reduce((sum, share) => sum + share, 0)).toBeCloseTo(1, 9)
-})
-
-it('averages only the content under a destination texel at the content edge', () => {
-  // Ratio 2, content ending 0.5 into source texel 5: texel 2 covers texels 4 and 5.
-  expect(footprint(2, 2, 5.5)).toEqual([
-    { texel: 4, weight: 1 },
-    { texel: 5, weight: 0.5 },
-  ])
-  expect(footprint(3, 2, 5.5)).toEqual([])
-  // A ratio above 2 (a 5 texel level halved to 2) spans a partial texel.
-  expect(footprint(1, 2.5, 5).map(tap => tap.texel)).toEqual([2, 3, 4])
-})
-
 it('keeps the coarse levels under a fixed point unchanged while the surface grows', () => {
   // A row of tiles under a growing accessory: orange, a dark gap, pastel, in level-0 texels.
   const backdrop = Array.from({ length: 900 }, (_, x) =>

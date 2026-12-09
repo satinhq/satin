@@ -581,7 +581,6 @@ export function encodeTabSelection(
           ? selection.glyphAnchors.map(x => x + spec.sampleInsetX)
           : dockGlyphAnchors(spec, count),
         uGlyphCount: count,
-        uDockShape: shapeUniform(spec, spec.shape.first),
         uGlyphVibrancy: glyphVibrancy(appearance),
       },
       {

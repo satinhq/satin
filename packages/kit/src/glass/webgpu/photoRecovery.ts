@@ -44,6 +44,13 @@ export class PhotoRecovery {
       scope ? photo.pending.has(scope) : photo.pending.size > 0,
     )
   }
+  pendingSources(id: string, scope?: string) {
+    return new Set(
+      [...(this.planes.get(id)?.photos ?? [])]
+        .filter(([, photo]) => (scope ? photo.pending.has(scope) : photo.pending.size > 0))
+        .map(([source]) => source),
+    )
+  }
   ready(id: string, scope = 'main') {
     return !this.pending(id, scope) || this.plane(id).ready.has(scope)
   }

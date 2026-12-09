@@ -480,12 +480,6 @@ export function damagedRows(
   )
 }
 
-/** What ended a stamp (for traces), or undefined while it holds (damage inside it included). */
-export function stampChange(stamp: CaptureStamp) {
-  const state = stampState(stamp)
-  return state.holds ? undefined : state.ended
-}
-
 /** The stamp input that changed (for traces), or undefined. */
 function changedInput(stamp: CaptureStamp) {
   const { host } = stamp

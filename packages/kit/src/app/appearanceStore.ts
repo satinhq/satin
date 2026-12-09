@@ -2,7 +2,12 @@
 /** An appearance override for the whole app: `light`, `dark`, or `system` (or null) to follow the
  * system. */
 export type PreferredColorScheme = 'light' | 'dark' | 'system' | null
-export type AppearanceSnapshot = Readonly<{ dark: boolean; pending: boolean }>
+/** `dark` is the page's appearance. `glassDark` is the appearance glass and everything drawn on
+ * it use. While GPU glass is presenting it takes a visible system change only after the change
+ * outlasts the pre-hide window: WebKit can report a false change just before the page hides, and
+ * a GPU frame drawn for it stays on screen at resume until the glass draws again. CSS glass has no
+ * retained frame and follows the page at once. */
+export type AppearanceSnapshot = Readonly<{ dark: boolean; pending: boolean; glassDark: boolean }>
 /** One entry in the appearance diagnostics log: what happened and the appearance seen then. */
 export type AppearanceEvent = Readonly<{
   at: number
@@ -17,6 +22,8 @@ export type AppearanceStore = {
   setPreferredColorScheme(scheme: PreferredColorScheme): void
   getDiagnostics(): readonly AppearanceEvent[]
   getSnapshot(): AppearanceSnapshot
+  /** Whether GPU glass is presenting, so glass waits out the pre-hide window. */
+  setGlassDeferred(deferred: boolean): void
   subscribe(listener: () => void): () => void
 }
 declare global {
@@ -60,7 +67,7 @@ export function installAppearanceStore(key = 'satin-appearance:v1'): AppearanceS
   let systemDark = dark
   let stableDark = dark
   let preferred: PreferredColorScheme = 'system'
-  let snapshot: AppearanceSnapshot = { dark, pending: false }
+  let snapshot: AppearanceSnapshot = { dark, pending: false, glassDark: dark }
   const listeners = new Set<() => void>()
   // WebKit emitted false active events 199–554 ms before hiding. Publish visible
   // changes immediately, but keep the prior resume snapshot until the trait stays
@@ -99,19 +106,29 @@ export function installAppearanceStore(key = 'satin-appearance:v1'): AppearanceS
     }
   }
   let hiddenPublication = false
+  let glassDeferred = false
+  // The system appearance glass shows. Undeferred it is the page's; deferred it moves only when a
+  // change is confirmed or settles, or the page hides, and never back to an older value.
+  let glassTrait = dark
+  const resolve = (traitDark: boolean) =>
+    preferred === 'dark' || (preferred !== 'light' && traitDark)
   const publish = (traitDark: boolean, notify = true) => {
-    const nextDark = preferred === 'dark' || (preferred !== 'light' && traitDark)
+    const nextDark = resolve(traitDark)
+    if (!glassDeferred) glassTrait = traitDark
+    const glassDark = resolve(glassTrait)
     document.documentElement.dataset.satinAppearance = nextDark ? 'dark' : 'light'
+    document.documentElement.dataset.satinGlassAppearance = glassDark ? 'dark' : 'light'
     document.documentElement.dataset.satinAppearancePending = 'false'
     document.documentElement.style.colorScheme = nextDark ? 'dark' : 'light'
-    if (snapshot.dark === nextDark) return
-    snapshot = { dark: nextDark, pending: false }
+    if (snapshot.dark === nextDark && snapshot.glassDark === glassDark) return
+    snapshot = { dark: nextDark, pending: false, glassDark }
     if (notify) for (const listener of listeners) listener()
     else hiddenPublication = true
   }
   const observe = (nextDark: boolean) => {
     systemDark = nextDark
     stableDark = nextDark
+    glassTrait = nextDark
     save(nextDark)
     publish(nextDark)
   }
@@ -123,6 +140,7 @@ export function installAppearanceStore(key = 'satin-appearance:v1'): AppearanceS
     if (state !== 'hidden') {
       backgroundDark = stableDark
       systemDark = backgroundDark
+      glassTrait = backgroundDark
       if (activeConfirmation !== undefined) clearTimeout(activeConfirmation)
       activeConfirmation = undefined
       cancelReconciliation()
@@ -188,6 +206,11 @@ export function installAppearanceStore(key = 'satin-appearance:v1'): AppearanceS
       record('preferred-color-scheme')
     },
     getSnapshot: () => snapshot,
+    setGlassDeferred: deferred => {
+      if (glassDeferred === deferred) return
+      glassDeferred = deferred
+      publish(systemDark, !document.hidden)
+    },
     getDiagnostics: () => events.map(event => ({ ...event })),
     subscribe: (listener: () => void) => {
       listeners.add(listener)
@@ -228,7 +251,9 @@ export function installAppearanceStore(key = 'satin-appearance:v1'): AppearanceS
       activeConfirmation = undefined
       if (document.hidden || state !== 'active') return
       stableDark = systemDark
+      glassTrait = systemDark
       save(stableDark)
+      publish(systemDark)
       record('active-stable')
     }, backgroundWindowMs)
   })

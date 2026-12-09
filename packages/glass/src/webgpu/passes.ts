@@ -263,17 +263,19 @@ function kernelProgram(
   device: GPUDevice,
   name: keyof typeof shaders,
   rounded: boolean,
+  morph = false,
 ): KernelProgram {
   let programs = devicePrograms.get(device)
   if (!programs) {
     programs = new Map()
     devicePrograms.set(device, programs)
   }
-  const key = rounded ? name + ':rounded' : name
+  const key = name + (rounded ? ':rounded' : '') + (morph ? ':morph' : '')
   const cached = programs.get(key)
   if (cached) return cached
   const shader = shaders[name]
   if (rounded && name !== 'bar') throw Error(`Glass kernel ${name} has no rounded variant`)
+  if (morph && name !== 'bar') throw Error(`Glass kernel ${name} has no morph variant`)
   const entries: GPUBindGroupLayoutEntry[] = [
     {
       binding: 0,
@@ -307,9 +309,9 @@ function kernelProgram(
         ),
     }),
     fragment: shaderModule(device, {
-      label: name + (rounded ? ':fragment-rounded' : ':fragment'),
+      label: name + (rounded ? ':fragment-rounded' : ':fragment') + (morph ? ':morph' : ''),
       code: isExactKernel(name)
-        ? exactKernelWGSL(name, shader.wgsl, shader.uniforms.length, rounded)
+        ? exactKernelWGSL(name, shader.wgsl, shader.uniforms.length, rounded, morph)
         : shader.wgsl,
     }),
   }
@@ -322,10 +324,11 @@ function kernelDescriptor(
   name: keyof typeof shaders,
   blend: boolean,
   rounded = false,
+  morph = false,
 ): GPURenderPipelineDescriptor {
-  const program = kernelProgram(device, name, rounded)
+  const program = kernelProgram(device, name, rounded, morph)
   return {
-    label: rounded ? name + ':rounded' : name,
+    label: name + (rounded ? ':rounded' : '') + (morph ? ':morph' : ''),
     layout: program.layout,
     vertex: {
       module: program.vertex,
@@ -349,23 +352,32 @@ function kernelDescriptor(
   }
 }
 /** The exact pipelines each kernel is actually drawn with (raster.ts, rasterMaterial.ts):
- * - `bar` runs its rounded variant both opaque (into targets.material) and blended (direct canvas
- *   and composed scratch).
+ * - `bar` runs its single-region rounded variant and its multi-member morph variant, each opaque
+ *   (into targets.material) and blended (direct canvas and composed scratch).
  * - `pill`, `ink`, `lens`, and `sharedLift` always blend onto their attachment.
  * - All other kernels always draw opaque (`blend: false`).
  * Prewarming only the used blend variant(s) avoids compiling & realizing unused Metal PSOs. */
-type KernelVariant = { name: keyof typeof shaders; blend: boolean; rounded: boolean }
+type KernelVariant = {
+  name: keyof typeof shaders
+  blend: boolean
+  rounded: boolean
+  morph?: boolean
+}
 const BLENDED_ONLY_KERNELS = new Set<keyof typeof shaders>(['pill', 'ink', 'lens', 'sharedLift'])
 export const kernelVariants = (name: keyof typeof shaders): KernelVariant[] =>
   name === 'bar'
     ? [
-        { name, blend: false, rounded: true },
-        { name, blend: true, rounded: true },
+        { name, blend: false, rounded: true, morph: false },
+        { name, blend: true, rounded: true, morph: false },
+        { name, blend: false, rounded: true, morph: true },
+        { name, blend: true, rounded: true, morph: true },
       ]
-    : [{ name, blend: BLENDED_ONLY_KERNELS.has(name), rounded: false }]
+    : [{ name, blend: BLENDED_ONLY_KERNELS.has(name), rounded: false, morph: false }]
 export const ALL_EXACT_KERNELS = Object.keys(shaders) as readonly (keyof typeof shaders)[]
-const kernelKey = (name: string, blend: boolean, rounded: boolean) =>
-  name + blend + (rounded ? ':rounded' : '')
+const kernelKey = (name: string, blend: boolean, rounded: boolean, morph = false) =>
+  name + blend + (rounded ? ':rounded' : '') + (morph ? ':morph' : '')
+const isMorphBar = (name: keyof typeof shaders, values: Values) =>
+  name === 'bar' && Array.isArray(values.uMorphParams) && Number(values.uMorphParams[0]) > 0.5
 const deviceCopyModules = new WeakMap<GPUDevice, GPUShaderModule>()
 
 function copyShaderModule(device: GPUDevice) {
@@ -421,15 +433,15 @@ export async function prewarmKernels(
   const realizeOps: RealizeOp[] = collectRealize ?? []
   const tasks: Promise<void>[] = []
 
-  for (const { name, blend, rounded } of names.flatMap(kernelVariants)) {
-    const key = kernelKey(name, blend, rounded)
+  for (const { name, blend, rounded, morph = false } of names.flatMap(kernelVariants)) {
+    const key = kernelKey(name, blend, rounded, morph)
     if (kernels.has(key)) continue
     tasks.push(
       (async () => {
         try {
           const started = glassNow()
           const pipeline = await device.createRenderPipelineAsync(
-            kernelDescriptor(device, name, blend, rounded),
+            kernelDescriptor(device, name, blend, rounded, morph),
           )
           if (!collectRealize) glassTiming('prewarm-pipeline', started, key)
           if (!kernels.has(key)) {
@@ -452,7 +464,7 @@ export async function prewarmKernels(
           }
         } catch (error) {
           failures.push(
-            `${name}${blend ? ' (blend)' : ''}${rounded ? ' (rounded)' : ''}: ${error instanceof Error ? error.message : String(error)}`,
+            `${name}${blend ? ' (blend)' : ''}${rounded ? ' (rounded)' : ''}${morph ? ' (morph)' : ''}: ${error instanceof Error ? error.message : String(error)}`,
           )
         }
       })(),
@@ -641,11 +653,15 @@ export class Passes {
     attachment: readonly [number, number],
   ) {
     const shader = shaders[name]
-    const key = kernelKey(name, blend, rounded)
+    const morph = isMorphBar(name, values)
+    const key = kernelKey(name, blend, rounded, morph)
     let kernel = this.kernels.get(key)
     if (!kernel) {
       kernel = {
-        pipeline: renderPipeline(this.device, kernelDescriptor(this.device, name, blend, rounded)),
+        pipeline: renderPipeline(
+          this.device,
+          kernelDescriptor(this.device, name, blend, rounded, morph),
+        ),
       }
       this.kernels.set(key, kernel)
     }

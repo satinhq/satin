@@ -1,15 +1,5 @@
 export {
-  type MenuDirection,
-  MENU_ENVELOPE,
-  MENU_BUTTON,
-  MENU_PANEL,
-  MENU_MOTION_DURATIONS,
-  MENU_CADENCE,
   menuMaterialProgress,
   type MenuMotionFrame,
   sampleMenuMotion,
-  menuCadenceDuration,
-  sampleMenuCadence,
-  menuRetargetTime,
-  blendMenuFrames,
 } from '@satinhq/glass/internal'

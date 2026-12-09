@@ -8,6 +8,7 @@ import {
 } from '../sw/protocol.ts'
 
 function fixture(hidden = false) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const page = Object.assign(new EventTarget(), { hidden })
   const active = Object.assign(new EventTarget(), {
     state: 'activated',
@@ -87,6 +88,7 @@ let stop: (() => void) | undefined
 afterEach(() => {
   stop?.()
   stop = undefined
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -96,7 +98,7 @@ it('keeps a late cold-start download offscreen until suspension, even before inp
   stop = observer.dispose
   await vi.waitFor(() => expect(host.registration.update).toHaveBeenCalled())
   host.install()
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await vi.advanceTimersByTimeAsync(25)
   expect(window.location.reload).not.toHaveBeenCalled()
   host.visibility(true)
   await vi.waitFor(() => expect(window.location.reload).toHaveBeenCalledOnce())
@@ -110,7 +112,7 @@ it('keeps a download that finishes during warm resume until the next suspension'
   await vi.waitFor(() => expect(host.registration.update).toHaveBeenCalled())
   host.visibility(false)
   host.install()
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await vi.advanceTimersByTimeAsync(25)
   expect(window.location.reload).not.toHaveBeenCalled()
   host.visibility(true)
   await vi.waitFor(() => expect(window.location.reload).toHaveBeenCalledOnce())
@@ -124,7 +126,7 @@ it('protects a warm-resume draft until it is saved at a later suspension', async
   await vi.waitFor(() => expect(host.registration.update).toHaveBeenCalled())
   host.visibility(false)
   host.install()
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await vi.advanceTimersByTimeAsync(25)
   expect(window.location.reload).not.toHaveBeenCalled()
   clean = true
   host.visibility(true)
@@ -158,7 +160,7 @@ it('does not replace visible content on duplicate visibility events or reconnect
   host.visibility(false)
   host.events.dispatchEvent(new Event('online'))
   host.install()
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await vi.advanceTimersByTimeAsync(25)
   expect(window.location.reload).not.toHaveBeenCalled()
   host.visibility(true)
   await vi.waitFor(() => expect(window.location.reload).toHaveBeenCalledOnce())
@@ -172,7 +174,7 @@ it('disposes in-flight eligibility and download listeners without replacing the 
   host.install()
   host.visibility(true)
   host.events.dispatchEvent(new Event('online'))
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await vi.advanceTimersByTimeAsync(25)
   expect(window.location.reload).not.toHaveBeenCalled()
 })
 

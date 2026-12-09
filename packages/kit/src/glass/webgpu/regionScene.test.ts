@@ -17,7 +17,6 @@ import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
 import type { LayerDevice } from '../../../../glass/dist/webgpu/layers.js'
 import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 import { presentationUniforms } from '../../../../glass/dist/webgpu/presentationMaterial.js'
-import { createSurfaceClipPath } from '../../../../glass/dist/renderSpecs.js'
 import { GLASS_MENU_MORPH } from '../../../../glass/dist/lens/interactivePress.js'
 function installFixedPresenter(scene: RegionScene, raster: unknown, bitmap: ImageBitmap) {
   ;(scene as unknown as { presenters: Map<string, unknown> }).presenters.set('slot', {
@@ -129,7 +128,7 @@ it('accepts presentation retargets only for the admitted content generation', as
   })
   expect(scene.diagnostics().scene.regions[0]!.presentationViewportTrack).toEqual(next)
 })
-it('draws the sheet bottom contour independently in the GPU material and DOM aperture', () => {
+it('draws the sheet bottom contour in the GPU material', () => {
   const sheet: GlassRegion = {
     ...region,
     layer: { id: 'sheet-layer', depth: 2, attachment: { kind: 'fixed' } },
@@ -153,9 +152,6 @@ it('draws the sheet bottom contour independently in the GPU material and DOM ape
   )
   expect(spec.shape.first.bottomRadius).toBe(54)
   expect(presentationUniforms(spec, 'light').uBottomCorner).toEqual([54, 1, 0, 0])
-  const path = createSurfaceClipPath(spec)
-  expect(path).toContain('A 38 38')
-  expect(path).toContain('A 54 54')
 })
 it('does not acknowledge material when a scene has no transmitted backdrop', async () => {
   const scene = await initializedScene({} as LayerDevice)

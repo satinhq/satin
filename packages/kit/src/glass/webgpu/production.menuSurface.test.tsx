@@ -7,12 +7,13 @@ import { subscribeGlassErrors, type GlassError } from '../errors.ts'
 import { ProductionGlassRuntime } from './production.ts'
 import { openModal } from '../../modal/lifecycle.ts'
 import type { WebGPUClient } from './client.ts'
+import { TAB_CONTEXT_RADIUS } from './productionPlanes.ts'
 import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 
 // The real GlassPresentation and ProductionGlassRuntime: creation, scheduling (schedulePrepare,
-// requestAnimationFrame, scroll idling), the serial preparation, its installs and the menu surface
-// watchdog all run as in the app, on fake timers. Only the boundaries are replaced: the worker
-// client (acknowledgements can be withheld) and DOM rasterization (a capture can be made to hang).
+// requestAnimationFrame, scroll idling), the serial preparation and its installs all run as in
+// the app, on fake timers. Only the boundaries are replaced: the worker client (acknowledgements
+// can be withheld) and DOM rasterization (a capture can be made to hang).
 const boundary = vi.hoisted(() => ({
   transportFailed: false,
   initialized: 0,
@@ -25,9 +26,6 @@ const boundary = vi.hoisted(() => ({
   holdRaster: false,
   onRaster: undefined as (() => void) | undefined,
   rasterAcks: [] as (() => void)[],
-  holdMenuAck: false,
-  deferMenuAck: false,
-  menuAcks: [] as (() => void)[],
   photoSource: 'photo.png',
   pendingHost: undefined as HTMLElement | undefined,
   rasters: [] as {
@@ -95,13 +93,6 @@ vi.mock('./client.ts', () => ({
     }) {
       if (request.type === 'visible') boundary.visible = Boolean(request.visible)
       boundary.requests.push(request)
-      if (boundary.holdMenuAck && request.type === 'layer-source' && request.layerId === 'menu')
-        return new Promise(() => {})
-      // A controllable acknowledgement: held until the test releases it (in post order).
-      if (boundary.deferMenuAck && request.type === 'layer-source' && request.layerId === 'menu')
-        return new Promise(resolve => {
-          boundary.menuAcks.push(() => resolve({}))
-        })
       if (request.type === 'canonical' && request.request?.type === 'scene')
         return Promise.resolve({ navigation: 'navigation:1', presented: [] })
       return Promise.resolve({})
@@ -262,10 +253,7 @@ beforeEach(async () => {
     visible: true,
     pixelAcks: [],
     pixelStagings: [],
-    holdMenuAck: false,
     onRaster: undefined,
-    deferMenuAck: false,
-    menuAcks: [],
     photoSource: 'photo.png',
     pendingHost: undefined,
     rasters: [],
@@ -622,12 +610,12 @@ it('installs another plane update while keeping only the incomplete plane on its
 })
 
 /** The shared runtime's content plane at a real size (800 pt of content in a 600 pt scrollport). */
-function sizedContent(runtime: ProductionGlassRuntime) {
+function sizedContent(runtime: ProductionGlassRuntime, scrollHeight = 800) {
   vi.spyOn(content, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 600))
   Object.defineProperties(content, {
     clientWidth: { value: 440 },
     clientHeight: { value: 600 },
-    scrollHeight: { value: 800 },
+    scrollHeight: { value: scrollHeight },
   })
   return [...runtime.planes].find(([, plane]) => plane.host === content)![0]
 }
@@ -855,22 +843,33 @@ it("leaves a menu item sheet's content out under the closing menu, and captures 
   expect(errors).toEqual([])
 })
 
-function withTriggerSpec(runtime: ProductionGlassRuntime) {
-  const triggerSpec = {
-    id: 'right' as const,
-    frameX: 120,
-    frameY: 40,
-    frameWidth: 280,
-    frameHeight: 100,
-    sampleWidth: 280,
-    sampleHeight: 100,
-    shape: { first: { centerX: 241, centerY: 50, width: 44, height: 44, radius: 22 } },
-  }
-  const origSpecs = runtime.currentSpecs.bind(runtime)
-  vi.spyOn(runtime, 'currentSpecs').mockImplementation(() => [...origSpecs(), triggerSpec as never])
+const dockConsumer = (): GlassPresentationConsumer => ({
+  ...consumer(),
+  tabs: {
+    items: [{ id: 'library', label: 'Library' }, { id: 'settings', label: 'Settings' }],
+    selected: 'library',
+    onSelect() {},
+  },
+})
+
+async function mountWithDock() {
+  await act(async () => {
+    root.render(<GlassPresentation consumer={dockConsumer()} />)
+  })
 }
 
-it('keeps scrolling trigger sampling working after a post-composition dropped prepare in document-owned mode', async () => {
+function sampleDock(runtime: ProductionGlassRuntime, scroll: number) {
+  const { dockX, dockY, dockWidth, dockHeight, height } = runtime.options.geometry
+  return runtime.context?.sample(
+    dockX + 10.5 + (dockWidth - 20) / 4,
+    dockY + dockHeight / 2 + scroll,
+    TAB_CONTEXT_RADIUS,
+    scroll,
+    scroll + height,
+  )
+}
+
+it('keeps the committed tab material sample available after a post-composition dropped prepare in document-owned mode', async () => {
   const { activeCpuCompositionOwner } = await import('./productionPlanes.ts')
   const { glassNow, glassProfile } = await import('./profile.ts')
   const runtime = await (
@@ -880,9 +879,8 @@ it('keeps scrolling trigger sampling working after a post-composition dropped pr
   const postScroll = (top: number, left: number) =>
     (runtime as unknown as { postScroll: (t: number, l: number) => void }).postScroll(top, left)
   boundary.documentOwned = true
-  vi.spyOn(runtime, 'chromeSurfaces').mockReturnValue(true)
-  withTriggerSpec(runtime)
-  const id = sizedContent(runtime)
+  await mountWithDock()
+  const id = sizedContent(runtime, Math.ceil(runtime.options.geometry.height) + 500)
   const row = { kind: 'rect', id: 'row', color: '#fff', x: 0, y: 700, width: 440, height: 40 }
   boundary.contentNodes = [row]
   runtime.planes.clear()
@@ -891,7 +889,7 @@ it('keeps scrolling trigger sampling working after a post-composition dropped pr
   await prepare()
   const committedOwner = activeCpuCompositionOwner()
   expect(committedOwner).toBeDefined()
-  expect(runtime.triggerValues(0)).toBeDefined()
+  expect(sampleDock(runtime, 0)).toBeDefined()
 
   // Start a closing menu from inside the raster hook so the prepare completes rastering AND runs
   // composeMaterialContext(), then drops on menu morph right before commit (productionPrepare:676).
@@ -921,14 +919,14 @@ it('keeps scrolling trigger sampling working after a post-composition dropped pr
   ).toBe(false)
 
   // The active CPU composition slot must still belong to the committed context, and scrolling to
-  // an unsampled offset must neither throw nor drop trigger updates.
+  // an unsampled offset must still reach the renderer and keep the dock context available.
   expect(activeCpuCompositionOwner()?.composition).toBe(committedOwner!.composition)
   const before = boundary.requests.length
   expect(() => postScroll(240, 0)).not.toThrow()
   const scrollReq = boundary.requests.slice(before).find(req => req.type === 'source-scroll') as
-    { trigger?: unknown } | undefined
-  expect(scrollReq?.trigger).toBeDefined()
-  expect(runtime.triggerValues(240)).toBeDefined()
+    { y?: number } | undefined
+  expect(scrollReq?.y).toBe(240)
+  expect(sampleDock(runtime, 240)).toBeDefined()
   expect(errors).toEqual([])
 })
 
@@ -941,14 +939,14 @@ it('clears material context on teardown so scroll never throws and rebind rebuil
   const postScroll = (top: number, left: number) =>
     (runtime as unknown as { postScroll: (t: number, l: number) => void }).postScroll(top, left)
   boundary.documentOwned = true
-  withTriggerSpec(runtime)
-  const id = sizedContent(runtime)
+  await mountWithDock()
+  const id = sizedContent(runtime, Math.ceil(runtime.options.geometry.height) + 500)
   runtime.planes.clear()
   runtime.planeCanvases.clear()
   runtime.damaged.add(id)
   await prepare()
   expect(activeCpuCompositionOwner()).toBeDefined()
-  expect(runtime.triggerValues(0)).toBeDefined()
+  expect(sampleDock(runtime, 0)).toBeDefined()
 
   // Remounting GlassPresentation runs teardown() + rebind() on the shared runtime. First unmount
   // so we can verify both teardown state and scrolling before the rebind's prepare runs.
@@ -958,14 +956,12 @@ it('clears material context on teardown so scroll never throws and rebind rebuil
   expect(activeCpuCompositionOwner()).toBeUndefined()
   expect(runtime.context).toBeUndefined()
   expect(() => postScroll(220, 0)).not.toThrow()
-  expect(runtime.triggerValues(220)).toBeUndefined()
+  expect(sampleDock(runtime, 220)).toBeUndefined()
 
   // Remount rebinds the shared runtime (which calls teardown + attach + schedulePrepare) and
   // rebuilds runtime.context from existing planeCanvases with zero re-rasters.
   const rastersBeforeRemount = boundary.rasters.length
-  await act(async () => {
-    root.render(<GlassPresentation consumer={consumer()} />)
-  })
+  await mountWithDock()
   // Scroll immediately after rebind before the new prepare finishes: must never throw.
   expect(() => postScroll(220, 0)).not.toThrow()
   await flush(100)
@@ -973,7 +969,7 @@ it('clears material context on teardown so scroll never throws and rebind rebuil
   expect(boundary.rasters.slice(rastersBeforeRemount)).toHaveLength(0)
   expect(runtime.context).toBeDefined()
   expect(activeCpuCompositionOwner()).toBeDefined()
-  expect(runtime.triggerValues(220)).toBeDefined()
+  expect(sampleDock(runtime, 220)).toBeDefined()
   expect(errors).toEqual([])
 })
 

@@ -18,11 +18,6 @@ export type ReferenceLensPreset = Readonly<{
 export const REFERENCE_CLEAR_KNOTS = [
   30, 29, 27, 18, 11, 7, 4.5, 2.5, 1.2, 0.5, 0, 0, 0, 0, 0, 0,
 ] as const
-/** Align the GPU material edge with the inner edge of the one-pixel DOM/native rim. */
-export const REFERENCE_APERTURE_REGISTRATION_INSET_CSS_PX = 1
-/** WebKit rasterizes the path one CSS pixel outside its numeric top edge at DPR 3. */
-export const REFERENCE_APERTURE_CLIP_INSET_CSS_PX = 2
-
 export const REFERENCE_LENS_PRESETS: Readonly<Record<ReferenceVariant, ReferenceLensPreset>> = {
   clear: {
     bandBlurCssPx: 4,

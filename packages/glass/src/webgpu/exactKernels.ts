@@ -83,25 +83,75 @@ export const EXACT_SLOTS = {
   occluderShape: 7,
 } as const
 
+const BAR_MORPH_GLOBALS =
+  'var<private> effControlSize: vec4<f32>;\n' +
+  'var<private> effControlTransmission: vec4<f32>;\n' +
+  'var<private> effControlBlur: vec4<f32>;\n' +
+  'var<private> effHalfShort: f32;\n' +
+  'var<private> effNormCoord: vec2<f32>;\n'
+
+const BAR_MORPH_INIT_BLOCK =
+  '    if (global.uMorphParams_slot.x > 0.5f) {\n' +
+  '        initMorphOptics(vFilterCoord_1 * global.uResolution_slot.xy);\n' +
+  '    } else {\n' +
+  '        effControlSize = global.uControlSize_slot;\n' +
+  '        effControlTransmission = global.uControlTransmission_slot;\n' +
+  '        effControlBlur = global.uControlBlur_slot;\n' +
+  '        effHalfShort = min(global.uShape_slot.z, global.uShape_slot.w);\n' +
+  '        effNormCoord = p_20 / max(global.uShape_slot.zw, vec2<f32>(0.001f));\n' +
+  '    }\n'
+
+const BAR_MORPH_FN_RE = /fn initMorphOptics\(point: vec2<f32>\) \{[\s\S]*?\n\}\n\n/
+
+/** Specializes the bar kernel for single-region draws (`uMorphParams.x <= 0.5`) by removing the
+ * multi-member morph-optics private globals and `initMorphOptics` stack array so single-region
+ * fragments keep the lowest register/occupancy tier on mobile tile GPUs. */
+function singleRegionBarWGSL(wgsl: string) {
+  if (
+    !wgsl.includes(BAR_MORPH_GLOBALS) ||
+    !wgsl.includes(BAR_MORPH_INIT_BLOCK) ||
+    !BAR_MORPH_FN_RE.test(wgsl)
+  )
+    throw Error(
+      'Glass kernel bar does not have the morph-optics blocks expected for specialization',
+    )
+  const stripped = wgsl
+    .replace(BAR_MORPH_GLOBALS, '')
+    .replace(BAR_MORPH_FN_RE, '')
+    .replace(BAR_MORPH_INIT_BLOCK, '')
+    .replaceAll('effControlSize', 'global.uControlSize_slot')
+    .replaceAll('effControlTransmission', 'global.uControlTransmission_slot')
+    .replaceAll('effControlBlur', 'global.uControlBlur_slot')
+    .replaceAll('effHalfShort', 'min(global.uShape_slot.z, global.uShape_slot.w)')
+    .replaceAll('effNormCoord', '(p_20 / max(global.uShape_slot.zw, vec2<f32>(0.001f)))')
+  if (/\b(?:effControl|effHalfShort|effNormCoord|initMorphOptics)\b/.test(stripped))
+    throw Error('Glass kernel bar specialization left an unresolved morph-optics identifier')
+  return stripped
+}
+
 /** The exact entry for kernel `name`. `rounded` (the bar kernel only) also reproduces the RGBA8 store
  * of the material target and the tint pass that read it texel for texel, so that the kernel can
- * draw where those passes' results were read (a canvas, the composed scratch). */
+ * draw where those passes' results were read (a canvas, the composed scratch). `morph` (the bar
+ * kernel only) retains multi-member morph-optics evaluation; single-region draws omit it to avoid
+ * static per-thread register pressure. */
 export function exactKernelWGSL(
   name: ExactKernel,
   wgsl: string,
   uniformCount: number,
   rounded: boolean,
+  morph = false,
 ) {
+  const source = name === 'bar' && !morph ? singleRegionBarWGSL(wgsl) : wgsl
   const kernel = exactKernels[name]
-  const struct = /struct Parameters \{\n([^}]*)\}/.exec(wgsl)
+  const struct = /struct Parameters \{\n([^}]*)\}/.exec(source)
   const fields = struct ? (struct[1].match(/_slot: vec4<f32>,/g) ?? []).length : -1
   if (
     !struct ||
     fields < uniformCount ||
     fields > uniformCount + 3 ||
-    !KERNEL_ENTRY.test(wgsl) ||
-    wgsl.split(kernel.derivative).length !== 2 ||
-    !otherDerivativesUnreachable(wgsl, kernel.derivative)
+    !KERNEL_ENTRY.test(source) ||
+    source.split(kernel.derivative).length !== 2 ||
+    !otherDerivativesUnreachable(source, kernel.derivative)
   )
     throw Error(`Glass kernel ${name} does not have the shape its exact variant expects`)
   // Pad to the three vertex slots (a kernel names the ones it reads itself), then this file's.
@@ -117,7 +167,7 @@ export function exactKernelWGSL(
       '    uRoundedTint_slot: vec4<f32>,\n' +
       '    uOccluderParams_slot: vec4<f32>,\n' +
       '    uOccluderShape_slot: vec4<f32>,\n'
-  const body = wgsl
+  const body = source
     .replace(struct[0], `struct Parameters {\n${slots}}`)
     .replace(
       KERNEL_ENTRY,

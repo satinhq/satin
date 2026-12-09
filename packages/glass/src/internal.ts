@@ -138,21 +138,7 @@ export {
   sampleMenuMorph,
   transitionMenuMorph,
 } from './lens/menuMorphMotion.ts'
-export {
-  type MenuDirection,
-  MENU_ENVELOPE,
-  MENU_BUTTON,
-  MENU_PANEL,
-  MENU_MOTION_DURATIONS,
-  MENU_CADENCE,
-  menuMaterialProgress,
-  type MenuMotionFrame,
-  sampleMenuMotion,
-  menuCadenceDuration,
-  sampleMenuCadence,
-  menuRetargetTime,
-  blendMenuFrames,
-} from './lens/menuMotion.ts'
+export { menuMaterialProgress, type MenuMotionFrame, sampleMenuMotion } from './lens/menuMotion.ts'
 
 export { type MenuSpring, menuSpring, menuSpringSettle } from './lens/menuSpring.ts'
 
@@ -227,7 +213,6 @@ export {
   type GlassTouchLight,
   type SurfaceRenderSpec,
   type ChromeBandSpec,
-  createSurfaceClipPath,
   type Scenario,
   type ScenarioMetrics,
   type BridgeMode,
@@ -335,7 +320,6 @@ export {
   captureRegionForeground,
   GLASS_PRESS_OPACITY_ANIMATION,
 } from './webgpu/foreground.ts'
-export { PageFrameHost } from './webgpu/frameClock.ts'
 
 export { tabHeldGeometry } from './webgpu/interactionProfiles.ts'
 export {

@@ -69,7 +69,9 @@ beforeEach(() => {
 })
 
 it('shows a usable install failure when the prelaunch runtime never installed', async () => {
+  vi.useFakeTimers()
   load(installPage(app, 'install'), true)
+  await vi.advanceTimersByTimeAsync(850)
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull())
   const failure = document.querySelector('[role="alert"]')!
   expect(failure.textContent).toContain('The install page could not open. Please retry.')
@@ -78,16 +80,19 @@ it('shows a usable install failure when the prelaunch runtime never installed', 
   expect(location.reload).toHaveBeenCalledOnce()
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 it('runs the minified deployment check with the behaviour of the original', async () => {
+  vi.useFakeTimers()
   const scripts = load(installPage(app, 'install'))
   expect(scripts).toHaveLength(5)
   // Minified: the check's parameter names are gone, its words are not.
   expect(scripts[3]).not.toContain('requestTimeoutMs')
   expect(scripts[3]).toContain('This app is misconfigured')
+  await vi.advanceTimersByTimeAsync(750)
   await vi.waitFor(() => expect(prelaunchDOM.getElementById('satin-launch-error')).not.toBeNull())
   const minified = prelaunchDOM.getElementById('satin-launch-error')!.innerHTML
   // The test document has no real origin, so the manifest link cannot match the build.
@@ -100,7 +105,9 @@ it('runs the minified deployment check with the behaviour of the original', asyn
   // The same situation through the original, unminified functions.
   document.body.innerHTML =
     '<section id="satin-install-check" hidden></section><section id="satin-install-guide"></section>'
-  await installPageCheck(deploymentExpectation(app, '/'), checkDeployment)
+  const checked = installPageCheck(deploymentExpectation(app, '/'), checkDeployment)
+  await vi.advanceTimersByTimeAsync(750)
+  await checked
   const original = prelaunchDOM.getElementById('satin-launch-error')!
   expect(minified).toBe(original.innerHTML)
 })

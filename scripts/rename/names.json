@@ -4,7 +4,7 @@
   "slug": "satin",
   "domain": "satin.build",
   "repository": "https://github.com/satinhq/satin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "distTag": "latest",
   "createPackage": "create-satin",
   "profiles": {

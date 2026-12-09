@@ -36,7 +36,6 @@ export async function prepareNavigation(
   runtime.navigationRelease = release
   if (state.active) {
     runtime.preparedSignature = ''
-    runtime.menuCancel()
     runtime.pointer = false
     runtime.tabInput('reset', runtime.options.geometry.tabBarSelectedIndex ?? 0, true)
   }
@@ -77,6 +76,7 @@ export async function prepareNavigation(
       release?.()
     }
   }
+  runtime.cancelBackgroundYield('navigation')
   runtime.serial = runtime.serial.then(run, run)
   return runtime.serial
 }
