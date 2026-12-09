@@ -20,7 +20,6 @@ it.each(['entrance', 'drag', 'dismissal'])(
     Object.assign(runtime, {
       options: {
         appearance: 'light',
-        menuEnabled: false,
         elements: { contentHost: page },
         geometry: {
           width: 440,
@@ -40,7 +39,6 @@ it.each(['entrance', 'drag', 'dismissal'])(
           tabBarSelectedIndex: 0,
         },
       },
-      menuResting: () => true,
     })
     expect(runtime.currentSpecs().find(spec => spec.id === 'dock')?.backdropExclusions).toEqual([
       backdropOwner(sheet),

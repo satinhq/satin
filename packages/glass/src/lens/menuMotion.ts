@@ -36,15 +36,6 @@ export const MENU_MOTION_DURATIONS = Object.freeze({
   open: nativeFits.open.geometry.width.durationSeconds,
 })
 
-export const MENU_CADENCE = Object.freeze({
-  // Fresh 7o2 footage shows a return after the threshold track disappears.
-  // Continue to the actual button instead of holding a 60 x 74 silhouette.
-  closeSettleSeconds: 0,
-  closedHoldSeconds: 0.24,
-  // Native reference closes by the mandated outside HID tap 1.5 s after open.
-  openHoldSeconds: 1.5,
-})
-
 function clamp(value: number, low: number, high: number) {
   return Math.max(low, Math.min(high, value))
 }
@@ -276,117 +267,6 @@ function sampleMenuClose(seconds: number, appearance: Appearance): MenuMotionFra
       rimAlpha: rimAlpha(appearance),
       rimBandCssPx: 1.5,
       whiteMix: 0,
-    },
-  }
-}
-
-export function menuCadenceDuration() {
-  return (
-    MENU_MOTION_DURATIONS.open +
-    MENU_CADENCE.openHoldSeconds +
-    MENU_MOTION_DURATIONS.close +
-    MENU_CADENCE.closeSettleSeconds +
-    MENU_CADENCE.closedHoldSeconds
-  )
-}
-
-export function sampleMenuCadence(seconds: number, appearance: Appearance, reducedMotion: boolean) {
-  if (seconds < MENU_MOTION_DURATIONS.open) {
-    return {
-      direction: 'open' as const,
-      frame: sampleMenuMotion('open', seconds, appearance, reducedMotion),
-    }
-  }
-  const closeAt = MENU_MOTION_DURATIONS.open + MENU_CADENCE.openHoldSeconds
-  if (seconds < closeAt) {
-    return {
-      direction: 'open' as const,
-      frame: sampleMenuMotion('open', MENU_MOTION_DURATIONS.open, appearance, reducedMotion),
-    }
-  }
-  const closeFitAt = closeAt + MENU_MOTION_DURATIONS.close
-  if (seconds < closeFitAt + MENU_CADENCE.closeSettleSeconds) {
-    return {
-      direction: 'close' as const,
-      frame: sampleMenuMotion('close', seconds - closeAt, appearance, reducedMotion),
-    }
-  }
-  return { direction: 'close' as const, frame: sampleMenuMotion('close', 0, appearance, true) }
-}
-
-/** Restart an interrupted transition near the current geometry, not at its
- * opposite endpoint. This is an interruption policy, not a native timing fit. */
-export function menuRetargetTime(
-  frame: MenuMotionFrame,
-  direction: MenuDirection,
-  appearance: Appearance,
-) {
-  const from = frame.shape.first
-  let best = 0,
-    error = Infinity
-  for (let i = 0; i <= 120; i++) {
-    const seconds = (MENU_MOTION_DURATIONS[direction] * i) / 120
-    const sample = sampleMenuMotion(direction, seconds, appearance, false).shape.first
-    const distance =
-      (sample.centerX - from.centerX) ** 2 +
-      (sample.centerY - from.centerY) ** 2 +
-      (sample.halfWidth - from.halfWidth) ** 2 +
-      (sample.halfHeight - from.halfHeight) ** 2
-    if (distance < error) {
-      error = distance
-      best = seconds
-    }
-  }
-  return Math.min(best, MENU_MOTION_DURATIONS[direction] - 1 / 60)
-}
-
-export function blendMenuFrames(
-  from: MenuMotionFrame,
-  to: MenuMotionFrame,
-  progress: number,
-): MenuMotionFrame {
-  if (progress <= 0) return from
-  if (progress >= 1) return to
-  const t = smoothstep(progress)
-  const mix = (a: number, b: number) => a + (b - a) * t
-  const capsule = (a: SurfaceShape['first'], b: SurfaceShape['first']) => ({
-    centerX: mix(a.centerX, b.centerX),
-    centerY: mix(a.centerY, b.centerY),
-    halfWidth: mix(a.halfWidth, b.halfWidth),
-    halfHeight: mix(a.halfHeight, b.halfHeight),
-    radius: mix(a.radius, b.radius),
-  })
-  return {
-    materialMix: mix(from.materialMix, to.materialMix),
-    menuTintMix: mix(from.menuTintMix, to.menuTintMix),
-    itemBlur: mix(from.itemBlur, to.itemBlur),
-    itemOffsetX: mix(from.itemOffsetX, to.itemOffsetX),
-    itemOpacity: mix(from.itemOpacity, to.itemOpacity),
-    openProgress: mix(from.openProgress, to.openProgress),
-    triggerOpacity: mix(from.triggerOpacity, to.triggerOpacity),
-    returningTrigger:
-      from.returningTrigger || to.returningTrigger
-        ? {
-            centerX: mix(
-              from.returningTrigger?.centerX ?? localX(MENU_BUTTON.centerX),
-              to.returningTrigger?.centerX ?? localX(MENU_BUTTON.centerX),
-            ),
-            centerY: mix(
-              from.returningTrigger?.centerY ?? localY(MENU_BUTTON.centerY),
-              to.returningTrigger?.centerY ?? localY(MENU_BUTTON.centerY),
-            ),
-            radius: mix(
-              from.returningTrigger?.radius ?? MENU_BUTTON.diameter / 2,
-              to.returningTrigger?.radius ?? MENU_BUTTON.diameter / 2,
-            ),
-            mix: mix(from.returningTrigger?.mix ?? 0, to.returningTrigger?.mix ?? 0),
-          }
-        : undefined,
-    shape: {
-      ...to.shape,
-      blendRadius: mix(from.shape.blendRadius, to.shape.blendRadius),
-      first: capsule(from.shape.first, to.shape.first),
-      second: capsule(from.shape.second ?? from.shape.first, to.shape.second ?? to.shape.first),
     },
   }
 }

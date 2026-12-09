@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import sharp from 'sharp'
 import { checkDeployment as runCheckDeployment, type DeploymentExpectation } from './deployment.ts'
@@ -25,6 +25,30 @@ const expected: DeploymentExpectation = {
   launchColors: { light: '#ffffff', dark: '#ffffff' },
 }
 let fault = ''
+
+async function checkWithIconRetries(
+  icon: typeof fetch,
+  check = checkDeployment,
+) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let requested!: () => void
+  const iconRequested = new Promise<void>(resolve => (requested = resolve))
+  try {
+    const checking = check(expected, origin + '/install', (input, init) => {
+      if (!String(input).endsWith('/icon.png')) return fetch(input, init)
+      requested()
+      return icon(input, init)
+    })
+    // The local HTTP server still serves the rest of the deployment. Start the
+    // virtual backoff only once the synthetic icon response has been requested.
+    await Promise.race([iconRequested, checking])
+    await vi.advanceTimersByTimeAsync(750)
+    return await checking
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 beforeAll(async () => {
   server = createServer((request, response) => {
     const path = request.url!
@@ -250,14 +274,13 @@ it.each([
 it.each([true, false])(
   'distinguishes subresource transport failure from HTTP failure: %s',
   async transportFailure => {
-    const fetcher: typeof fetch = async (input, options) => {
-      if (String(input).includes('/icon.png')) {
+    const failures = await checkWithIconRetries(
+      async () => {
         if (transportFailure) throw new TypeError('Connection lost')
         return new Response('missing', { status: 404 })
-      }
-      return fetch(input, options)
-    }
-    const failures = await runCheckDeployment(expected, origin + '/install', fetcher)
+      },
+      runCheckDeployment,
+    )
     const failure = failures.find(item => item.check === 'Icon')
     expect(failure?.transient).toBe(transportFailure)
     expect(failure?.fix).toMatch(transportFailure ? /server or connection/ : /base|deploy|Deploy/)
@@ -269,14 +292,10 @@ it.each([502, 503])(
   async status => {
     fault = ''
     let attempts = 0
-    const fetcher: typeof fetch = async (input, init) => {
-      if (String(input).endsWith('/icon.png')) {
-        attempts++
-        return new Response('Unavailable', { status })
-      }
-      return fetch(input, init)
-    }
-    const failures = await checkDeployment(expected, origin + '/install', fetcher)
+    const failures = await checkWithIconRetries(async () => {
+      attempts++
+      return new Response('Unavailable', { status })
+    })
     expect(attempts).toBe(3)
     expect(failures).toContainEqual(
       expect.objectContaining({ transient: true, status: expect.stringContaining(String(status)) }),
@@ -286,11 +305,10 @@ it.each([502, 503])(
 it('recovers an intermittent 502 without reporting a deployment mismatch', async () => {
   fault = ''
   let attempts = 0
-  const fetcher: typeof fetch = async (input, init) => {
-    if (String(input).endsWith('/icon.png') && ++attempts < 3)
-      return new Response('Unavailable', { status: 502 })
+  const failures = await checkWithIconRetries(async (input, init) => {
+    if (++attempts < 3) return new Response('Unavailable', { status: 502 })
     return fetch(input, init)
-  }
-  expect(await checkDeployment(expected, origin + '/install', fetcher)).toEqual([])
+  })
+  expect(failures).toEqual([])
   expect(attempts).toBe(3)
 })

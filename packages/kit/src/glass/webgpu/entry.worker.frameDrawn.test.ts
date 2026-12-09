@@ -1,4 +1,3 @@
-import { PageFrameHost } from '../../../../glass/dist/webgpu/frameClock.js'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('../../../../glass/dist/webgpu/passes.js', () => ({ prewarmKernels: async () => {} }))
@@ -138,7 +137,6 @@ beforeEach(async () => {
   replies = new Map()
   completions = new Map()
   vi.stubGlobal('self', globalThis)
-  const pageFrames = new PageFrameHost()
   vi.stubGlobal(
     'postMessage',
     (reply: {
@@ -146,15 +144,7 @@ beforeEach(async () => {
       error?: string
       adapterRecovery?: boolean
       appearanceRevision?: number
-      glassFrame?: { token: number; cancel?: boolean }
     }) => {
-      if (
-        pageFrames.receive(reply, data => {
-          const handler = globalThis.onmessage as (event: MessageEvent) => void
-          handler({ data } as MessageEvent)
-        })
-      )
-        return
       if (typeof reply.adapterRecovery === 'boolean')
         frames.recoveryEvents.push(reply.adapterRecovery)
       if (reply.appearanceRevision) {
@@ -205,6 +195,7 @@ it('does not answer drawn when nothing has drawn the offset, even with no frame 
 })
 
 it('waits for the frame that draws the offset, and only that offset', async () => {
+  vi.useFakeTimers()
   await initialize()
   await send({ type: 'source-scroll', y: 200 })
   let answered: unknown
@@ -212,22 +203,23 @@ it('waits for the frame that draws the offset, and only that offset', async () =
   completions.set(id, () => (answered = replies.get(id)?.value))
   const handler = globalThis.onmessage as (event: MessageEvent) => void
   handler({ data: { id, request: { type: 'frame-drawn', y: 200 } } } as MessageEvent)
-  await new Promise(resolve => setTimeout(resolve, 5))
+  await vi.advanceTimersByTimeAsync(5)
   expect(answered).toBeUndefined()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await vi.advanceTimersByTimeAsync(20)
   frames.animationFrame?.()
-  await new Promise(resolve => setTimeout(resolve, 5))
+  await vi.advanceTimersByTimeAsync(5)
   expect(answered).toEqual({ drawn: true })
   // An offset the renderer was never given is never reported drawn, however many frames pass.
   const never = send({ type: 'frame-drawn', y: 260 })
   for (let frame = 0; frame < 4; frame++) {
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
     frames.animationFrame?.()
   }
   expect(await never).toEqual({ drawn: false })
 })
 
 it('does not hold the requests behind it while it waits for its frame', async () => {
+  vi.useFakeTimers()
   await initialize()
   await send({ type: 'source-scroll', y: 300 })
   let answered: unknown
@@ -238,9 +230,9 @@ it('does not hold the requests behind it while it waits for its frame', async ()
   // A later scroll offset is applied at once, before the frame the wait is for.
   await send({ type: 'source-scroll', y: 340 })
   expect(answered).toBeUndefined()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await vi.advanceTimersByTimeAsync(20)
   frames.animationFrame?.()
-  await new Promise(resolve => setTimeout(resolve, 5))
+  await vi.advanceTimersByTimeAsync(5)
   // That frame drew 340, not 300: 300 is reported not drawn after it, without waiting further.
   expect(answered).toEqual({ drawn: false })
   expect(await send({ type: 'frame-drawn', y: 340 })).toEqual({ drawn: true })

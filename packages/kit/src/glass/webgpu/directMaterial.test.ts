@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { Backdrop } from '../../../../glass/dist/webgpu/backdrop.js'
 import { encodeScrollEdges, prewarmScrollEdges } from '../../../../glass/dist/webgpu/edgePass.js'
 import { Passes } from '../../../../glass/dist/webgpu/passes.js'
+import { shaders } from '../../../../glass/dist/webgpu/shaders.js'
 import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
 import { setResultPathForced } from '../../../../glass/dist/webgpu/passLedger.js'
 import type { Target } from '../../../../glass/dist/webgpu/passes.js'
@@ -328,17 +329,35 @@ it("the bar kernel's exact variant takes its coordinates and derivative from the
   expect(fragment.split('materialLobe(')).toHaveLength(2)
   expect(fragment).toContain('fn main(@builtin(position) position: vec4<f32>)')
   expect(fragment).toContain('round(saturate(colour) * 255.0) / 255.0')
-  // 78 bar uniforms, the three vertex slots, then pixel frame, quad origin and tint.
+  // Bar uniforms, the three vertex slots, then pixel frame, quad origin and tint.
+  const exactStart = shaders.bar.uniforms.length + 3
   const slot = (index: number) => [...written[0].subarray(index * 4, index * 4 + 4)]
-  expect(slot(81)).toEqual([237, 12, 252, 252])
-  expect(slot(82).slice(0, 2)).toEqual([237, 12])
-  expect(slot(83).map(v => +v.toFixed(2))).toEqual([0.1, 0.2, 0.3, 0.4])
-  // Without a given pixel frame, a draw covers its whole target from pixel (0, 0).
-  given.__pixelFrame = undefined as unknown as number[]
-  given.__quadOrigin = undefined as unknown as number[]
-  passes.kernelDraw('bar', values, textures, false, true, [252, 252])
-  expect([...written[1].subarray(81 * 4, 83 * 4)]).toEqual([0, 0, 252, 252, 0, 0, 0, 0])
-  passes.destroy()
+  try {
+    expect(slot(exactStart)).toEqual([237, 12, 252, 252])
+    expect(slot(exactStart + 1).slice(0, 2)).toEqual([237, 12])
+    expect(slot(exactStart + 2).map(v => +v.toFixed(2))).toEqual([0.1, 0.2, 0.3, 0.4])
+    // Single-region bar specialization omits morph-optics private globals and stack array;
+    // multi-member morph fields select the `:morph` pipeline variant that retains them.
+    expect(fragment).not.toContain('var<private> effControl')
+    expect(fragment).not.toContain('fn initMorphOptics(')
+    const singleDraw = passes.kernelDraw('bar', values, textures, true, true, [1170, 633])
+    given.uMorphParams = [2, 24, 0, 0]
+    const morphDraw = passes.kernelDraw('bar', values, textures, true, true, [1170, 633])
+    expect(morphDraw.pipeline).not.toBe(singleDraw.pipeline)
+    const morphFragment = modules.find(code => code.includes('fn initMorphOptics('))
+    expect(morphFragment).toBeDefined()
+    expect(morphFragment).toContain('var<private> effControlBlur: vec4<f32>;')
+    given.uMorphParams = undefined as unknown as number[]
+    // Without a given pixel frame, a draw covers its whole target from pixel (0, 0).
+    given.__pixelFrame = undefined as unknown as number[]
+    given.__quadOrigin = undefined as unknown as number[]
+    passes.kernelDraw('bar', values, textures, false, true, [252, 252])
+    expect([...written[3].subarray(exactStart * 4, (exactStart + 2) * 4)]).toEqual([
+      0, 0, 252, 252, 0, 0, 0, 0,
+    ])
+  } finally {
+    passes.destroy()
+  }
 })
 
 it("a direct draw keeps each kernel's result-path frame and quad pairing, moved onto the canvas", () => {

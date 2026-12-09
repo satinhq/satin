@@ -19,6 +19,8 @@ const { Pressable } = await import('../press/Pressable.tsx')
 const { cancelPointerPressForOwnedGesture } = await import('../press/gestureArbitration.ts')
 const { horizontalDragBlocksBack } = await import('../navigation/horizontalDrag.ts')
 const { Slider, Toggle } = await import('../list-form/ListForm.tsx')
+const { glassRegionClock } = await import('./glassContact.ts')
+const { ControlLens } = await import('./ControlLens.tsx')
 
 const mounted: Array<() => void> = []
 afterEach(() => {
@@ -195,11 +197,19 @@ it('native mode (default): a glass button lets the back swipe through and stays 
   // Held through the swipe (no release at the claim), released with the finger; no tap.
   expect(inputs.map(input => input.phase)).toEqual(['pressed', 'dragging', 'releasing'])
   expect(pressed).not.toHaveBeenCalled()
-  // Any other claim (a scroll) still releases it at once.
+  // Any other claim (a scroll) releases it at once.
   inputs.length = 0
   pointer('pointerdown', button, 10, 4)
-  act(() => void cancelPointerPressForOwnedGesture(4, 'back-swipe'))
-  act(() => void cancelPointerPressForOwnedGesture(4))
+  act(() => void cancelPointerPressForOwnedGesture(4, 'scroll'))
+  expect(inputs.map(input => input.phase)).toEqual(['pressed', 'releasing'])
+  pointer('pointerup', document.body, 10, 4)
+  // The first claim owns the touch: a later one does not take it from the back swipe.
+  inputs.length = 0
+  pointer('pointerdown', button, 10, 5)
+  act(() => void cancelPointerPressForOwnedGesture(5, 'back-swipe'))
+  act(() => void cancelPointerPressForOwnedGesture(5, 'scroll'))
+  expect(inputs.map(input => input.phase)).toEqual(['pressed'])
+  pointer('pointerup', document.body, 10, 5)
   expect(inputs.map(input => input.phase)).toEqual(['pressed', 'releasing'])
 })
 
@@ -309,3 +319,61 @@ it.each(['slider', 'toggle'] as const)(
     expect(moveTouch(control)).toBe(false)
   },
 )
+
+it('a Toggle drag keeps its touch when the node under the finger is replaced mid-drag', () => {
+  const changed = vi.fn()
+  const { host } = mount(<Toggle checked={false} onChange={changed} label="Wi-Fi" />)
+  thumbControl(host)
+  const thumb = host.querySelector('[data-satin-toggle-thumb]')!
+  pointer('pointerdown', thumb, 10)
+  pointer('pointermove', document.body, 40)
+  // The node the finger landed on leaves the document (a re-render replaced it). The touch's
+  // session follows the control's own element, so the drag goes on to its lift.
+  thumb.replaceWith(thumb.cloneNode(true))
+  pointer('pointermove', document.body, 70)
+  pointer('pointerup', document.body, 70)
+  expect(changed).toHaveBeenCalledWith(true)
+})
+
+it('a segmented bar disabled mid-press puts its thumb glass at rest at once', async () => {
+  const { host, inputs } = mount(
+    <GlassBackground shape="capsule" selection={{ index: 0, count: 2, onSelect: noop }} />,
+  )
+  const bar = host.querySelector('canvas')!.parentElement!
+  pointer('pointerdown', bar, 10)
+  expect(inputs.at(-1)?.phase).toBe('pressed')
+  bar.setAttribute('aria-disabled', 'true')
+  await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+  expect(inputs.at(-1)?.phase).toBe('rest')
+  const afterDisable = inputs.length
+  pointer('pointermove', document.body, 60)
+  pointer('pointerup', document.body, 60)
+  expect(inputs).toHaveLength(afterDisable)
+})
+
+it('the region clock forgets the regions of thumb lenses, bar buttons and segmented bars', () => {
+  const before = glassRegionClock.size()
+  const lens: { current: import('./ControlLens.tsx').ControlLensHandle | null } = { current: null }
+  const { host, render } = mount(
+    <>
+      <ControlLens kind="toggle" active handle={lens} />
+      <Pressable aria-label="Back" onPress={noop}>
+        <span>
+          <GlassBackground shape="circle" interactive />
+        </span>
+      </Pressable>
+      <GlassBackground shape="capsule" selection={{ index: 0, count: 2, onSelect: noop }} />
+    </>,
+  )
+  act(() => lens.current!.interact('pressed', 0, performance.timeOrigin + performance.now()))
+  const pressAndLift = (target: Element, pointerId: number) => {
+    pointer('pointerdown', target, 10, pointerId)
+    pointer('pointerup', document.body, 10, pointerId)
+  }
+  pressAndLift(host.querySelector('[data-satin-pressable]')!, 12)
+  const bars = host.querySelectorAll('[data-satin-glass-region-canvas]')
+  pressAndLift(bars[bars.length - 1]!.parentElement!, 13)
+  expect(glassRegionClock.size()).toBe(before + 3)
+  render(null)
+  expect(glassRegionClock.size()).toBe(before)
+})

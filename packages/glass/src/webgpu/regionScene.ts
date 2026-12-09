@@ -264,6 +264,7 @@ export function fieldRegionSpec(
             shapeTrackRadius(region.shapeTrack, at, radius),
           )
         : radius,
+      restShortSide: Math.min(frame.width, frame.height),
     }
   })
   return {
@@ -296,13 +297,6 @@ const MENU_PHONE_CLOSE_HOLD = 10
 /** A release older than this is not the one that opened the menu (keyboard, reopen). */
 const MENU_RELEASE_ANCHOR_WINDOW = 400
 export { menuMotionProfile as emergeProfile } from '../lens/menuMorphMotion.ts'
-/** Shared measured mass 1, stiffness 186.57, damping 25.13. */
-export function fieldSpringProgress(ms: number) {
-  const t = Math.max(0, ms) / 1000,
-    a = 25.13 / 2,
-    w = Math.sqrt(186.57 - a * a)
-  return 1 - Math.exp(-a * t) * (Math.cos(w * t) + (a / w) * Math.sin(w * t))
-}
 /** Interactive glass always carries a tint so the press highlight's pass exists from install (no
  * mid-press reallocation); the floor is invisible (1/10000 white). */
 const HIGHLIGHT_FLOOR = 1e-4
@@ -742,21 +736,37 @@ export class RegionScene {
   private moved = new Set<{ raster?: WebGPURaster }>()
   /** A pressed interactive region is being dragged or held (its motion is live). */
   get pressing() {
+    const at = performance.timeOrigin + performance.now()
     return [...this.motions.values()].some(
       m =>
         m.motion.needsFrame ||
         m.press.needsFrame ||
-        this.highlighting(m, performance.timeOrigin + performance.now()),
+        m.contact?.needsFrame(at) ||
+        this.highlighting(m, at),
     )
   }
-  /** The press highlight still changes (held: its first 600 ms; released: its fade). */
-  private highlighting(m: { downAt?: number; upAt?: number }, at: number) {
-    return (
-      m.downAt !== undefined &&
-      (m.upAt === undefined
-        ? at < m.downAt + 620
-        : at < m.upAt + INTERACTIVE_HIGHLIGHT_RELEASE_MS + 20)
-    )
+  /** The press highlight still changes (held: until its rise curve plateaus; released: its fade
+   * or late-release seam). Finger-lit kinds (`surface`, `field`, `segmented`) own their light on
+   * `contact.light` instead of the whole-shape highlight. */
+  private highlighting(
+    m: {
+      downAt?: number
+      upAt?: number
+      contactKind?: InteractivePressKind
+      lightSeam?: { highlight?: ReleaseSeam }
+    },
+    at: number,
+  ) {
+    if (m.downAt === undefined) return false
+    const light = m.contactKind ? GLASS_CONTACT_PHYSICS[m.contactKind].light : undefined
+    if (light && light.kind !== 'whole') return false
+    if (m.upAt === undefined) {
+      const riseMs = light ? (light[this.appearance].at(-1)?.[0] ?? 0) : 600
+      return at < m.downAt + riseMs + 20
+    }
+    const releaseMs = light ? light.releaseMs[this.appearance] : INTERACTIVE_HIGHLIGHT_RELEASE_MS
+    const seam = m.lightSeam?.highlight
+    return at < m.upAt + releaseMs + 20 || (seam !== undefined && at < seam.at + seam.ms + 20)
   }
   /** A backdrop plane scrolled or the plane set changed: redraw only presenters whose
    * composed backdrop differs (scroll-attached glass over its own plane does not). */
@@ -784,6 +794,11 @@ export class RegionScene {
       if (!state || !this.motionLive(state)) continue
       state.motion.reset(0)
       state.press.reset()
+      state.contact?.input({
+        regionId: id,
+        phase: 'rest',
+        epoch: Math.max(performance.timeOrigin + performance.now(), state.epoch),
+      })
       state.downAt = undefined
       state.upAt = undefined
       this.presentMotion(id, state)
@@ -1357,6 +1372,9 @@ export class RegionScene {
   /** The display's frame interval, measured from successive samples. */
   private frameIntervalMs = 1000 / 60
   private previousSampleAt?: number
+  /** Skip the first interval after an idle gap: WebKit's idle-wake rAF fires off DisplayLink phase
+   * so the f0 → f1 interval is 21–25 ms and would bias the steady-state frame interval estimate. */
+  private skipNextIntervalEstimate = false
   /**
    * When a frame sampled at `at` reaches the display: one frame interval later. Press light and
    * growth follow curves timed from touch-down to what is on screen, so they are sampled there;
@@ -1371,8 +1389,13 @@ export class RegionScene {
   sample(at: number, presentationAt = at) {
     this.sampledAt = presentationAt
     const interval = this.previousSampleAt === undefined ? 0 : at - this.previousSampleAt
-    if (interval > 1000 / 125 && interval < 1000 / 28)
+    if (this.previousSampleAt !== undefined && interval >= 1000 / 28) {
+      this.skipNextIntervalEstimate = true
+    } else if (this.skipNextIntervalEstimate) {
+      this.skipNextIntervalEstimate = false
+    } else if (interval > 1000 / 125 && interval < 1000 / 28) {
       this.frameIntervalMs += (interval - this.frameIntervalMs) * 0.1
+    }
     this.previousSampleAt = at
     if (this.sourcePending) {
       if (lagTraceEnabled()) this.tracePressSuppressed('source', at)
@@ -1961,13 +1984,12 @@ export class RegionScene {
       }
       this.presentMotion(region.id, state)
     } else if (input.phase === 'pressed') {
-      motion.down(region.frame.width / 2, 0, input.epoch)
       press.down(input.epoch)
       state.downAt = input.epoch
       state.upAt = undefined
-    } else if (input.phase === 'dragging') motion.move(input.contact?.x ?? region.frame.width / 2)
-    else {
-      motion.up(input.epoch)
+    } else if (input.phase === 'dragging') {
+      // Non-control interactive glass tracks drag via `state.contact`, not `TabMotion`.
+    } else {
       press.up(input.epoch, drawnAt)
       state.upAt = input.epoch
       if (drawnAt !== undefined)

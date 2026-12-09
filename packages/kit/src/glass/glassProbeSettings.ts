@@ -1,4 +1,4 @@
-import { useDarkAppearance } from '../app/appearance.ts'
+import { useGlassDarkAppearance } from '../app/appearance.ts'
 import { isBitmapBackdrop } from './lens/bitmapBackdrop.ts'
 import { STRIPE_BACKGROUND_MODES, TINT_BACKGROUND_MODES } from './lens/referenceBackground.ts'
 import type { LiquidMotionMode } from './lens/liquidMotion.ts'
@@ -24,14 +24,9 @@ export function requestedLiquidMotion(): LiquidMotionMode {
   return stored === 'pill' || stored === 'press' || stored === 'merge' ? stored : 'none'
 }
 
-export function requestedMenu() {
-  const motion = new URLSearchParams(window.location.search).get('motion')
-  return motion === null || motion === 'menu'
-}
-
 export function useAppearance() {
   const explicit = requestedAppearance()
-  const dark = useDarkAppearance()
+  const dark = useGlassDarkAppearance()
   return explicit ?? (dark ? 'dark' : 'light')
 }
 

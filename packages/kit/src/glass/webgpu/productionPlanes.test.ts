@@ -380,7 +380,7 @@ describe('capture bounded by the glass over a screen', () => {
 describe('material context readback', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('reads back only where the tab glyphs and the trigger sample a screen that does not scroll', () => {
+  it('reads back only where the tab glyphs sample a screen that does not scroll', () => {
     const reads: number[][] = []
     const context = {
       fillRect: vi.fn(),
@@ -403,7 +403,7 @@ describe('material context readback', () => {
     Object.assign(context, { canvas })
     const spec = (id: string, frameX: number, frameY: number, frameWidth: number) =>
       ({ id, frameX, frameY, frameWidth, frameHeight: 50 }) as SurfaceRenderSpec
-    const specs = [spec('dock', 20, 700, 360), spec('right', 0, 40, 44)]
+    const specs = [spec('dock', 20, 700, 360)]
     const plane = { id: 'plane', host, origin: { x: 0, y: 0 }, height: 800 } as Plane
     const { context: material } = composeMaterialContext(
       canvas,
@@ -417,10 +417,10 @@ describe('material context readback', () => {
     const pixels = reads.reduce((sum, [, , width, height]) => sum + width * height, 0)
     expect(pixels).toBeLessThan(400 * 800 * 0.25)
     expect(material.sample(200, 725, TAB_CONTEXT_RADIUS)).toBeDefined()
-    expect(reads).toHaveLength(2)
+    expect(reads).toHaveLength(1)
     // A sample nowhere it was expected reads its own disc, never answers from nothing.
     expect(material.sample(200, 400, 10)).toBeDefined()
-    expect(reads).toHaveLength(3)
+    expect(reads).toHaveLength(2)
   })
 
   it('composes CPU material context directly from full-res bands at DPR 2 and DPR 3 without touching contextCanvas', async () => {
@@ -659,7 +659,7 @@ describe('material context readback', () => {
     expect([frac.data[0], frac.data[1], frac.data[2], frac.data[3]]).toEqual([50, 25, 10, 255])
   })
 
-  it('composes narrow per-area trigger rows, tracks memoryBytes, and emits material-rows timing', async () => {
+  it('composes rows from the narrowest matching area and reports their memory and timing', async () => {
     const { commitMaterialContext, flushMaterialRowTiming, releaseCpuMaterialComposition } =
       await import('./productionPlanes.ts')
     const { glassProfile } = await import('./profile.ts')
@@ -702,9 +702,9 @@ describe('material context readback', () => {
         },
       ],
     ])
-    // Dock area (width 402) listed before narrow trigger area (width 104), matching materialContextAreas().
+    // List the wider dock area first to exercise selection of the overlapping narrow area.
     const dockArea = [19, 0, 402, h] as const
-    const triggerArea = [308, 0, 104, h] as const
+    const narrowArea = [308, 0, 104, h] as const
     const composed = composeMaterialContext(
       canvas,
       [plane],
@@ -712,7 +712,7 @@ describe('material context readback', () => {
       plane,
       { width: w, height: h } as RuntimeGeometry,
       { page: [0, 0, 0], resolution: res },
-      [dockArea, triggerArea],
+      [dockArea, narrowArea],
     )
     commitMaterialContext(composed.context)
     const meta = composed.context as unknown as {
@@ -723,11 +723,11 @@ describe('material context readback', () => {
     setLagTrace(true)
     try {
       const before = glassProfile().events.length
-      // Sample inside the trigger disc (centerX = 360, radius = 52 -> [308, 412]).
+      // The sample spans columns 308–412, so both areas contain it.
       const sample = composed.context.sample(360, 120, 52, 0, h)
       expect(sample).toBeDefined()
-      flushMaterialRowTiming(composed.context, 'scroll-trigger')
-      // Must pick the narrow 104-col trigger part, not the 402-col dock part.
+      flushMaterialRowTiming(composed.context, 'scroll-tab-glyph')
+      // Only the narrow area's 104 columns should contribute to the sample.
       expect(meta.composedRows).toBeGreaterThan(0)
       expect(meta.composedPixels).toBe(meta.composedRows * 104)
       expect(meta.memoryBytes).toBe(meta.composedRows * (104 + 1) * 4 * 8)
@@ -736,7 +736,7 @@ describe('material context readback', () => {
         .find(event => event.stage === 'material-rows')
       expect(rowEvent).toBeDefined()
       expect(JSON.parse(rowEvent!.detail!)).toMatchObject({
-        cause: 'scroll-trigger',
+        cause: 'scroll-tab-glyph',
         rows: meta.composedRows,
         pixels: meta.composedPixels,
         memoryBytes: meta.memoryBytes,

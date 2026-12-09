@@ -35,8 +35,6 @@ import { takePresentedCanvases, WebGPURaster } from './raster.ts'
 import { collectDraws, endCollectedScene } from './drawCollection.ts'
 import { batchDraws } from './drawBatch.ts'
 import { Backdrop } from './backdrop.ts'
-import { trimShapeTop } from '../lens/drawableTop.ts'
-import { MenuLiftInput } from './menuLiftInput.ts'
 import {
   epochNow,
   poseAt,
@@ -113,11 +111,8 @@ export function createWebGPURenderer(
   let tab = new TabMotion(),
     sharedTabLift = false,
     reducedMotion = false
-  const menuLift = new TabMotion(TAB_INTERACTIVE_MOTION)
   let tabTiming:
     { sent: number; received: number; handled: number; firstFrame?: number } | undefined
-  const menuLiftRaster = () =>
-    layers.get('menu-lift') ?? regions.get('chrome-lift')?.get('menu-lift')
   let navigationTrack: NavigationTrack | undefined,
     navigationInputAt = 0
   let navigationPose: { key: string; pose: NavigationPose } | undefined
@@ -129,9 +124,7 @@ export function createWebGPURenderer(
   const scrollFollowers = () => [
     raster,
     ...(regions.get('chrome')?.values() ?? []),
-    ...(['chrome-lift', 'menu-lift'] as const).flatMap(id =>
-      layers.has(id) ? [layers.get(id)!] : [],
-    ),
+    ...(['chrome-lift'] as const).flatMap(id => (layers.has(id) ? [layers.get(id)!] : [])),
     ...(regions.get('chrome-lift')?.values() ?? []),
   ]
   const sampleNavigationMotion = (at: number, now: number) => {
@@ -148,33 +141,6 @@ export function createWebGPURenderer(
       if (now >= track.epoch + track.duration) tracks.delete(id)
     }
   }
-  /** The … trigger's press lift: input ordering, early-contact hold and replay (menuLiftInput.ts). */
-  const menuInput = new MenuLiftInput({
-    surface: () => {
-      const surface = menuLiftRaster(),
-        first = surface?.spec?.shape.first
-      return surface && first ? { first } : undefined
-    },
-    apply: (request, { first }) => {
-      const surface = menuLiftRaster()!
-      if (request.phase === 'rest' || reducedMotion) {
-        menuLift.reset(0)
-        surface.setLift({ amount: 0, source: 'transmissive', optics: menuLift.optics() })
-        render(x)
-      } else if (request.phase === 'pressed') {
-        menuLift.configure(
-          [first.halfWidth],
-          first.halfWidth * 2,
-          first.halfHeight * 2,
-          first.halfWidth * 2,
-        )
-        menuLift.down(first.halfWidth, 0, request.at)
-      } else if (request.phase === 'dragging') menuLift.move(request.x ?? first.halfWidth)
-      else menuLift.up(request.at)
-      wake()
-    },
-    fail: error => reportError('menu lift', error),
-  })
   const regionById = (id: string) =>
     id === 'chrome' ? raster : (layers.get(id) ?? regions.get('chrome')?.get(id))
   const covered = new Set<string>()
@@ -454,7 +420,6 @@ export function createWebGPURenderer(
         !plan &&
         !tracks.size &&
         !tab.needsFrame &&
-        !menuLift.needsFrame &&
         !appRegions.active &&
         !navigationTrack &&
         !Backdrop.for(owner).keyboardMoving) ||
@@ -492,7 +457,6 @@ export function createWebGPURenderer(
         !plan &&
         !tracks.size &&
         !tab.needsFrame &&
-        !menuLift.needsFrame &&
         !appRegions.active &&
         !navigationTrack &&
         !Backdrop.for(owner).keyboardMoving) ||
@@ -513,7 +477,7 @@ export function createWebGPURenderer(
     restarted = !looping
     looping = true
     const kind: FrameKind =
-      tab.needsFrame || menuLift.needsFrame || appRegions.pressing
+      tab.needsFrame || appRegions.pressing
         ? 'drag'
         : tracks.has('chrome')
           ? 'minimize'
@@ -539,33 +503,6 @@ export function createWebGPURenderer(
       if (tabChanged) {
         if (tabTiming && tabTiming.firstFrame === undefined) tabTiming.firstFrame = at
         tab.sample(at, reducedMotion)
-      }
-      if (menuLift.needsFrame) {
-        menuLift.sample(at, reducedMotion)
-        const surface = menuLiftRaster(),
-          first = surface?.spec?.shape.first
-        // The lens grows about the trigger; on a fitted page it is lowered, never cut, at the drawable top.
-        if (surface && first) {
-          const c = menuLift.capsule(),
-            lens = trimShapeTop(
-              { centerY: first.centerY, halfHeight: c.halfHeight },
-              surface.spec!.frameY,
-            )
-          surface.setLift({
-            amount: menuLift.lensMix,
-            source: 'transmissive',
-            optics: menuLift.optics(),
-            glyphLayout: 'content',
-            glyphVibrancy: [0, 0],
-            capsule: {
-              ...c,
-              centerX: first.centerX,
-              centerY: lens.centerY,
-              halfHeight: lens.halfHeight,
-              radius: Math.min(c.halfWidth, lens.halfHeight),
-            },
-          })
-        }
       }
       sampleRegionMotion(sampleAt, at)
       // A restore track owns the platter shape; a held gesture owns its selection.
@@ -695,16 +632,18 @@ export function createWebGPURenderer(
   // copy blend variants, mip compute, and all scroll-edge pipelines.
   //
   // A 500 ms heartbeat emits `prewarm-pipeline-pending` ONLY while WebKit's parallel compile
-  // awaits, capped at 6 s (about 4x the measured 1.48 s iPhone 16e cold compile). That keeps
-  // slower phones from tripping the 2.5 s idle readiness timeout while still catching a wedged
-  // compile at ~8.5 s instead of the 15 s hard cap, and never masks a stuck realize chunk
-  // (which emits its own per-chunk progress events). Individual families settle via
+  // awaits, capped at 12 s. The first launch after the shader text changes compiles nothing
+  // from cache and took 8.0 s on an iPhone 16e (about 40 ms once cached), so a shorter cap
+  // stops the heartbeat before the compile ends and the 2.5 s idle readiness timeout drops
+  // glass on that launch. A wedged compile is still caught at ~14.5 s, inside the 15 s hard
+  // cap, and the heartbeat never masks a stuck realize chunk (which emits its own per-chunk
+  // progress events). Individual families settle via
   // `Promise.allSettled` so all compiled pipelines are realized even if one rejects; if the
   // device was lost mid-compile or mid-realize the stale rejection is suppressed, otherwise
   // the device is marked prepared (preventing infinite retry loops) and the error surfaces
   // loudly so production fallback takes over.
   const PREWARM_HEARTBEAT_MS = 500
-  const PREWARM_HEARTBEAT_CEILING_MS = 6_000
+  const PREWARM_HEARTBEAT_CEILING_MS = 12_000
   const prepareLaunchPipelines = async (device: GPUDevice) => {
     if (device === preparedLaunchDevice) return
     const started = glassNow()
@@ -1106,9 +1045,6 @@ export function createWebGPURenderer(
             value = { navigation: request.key }
             break
           }
-          case 'surface-input':
-            menuInput.input(request)
-            break
           case 'tab-config':
             reducedMotion = !!request.reducedMotion
             sharedTabLift = !!request.sharedLift
@@ -1446,7 +1382,6 @@ export function createWebGPURenderer(
             value = { covered: [...covered] }
             break
           case 'detach-layer': {
-            if (request.layerId === 'menu-lift' || request.layerId === 'menu') menuInput.clear()
             if (request.layerId === 'chrome' && !request.regionId)
               throw Error('Cannot detach root layer')
             const list = regions.get(request.layerId)
@@ -1538,7 +1473,6 @@ export function createWebGPURenderer(
             } else if (firstPresentPending && !deferredBatchSettle && request.settle !== false) {
               markFirstPresent()
             }
-            menuInput.sourceInstalled()
             value = scene.report()
             break
           }
@@ -1628,11 +1562,6 @@ export function createWebGPURenderer(
                   optics: tab.optics(),
                   spec: raster.spec,
                 },
-                menu: {
-                  active: menuLift.active,
-                  pending: menuLift.needsFrame,
-                  amount: menuLift.lensMix,
-                },
               },
               appRegions: appRegions.diagnostics(),
               ...raster.report(),
@@ -1715,7 +1644,6 @@ export function createWebGPURenderer(
             for (const [id, track] of tracks) regionById(id)?.updateSpec(track.specs.at(-1)!)
             tracks.clear()
             navigationTrack = undefined
-            menuInput.clear()
             const scenes = [
               ...layers.values(),
               ...[...regions.values()].flatMap(list => [...list.values()]),
@@ -1726,10 +1654,9 @@ export function createWebGPURenderer(
               Backdrop.for(owner).suspend()
               await appRegions.request({ type: 'visibility', visible: false })
               tab.reset(tab.selected)
-              menuLift.reset(0)
-              for (const surface of [layers.get('chrome-lift'), menuLiftRaster()])
-                if (surface?.spec)
-                  surface.setLift({ amount: 0, source: 'transmissive', optics: tab.optics() })
+              const lift = layers.get('chrome-lift')
+              if (lift?.spec)
+                lift.setLift({ amount: 0, source: 'transmissive', optics: tab.optics() })
             } else {
               try {
                 if (request.appearance !== 'light' && request.appearance !== 'dark')
@@ -1835,7 +1762,6 @@ export function createWebGPURenderer(
         retainedPlanes.clear()
         keptImages.clear()
         tracks.clear()
-        menuInput.clear()
         await owner.dispose()
       })
       return disposal

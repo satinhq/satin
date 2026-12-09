@@ -104,6 +104,10 @@ function SliderControl({
   const lensPhase = useRef<'hidden' | 'lifted' | 'restoring'>('hidden')
   const lensCenter = useRef(0)
   const endListeners = useRef<(() => void) | undefined>(undefined)
+  /** The model's and the lens's clock: a touch's session time for its input, the frame's time for
+   * the springs' own steps, never earlier than the time it last used. */
+  const clock = useRef(-Infinity)
+  const time = (at = now()) => (clock.current = Math.max(clock.current, at))
 
   function travel() {
     return Math.max(0, (root.current?.clientWidth ?? 0) - 2 * THUMB_HALF_WIDTH_PT)
@@ -136,11 +140,11 @@ function SliderControl({
     if (thumbHit.current)
       thumbHit.current.style.left = `${center - LENS_OVERHANG_PT - THUMB_HIT_HALF_WIDTH_PT}px`
     lensCenter.current = center
-    if (lensPhase.current !== 'hidden') lens.current?.interact('dragging', center, now())
+    if (lensPhase.current !== 'hidden') lens.current?.interact('dragging', center, time())
   }
   function tick() {
     frame.current = 0
-    const at = now()
+    const at = time()
     // Lift only once the renderer has the lens: glass shows in the lift's first frame.
     const lifting = contact.liftDue(at) && !!lens.current?.ready
     if (lifting) contact.lift(at)
@@ -153,7 +157,7 @@ function SliderControl({
       frame.current = requestAnimationFrame(tick)
       return
     }
-    if (lensPhase.current !== 'hidden') lens.current?.interact('rest', lensCenter.current, now())
+    if (lensPhase.current !== 'hidden') lens.current?.interact('rest', lensCenter.current, time())
     lensPhase.current = 'hidden'
     setLensActive(false)
   }
@@ -167,7 +171,7 @@ function SliderControl({
   // The thumb's geometry is written here, never by React, so a re-render cannot jump it.
   useLayoutEffect(() => {
     contact.setPosition(positionOf(value, range))
-    paint(contact.sample(now()))
+    paint(contact.sample(time()))
     if (contact.needsFrame) schedule()
     // Like a Toggle, the control owns its presentation writes. During a contact
     // its fill/thumb are region content, so they cannot change the captured source.
@@ -180,7 +184,7 @@ function SliderControl({
   useEffect(() => {
     const element = root.current
     if (!element) return
-    const resized = new ResizeObserver(() => paint(contact.sample(now())))
+    const resized = new ResizeObserver(() => paint(contact.sample(time())))
     resized.observe(element)
     return () => resized.disconnect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -197,7 +201,7 @@ function SliderControl({
     const element = root.current
     if (disabled || event.button !== 0 || contact.active || !element) return
     const box = element.getBoundingClientRect()
-    const thumbCenter = box.left + THUMB_HALF_WIDTH_PT + contact.sample(now()).position * travel()
+    const thumbCenter = box.left + THUMB_HALF_WIDTH_PT + contact.sample(time()).position * travel()
     // As UISlider, only the thumb takes a drag; the rest of the row stays scrollable.
     if (Math.abs(event.clientX - thumbCenter) > THUMB_HIT_HALF_WIDTH_PT) return
     // Only the thumb owns a sheet contact; track taps still belong to the sheet/scroll.
@@ -214,30 +218,29 @@ function SliderControl({
       if (result === 'drag') commit()
       paintNow()
     }
-    const finger = trackThumbContact(event.nativeEvent, {
+    const finger = trackThumbContact(event.nativeEvent, element, {
       move,
-      up(x, y) {
+      up(x, y, at) {
         // WebKit can coalesce the last move into release. It is still a valid finger sample;
         // cancellation coordinates are not and continue through finish alone.
         move(x, y)
-        finish()
+        finish(time(at))
       },
-      cancel: () => finish(),
+      cancel: (_end, at) => finish(time(at)),
       yields: () => !ownsVertical && !contact.dragging,
     })
     if (!finger) return
     contact.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
-    contact.down(pointerId, event.clientX, event.clientY, now(), ownsVertical)
+    contact.down(pointerId, event.clientX, event.clientY, time(finger.downAt), ownsVertical)
     latest.current.onEditingChange?.(true)
     setLensActive(true)
     function commit() {
-      const next = valueOf(contact.sample(now()).position, rangeRef.current)
+      const next = valueOf(contact.sample(time()).position, rangeRef.current)
       if (next !== latest.current.value) latest.current.onChange(next)
     }
-    function finish() {
+    function finish(at = time()) {
       if (ended) return
       ended = true
-      const at = now()
       contact.end(at)
       if (lensPhase.current === 'lifted') {
         lensPhase.current = 'restoring'

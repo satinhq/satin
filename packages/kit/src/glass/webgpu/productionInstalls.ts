@@ -10,7 +10,6 @@ import {
   type Plane,
   type PlaneCapture,
 } from './productionPlanes.ts'
-import { sampleRegion, type RegionTrack } from './productionTracks.ts'
 
 // The commit and transport half of a source preparation (productionPrepare.ts): installing the
 // captured plane set in the runtime's bookkeeping and building the worker install requests.
@@ -44,6 +43,7 @@ export function commitPlaneSet(
     if ((runtime.damageGenerations?.get(id) ?? 0) === (prepared.damageGenerations?.get(id) ?? 0)) {
       runtime.damaged.delete(id)
       runtime.unseenDamage?.delete(id)
+      runtime.domDamaged?.delete(id)
     } else runtime.prepareAgain = true
   }
   if (capture) {
@@ -122,6 +122,7 @@ export function commitPlaneSet(
     const imageBytes = runtime.planeBytes.get(id) ?? Infinity
     const image = runtime.client?.documentOwned ? runtime.planeImages?.get(id) : undefined
     runtime.unseenDamage?.delete(id)
+    runtime.domDamaged?.delete(id)
     if (!runtime.damaged.delete(id) && runtime.resident.retain(id, { ...entry, imageBytes, image }))
       retain.push(`${entry.key}:front`)
     // The capture canvas is not kept for a retained plane (the worker holds its image). The
@@ -156,6 +157,7 @@ export function clearVerifiedDamage(
     }
     runtime.damaged.delete(id)
     runtime.unseenDamage?.delete(id)
+    runtime.domDamaged?.delete(id)
   }
 }
 
@@ -183,28 +185,23 @@ export function sourceImages(
 }
 
 /** The source install of every chrome surface on its layer (and its lift overlay), in transport
- * order. A menu run in flight since the preparation started owns the menu surfaces' specs. */
+ * order. */
 export function surfaceInstalls(
   runtime: ProductionGlassRuntime,
   specs: readonly SurfaceRenderSpec[],
   batch: {
-    menuTrack: RegionTrack | undefined
-    barTrack: RegionTrack | undefined
-    now: number
     appearance: Appearance
     sourceKey: string
     contentLayer: string
     sourceScrollY: number
-    trigger: ReturnType<ProductionGlassRuntime['triggerValues']>
     geometry: RuntimeGeometry
     resolution: number
   },
 ) {
-  const { menuTrack, barTrack, now, appearance, sourceKey, contentLayer, trigger } = batch
+  const { appearance, sourceKey, contentLayer } = batch
   const { geometry, resolution } = batch
   const installs: Request[] = []
-  for (const listed of specs) {
-    const spec = listed.id === 'right' && menuTrack ? sampleRegion(menuTrack, now) : listed
+  for (const spec of specs) {
     const setup = {
       spec,
       appearance,
@@ -212,77 +209,33 @@ export function surfaceInstalls(
       contentLayer,
       sourceScrollY: batch.sourceScrollY,
       glyphKey: runtime.glyphs.get(spec.id)!.key,
-      trigger,
       width: geometry.width,
       height: geometry.height,
       resolution,
     }
-    const id = spec.id === 'dock' ? 'chrome' : spec.id === 'right' ? 'menu' : spec.id
-    runtime.regionIds.set(spec.id, id)
-    if (spec.id === 'dock')
-      installs.push({
-        type: 'source',
-        revision: runtime.nextTransport(),
-        setup,
-        sentAt: performance.timeOrigin + performance.now(),
-      })
-    else if (spec.id === 'right')
-      installs.push({
-        type: 'layer-source',
-        revision: runtime.nextTransport(),
-        layerId: 'menu',
-        setup,
-      })
-    else
-      installs.push({
-        type: 'layer-source',
-        revision: runtime.nextTransport(),
-        layerId: 'chrome',
-        regionId: id,
-        setup,
-      })
-    // The menu trigger's press lift sits over the bar-glass trigger (its base), like every glass button.
+    runtime.regionIds.set(spec.id, 'chrome')
+    installs.push({
+      type: 'source',
+      revision: runtime.nextTransport(),
+      setup,
+      sentAt: performance.timeOrigin + performance.now(),
+    })
     if (runtime.liftAttached)
       installs.push({
         type: 'layer-source',
         revision: runtime.nextTransport(),
-        layerId: spec.id === 'right' ? 'menu-lift' : 'chrome-lift',
+        layerId: 'chrome-lift',
         setup: {
           ...setup,
-          ...(spec.id === 'right'
-            ? {
-                spec: runtime.barTrigger(runtime.closedMenuSpec() ?? listed, 1),
-                trigger: undefined,
-              }
-            : { spec }),
           liftOverlay: true,
           lift: {
             amount: 0,
-            source: spec.id === 'dock' ? 'composed' : 'transmissive',
+            source: 'composed',
             optics: new TabMotion().optics(),
           },
         },
       })
     runtime.specs.set(spec.id, spec)
-    // The trigger is bar glass: the same material and path as the back button (native
-    // toolbar buttons share one material). It rests at the CLOSED menu geometry whatever
-    // the menu's current state, and fades over the menu surface as the morph takes over.
-    if (spec.id === 'right') {
-      runtime.regionIds.set('region:bar-trigger', 'bar-trigger')
-      const restingTrigger = () =>
-        runtime.barTrigger(runtime.closedMenuSpec() ?? listed, runtime.menuResting() ? 1 : 0)
-      installs.push({
-        type: 'layer-source',
-        revision: runtime.nextTransport(),
-        layerId: 'chrome',
-        regionId: 'bar-trigger',
-        setup: {
-          ...setup,
-          spec: barTrack ? sampleRegion(barTrack, now) : restingTrigger(),
-          trigger: undefined,
-        },
-      })
-    }
   }
   return installs
 }

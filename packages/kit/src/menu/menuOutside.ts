@@ -1,4 +1,5 @@
 import { ownMenuCompatibilityClick } from '../press/contactReceipt.ts'
+import { ownTouchDowns } from '../press/session/dispatcher.ts'
 
 const frameHolds = new WeakMap<Document, number>()
 /** Keep WebView-owned catchers active through menu preparation and the close morph. */
@@ -43,15 +44,22 @@ export function bindMenuOutside({
   back?: () => boolean
 }) {
   let pointer: { id: number; x: number; y: number; moved: boolean; frame: boolean } | undefined
+  /** A touch-down outside the open menu (or on a frame's catcher while it shows) is the menu's. */
+  const owns = (e: PointerEvent) =>
+    e.isPrimary &&
+    e.button === 0 &&
+    (isFrameCatcher(e.target) ? isShown() : isOpen()) &&
+    !contains(e.target) &&
+    e.composedPath().includes(target)
   const down = (event: Event) => {
     const e = event as PointerEvent
-    if (!e.isPrimary || e.button !== 0) return
+    if (!owns(e)) return
     const frame = isFrameCatcher(e.target)
-    if (!(frame ? isShown() : isOpen()) || contains(e.target)) return
     pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, frame }
     if (frame) e.preventDefault()
-    // Prevent underlying controls from acquiring a press. Do not preventDefault:
-    // scrolling remains owned by WebKit and the declared ScrollSurface.
+    // Prevent underlying controls from acquiring a press (the press dispatcher asks `owns` before
+    // offering the touch; element handlers never hear it). Do not preventDefault: scrolling
+    // remains owned by WebKit and the declared ScrollSurface.
     e.stopPropagation()
   }
   const move = (event: Event) => {
@@ -95,7 +103,9 @@ export function bindMenuOutside({
   }
   for (const [type, handler] of Object.entries(handlers))
     target.addEventListener(type, handler, { capture: true, passive: false })
+  const disownTouchDowns = ownTouchDowns(owns)
   return () => {
+    disownTouchDowns()
     for (const [type, handler] of Object.entries(handlers))
       target.removeEventListener(type, handler, { capture: true })
   }

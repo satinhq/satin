@@ -1,5 +1,5 @@
 import vm from 'node:vm'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   APP_SHELL_APPLY_BACKGROUND_UPDATE,
   APP_SHELL_APPLY_COLD_UPDATE,
@@ -25,6 +25,10 @@ const manifest: AppShellPrecacheManifest = {
 
 const ownedPrefix = ':satin:app-shell:v2:' + encodeURIComponent('https://satin.test/') + ':'
 const currentCacheName = ownedPrefix + manifest.cacheName
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 class TestRequest {
   readonly signal: AbortSignal | undefined
@@ -163,6 +167,7 @@ describe('generated service worker', () => {
   })
 
   it('bounds parallel downloads on a large app shell', async () => {
+    vi.useFakeTimers()
     const entries = Array.from({ length: 20 }, (_, index) => ({
       url: `/assets/chunk-${index}.js`,
       revision: null,
@@ -183,6 +188,7 @@ describe('generated service worker', () => {
         work = pending
       },
     })
+    await vi.runAllTimersAsync()
     await work
     expect(peak).toBeGreaterThan(1)
     expect(peak).toBeLessThanOrEqual(6)
@@ -190,6 +196,7 @@ describe('generated service worker', () => {
   })
 
   it('finishes critical assets before artwork and rejects an incomplete install', async () => {
+    vi.useFakeTimers()
     const harness = workerHarness([...manifest.entries, { url: '/icon.png', revision: 'icon' }])
     harness.networkFetch.mockImplementation(async request => {
       if ((request as TestRequest).url.endsWith('icon.png')) throw new Error('artwork unavailable')
@@ -201,7 +208,10 @@ describe('generated service worker', () => {
         work = pending
       },
     })
-    await expect(work).rejects.toThrow('artwork unavailable')
+    await Promise.all([
+      expect(work).rejects.toThrow('artwork unavailable'),
+      vi.advanceTimersByTimeAsync(750),
+    ])
     expect(harness.cache.put).toHaveBeenCalledTimes(2)
     expect((harness.networkFetch.mock.calls.at(-1)![0] as TestRequest).url).toBe(
       'https://satin.test/icon.png',
@@ -571,6 +581,7 @@ it('reports a failed secondary resource to clients and leaves the active cache i
 })
 
 it('classifies a rejected secondary fetch as connectivity after a successful shell fetch', async () => {
+  vi.useFakeTimers()
   const harness = workerHarness([
     { revision: null, url: '/' },
     { revision: null, url: '/secondary.png' },
@@ -586,7 +597,10 @@ it('classifies a rejected secondary fetch as connectivity after a successful she
       work = pending
     },
   })
-  await expect(work).rejects.toThrow('Failed to fetch')
+  await Promise.all([
+    expect(work).rejects.toThrow('Failed to fetch'),
+    vi.advanceTimersByTimeAsync(750),
+  ])
   expect(postMessage).toHaveBeenCalledWith(
     expect.objectContaining({
       type: 'SATIN_INSTALL_FAILURE',

@@ -1,9 +1,8 @@
-import { readDarkAppearance } from '../../app/appearance.ts'
+import { readGlassDarkAppearance } from '../../app/appearance.ts'
 import { installGlassErrorAlert } from '../errorAlert.ts'
 import { glassFailureCode } from '../webgpu/errorCode.ts'
 import { reportGlassError } from '../errors.ts'
 import type { GlassLayer } from '../webgpu/layers.ts'
-import { PageFrameHost } from '../webgpu/frameClock.ts'
 import type { Request } from './protocol.ts'
 
 export class WorkerGlassClient {
@@ -14,14 +13,12 @@ export class WorkerGlassClient {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >()
   private failed?: Error
-  private frames = new PageFrameHost()
   backend = 'webgpu' as const
   private visibility = () => {
     const visible = document.visibilityState === 'visible'
     void this.request({ type: 'visible', visible }).catch(error => {
       reportGlassError(glassFailureCode('worker control', error), error, 'worker control')
     })
-    if (!visible) this.frames.cancel()
   }
   readonly work: { at: number; ms: number }[] = []
 
@@ -76,7 +73,6 @@ export class WorkerGlassClient {
       this.pending.clear()
     }
     this.worker.onmessage = event => {
-      if (this.frames.receive(event.data, data => this.worker!.postMessage(data))) return
       const { id, value, error, glassError } = event.data
       if (glassError) {
         reportGlassError(glassError.code, glassError.message, glassError.stage, glassError.reason)
@@ -116,7 +112,7 @@ export class WorkerGlassClient {
         type: 'init',
         canvas: offscreen,
         resolution,
-        appearance: readDarkAppearance() ? 'dark' : 'light',
+        appearance: readGlassDarkAppearance() ? 'dark' : 'light',
       },
       [offscreen],
     )
@@ -158,7 +154,6 @@ export class WorkerGlassClient {
     if (this.work.length > 2400) this.work.shift()
   }
   park() {
-    this.frames.cancel()
     document.removeEventListener('visibilitychange', this.visibility)
     return this.request({ type: 'visible', visible: false })
     // Do not terminate and recreate a glass worker within the same page.

@@ -33,7 +33,10 @@ import {
 } from 'react'
 import { useSatinLayoutRuntime } from '../root/runtimeContext.ts'
 import { armPointerClickSuppression } from '../press/activation.ts'
-import { cancelPointerPressForOwnedGesture } from '../press/gestureArbitration.ts'
+import {
+  cancelLivePressesForOwnedGesture,
+  cancelPointerPressForOwnedGesture,
+} from '../press/gestureArbitration.ts'
 import { NavigatorContext, NavigationPaneContext } from './navigationContext.tsx'
 import { NavigationChrome } from './NavigationChrome.tsx'
 import { backButtonVisible, resolveNavigationTitle } from './navigationChromeModel.ts'
@@ -303,7 +306,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
       earlyTouchControllerRef.current = undefined
       if (hadGesture) armPointerClickSuppression(performance.now())
       if (pointerId !== undefined) {
-        cancelPointerPressForOwnedGesture(pointerId)
+        cancelPointerPressForOwnedGesture(pointerId, 'navigation')
         if (hostRef.current?.hasPointerCapture(pointerId))
           hostRef.current.releasePointerCapture(pointerId)
       }
@@ -341,6 +344,12 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   }, [navigator, tabActive, horizontal, appliedHorizontal, split])
 
   const transitionActive = state.entries.some(entry => entry.transition.phase !== 'settled')
+  // A transition that starts under a held finger takes its touch: the press can no longer
+  // activate and its glass springs back. A back swipe that already owns the touch keeps it.
+  useLayoutEffect(() => {
+    const host = hostRef.current
+    if (transitionActive && host) cancelLivePressesForOwnedGesture('navigation', host)
+  }, [transitionActive])
   const automaticPushActive =
     !split &&
     navigator[navigatorTransitionRuntime]
@@ -469,7 +478,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
           earlyTouchControllerRef.current = undefined
           armPointerClickSuppression(performance.now())
           if (pointerId !== undefined) {
-            cancelPointerPressForOwnedGesture(pointerId)
+            cancelPointerPressForOwnedGesture(pointerId, 'navigation')
             if (host.hasPointerCapture(pointerId)) host.releasePointerCapture(pointerId)
           }
           if (controller) controller.cancelInteractive(0)

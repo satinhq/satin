@@ -8,7 +8,6 @@ export {
   type GlassTouchLight,
   type SurfaceRenderSpec,
   type ChromeBandSpec,
-  createSurfaceClipPath,
   type Scenario,
   type ScenarioMetrics,
   type BridgeMode,

@@ -2,7 +2,38 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
-## 0.3.0
+## 0.3.1
+
+### Changed
+
+- **Behavior change:** with nested `Pressable`s, a tap on the inner one runs only its `onPress`; the outer one no longer runs as well.
+- **Behavior change:** content a `Pressable` renders through a portal, such as a popover or sheet, is no longer part of it. A tap or click there doesn't press or activate the `Pressable`.
+- **Behavior change:** a tap's `onPress` runs as the finger lifts, before any `pointerup` handler, including an ancestor's capture-phase handler. Stopping the propagation of `pointerup` no longer holds the action back.
+- **Behavior change:** a press now ends without running `onPress`, and `onPressStateChange` reports `idle`, when the window loses focus, the page is hidden, or the finger lifts without a `pointerup` event. Losing pointer capture no longer ends a press.
+- **Behavior change:** `onPointerMove`, `onPointerCancel` and `onLostPointerCapture` handlers that reach a `Pressable` from JavaScript now run. Its types still leave them out.
+- **Behavior change:** a pen press made with a button other than the tip, such as a barrel button or the eraser, no longer presses a `Pressable`.
+- List rows highlight in the first frame after 175 ms from when the finger lands, timed from the touch itself. A tap lifted before then doesn't light the row or fade it out, even when the browser reports the lift late.
+- Pressed glass controls stop redrawing about 0.4 s sooner, once their release motion has come to rest.
+- Glass refreshes that a page change did not cause, such as restoring a minimized tab bar or decoding off-screen images, now wait for a tap instead of running all at once, so a tap that lands during a tab-bar restore highlights sooner. Page changes still update the glass immediately.
+- Large light glass cards (over 80 pt) match native brightness over mid-tone photography and backgrounds while keeping dark detail and white highlights crisp.
+- Medium glass cards (92–160 pt) transition smoothly in blur as they grow instead of shifting abruptly past 92 pt, staying closer to native clarity near their edges.
+- Every dark glass bar, button and card blurs what is behind it slightly differently, so small bright lights and white text behind it look smoother. Dark search fields are unchanged.
+
+### Fixed
+
+- The first launch after an update that changes the glass no longer risks falling back to plain blur. That launch has to compile the glass from scratch, about 8 s on an iPhone 16e, and the wait for it could give up just before it finished.
+- Tapping the content of an open swipe-action row closes the row without running the row's action, with touch, mouse or Pencil.
+- Tapping outside an open menu closes the menu without pressing or activating what is underneath.
+- A press that a scroll, swipe, menu or navigation takes over ends at once, on the glass and the control together, and doesn't run its action.
+- Dark glass cards and controls no longer show coarse banding crawling across them when striped or high-contrast content scrolls underneath.
+- Glass controls grouped inside a `GlassEffectContainer` now each use their own size for blur and rim refraction instead of copying the first member's size, resize smoothly without a sudden blur jump, and pressing a button inside a `GlassEffectContainer` no longer blurs it if it expands past 64 pt.
+- Glass no longer shows the wrong appearance for a moment when you return to the app, for example light glass in Dark Mode. When glass is drawn on the GPU, which is the usual case, it now switches between light and dark about 0.75 s after the rest of the screen when the system appearance changes while the app is open. Labels, icons and colours on the glass switch together with it. Glass that falls back to CSS drawing switches immediately, with the rest of the screen.
+- After you fold or unfold an iPhone, a bottom search field returns to the bottom of the screen when the keyboard goes away. It no longer stays where the keyboard was.
+- A bottom search field now moves down with the keyboard when you open a row while searching. It no longer leaves a copy of its glass over the next screen.
+- While search hides the navigation bar, its hidden back button can't be tapped or focused.
+- An app that comes back with a different window size no longer keeps the keyboard height from before, which could draw the app shifted down by the top safe area.
+
+## 0.3.0 - 2026-12-08
 
 ### Added
 

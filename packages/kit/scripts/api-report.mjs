@@ -8,6 +8,7 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const write = process.argv.includes('--write')
+const keepPackagedReference = process.argv.includes('--keep-packaged-reference')
 const project = openDeclarationProject(resolve(root, 'dist/index.d.ts'))
 try {
   const { program, checker, emitter } = project
@@ -95,7 +96,8 @@ try {
     source = await readFile(path, 'utf8')
   // Reuse the reviewed concept metadata and emitted declarations. Never maintain
   // a second behavior catalogue in the consumer template.
-  const { inventory: referenceEntries } = await referenceInventory(root)
+  const reference = await referenceInventory(root)
+  const { inventory: referenceEntries } = reference
   const concepts = [...apiBehaviors, ...frameworkExtensions].filter(
     concept => concept.exports.length,
   )
@@ -130,7 +132,7 @@ try {
     path,
     source.replace(/<!-- framework-api:start -->[\s\S]*?<!-- framework-api:end -->/, table),
   )
-  await generateReference(write)
+  await generateReference(write, root, { keepPackagedReference, reference })
   console.log(`API report: ${counts}; docs and template table match.`)
 } finally {
   project.close()

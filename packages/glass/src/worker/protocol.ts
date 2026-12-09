@@ -183,13 +183,6 @@ export type Request =
     }
   | { type: 'navigation-pose'; key: string; at: number; pose: NavigationPose }
   | {
-      type: 'surface-input'
-      id: string
-      phase: 'pressed' | 'dragging' | 'releasing' | 'rest'
-      at: number
-      x?: number
-    }
-  | {
       type: 'tab-config'
       centerY?: number
       centres?: readonly number[]
@@ -315,7 +308,6 @@ export type Request =
       glyphs?: ImageBitmap
     }
   | { type: 'settle-installs' }
-  | { type: 'page-frame'; token: number; at: number }
   | { type: 'benchmark' }
   | {
       type: 'stage'

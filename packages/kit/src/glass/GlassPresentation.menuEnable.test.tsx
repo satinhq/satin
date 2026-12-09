@@ -20,7 +20,7 @@ vi.mock('./context.ts', async importOriginal => ({
 // StrictMode cleanup must release only its own pending runtime request.
 const state = vi.hoisted(() => ({
   calls: [] as unknown[][],
-  created: [] as { menuEnabled: boolean; options: unknown }[],
+  created: [] as { options: unknown }[],
   resolvers: [] as (() => void)[],
 }))
 vi.mock('./webgpu/production.ts', () => {
@@ -37,8 +37,8 @@ vi.mock('./webgpu/production.ts', () => {
   )
   return {
     ProductionGlassRuntime: {
-      create(options: { menuEnabled: boolean; onPresented?: (ready: boolean) => void }) {
-        state.created.push({ menuEnabled: options.menuEnabled, options })
+      create(options: { onPresented?: (ready: boolean) => void }) {
+        state.created.push({ options })
         options.onPresented?.(true)
         return new Promise(resolve => {
           state.resolvers.push(() => resolve(runtime))

@@ -78,6 +78,14 @@ export function currentKeyboardHeight() {
 }
 /** Longest a keyboard reader waits for the carrier's frame before it reads the new geometry. */
 const READERS_FRAME_DEADLINE_MS = 100
+/** How long nothing must be focused before a missing or implausible viewport report counts as
+ * no keyboard: one frame plus a re-check. */
+const EDITING_END_GRACE_MS = 50
+/** How long a returning page keeps the keyboard that was up when it hid, waiting for WebKit to
+ * report it again (about 90 ms on the iPhone 16e). */
+const KEYBOARD_RETURN_GRACE_MS = 500
+/** Viewport reports this soon after the return are the hidden page's, not the restored keyboard. */
+const KEYBOARD_RETURN_SETTLE_MS = 60
 /** Keyboard readers (the hooks below). Internal: tests observe when readers are notified. */
 export const subscribeKeyboardMetrics = (listener: () => void) => {
   listeners.add(listener)
@@ -217,6 +225,54 @@ export function installKeyboardAdapter(root: HTMLElement) {
   let anticipationTimer: ReturnType<typeof setTimeout> | undefined
   let resizeTimer: ReturnType<typeof setTimeout> | undefined
   let resizing = false
+  // Whether no editor has been focused for EDITING_END_GRACE_MS: focus can pass between two
+  // fields through a gap with nothing focused, and that gap alone is not the end of editing.
+  let editingEnded = false
+  // The page has become visible again since the last update.
+  let returned = false
+  // The window when the page hid, and whether a keyboard that was up then is being kept while iOS
+  // brings it back: on the phone the page is visible about 90 ms before WebKit reports the
+  // restored keyboard, and in between the viewport reads as if it had gone.
+  let hiddenWindow = { width: 0, height: 0 }
+  let holdingReturn = false
+  // The first moments after the return still read the hidden page's viewport (404 of 797 on the
+  // phone, a keyboard but not the one coming back), so they cannot end the hold by themselves.
+  let returnSettling = false
+  let returnHoldTimer: ReturnType<typeof setTimeout> | undefined
+  let returnSettleTimer: ReturnType<typeof setTimeout> | undefined
+  let wasHidden = false
+  /** The page is visible again. WebKit can report the viewport (a window resize) before it fires
+   * visibilitychange, so whichever comes first begins the return. */
+  const beginReturn = () => {
+    if (!wasHidden) return
+    wasHidden = false
+    returned = true
+    // A field still focused over a keyboard that was up at hide gets its keyboard back from iOS
+    // shortly; keep it until WebKit reports it, the window turns out to have changed, or this
+    // grace ends.
+    if (!snapshot.visible || snapshot.height < SOFTWARE_KEYBOARD_MIN_HEIGHT) return
+    holdingReturn = true
+    returnSettling = true
+    clearTimeout(returnHoldTimer)
+    clearTimeout(returnSettleTimer)
+    returnHoldTimer = setTimeout(() => {
+      endReturnHold()
+      schedule()
+    }, KEYBOARD_RETURN_GRACE_MS)
+    returnSettleTimer = setTimeout(() => {
+      returnSettling = false
+      returnSettleTimer = undefined
+    }, KEYBOARD_RETURN_SETTLE_MS)
+  }
+  const endReturnHold = () => {
+    holdingReturn = false
+    returnSettling = false
+    clearTimeout(returnHoldTimer)
+    clearTimeout(returnSettleTimer)
+    returnHoldTimer = undefined
+    returnSettleTimer = undefined
+  }
+  let editingEndTimer: ReturnType<typeof setTimeout> | undefined
   // When WebKit last reported the visual viewport: the system keyboard starts moving then.
   let reportedAt = performance.now()
   // The last reported keyboard motion, while its curve can still be retimed.
@@ -312,14 +368,36 @@ export function installKeyboardAdapter(root: HTMLElement) {
     }
     cancelAnimationFrame(frame)
     frame = 0
-    if (suspended()) {
+    if (document.visibilityState === 'hidden' || resizing) {
       resetReveal()
       return
     }
+    beginReturn()
     const active =
       editable(document.activeElement) && root.contains(document.activeElement)
         ? document.activeElement
         : null
+    if (active) {
+      clearTimeout(editingEndTimer)
+      editingEndTimer = undefined
+      editingEnded = false
+    } else if (!editingEnded && editingEndTimer === undefined)
+      editingEndTimer = setTimeout(() => {
+        editingEndTimer = undefined
+        editingEnded = true
+        schedule()
+      }, EDITING_END_GRACE_MS)
+    // A held transition freezes keyboard geometry while a field stays focused. A push or pop
+    // that ends editing does not stop the keyboard leaving, though: its geometry and motion are
+    // still published so carried chrome (a bottom search field) leaves with it.
+    if (navigationMoving()) {
+      resetReveal()
+      if (active) {
+        // The return re-read belongs to the update that follows the return, not to one long after.
+        returned = false
+        return
+      }
+    }
     const windowWidth = window.innerWidth
     const windowHeight = window.innerHeight
     const rotated = width !== windowWidth
@@ -330,6 +408,18 @@ export function installKeyboardAdapter(root: HTMLElement) {
     // A translucent standalone viewport can grow after focus/launch. Keep
     // keyboard shrinkage from moving chrome, but accept a larger layout frame.
     else layoutHeight = Math.max(layoutHeight, windowHeight)
+    // Editing has ended, or the page has just come back, and the visual viewport fills the window:
+    // no keyboard covers it. A frame kept from a transient taller window (a fold reports one), or
+    // from the window size before the page was hidden, is stale now. It would read as a keyboard
+    // that never leaves, and viewport fit (app/viewport.ts) would be chosen for the old window.
+    if (
+      (!active || returned) &&
+      viewport &&
+      viewport.height > 0 &&
+      Math.abs(viewport.height - windowHeight) <= 1
+    )
+      layoutHeight = windowHeight
+    returned = false
     engaged ||= Boolean(active)
     // Normalize the document before sampling its visual pan. Writing the old
     // offset and then resetting scroll leaves fixed frames compensated for a
@@ -356,15 +446,30 @@ export function installKeyboardAdapter(root: HTMLElement) {
     // from hidden, recover only a measured keyboard for this exact window size.
     let recoveringMeasuredGeometry = false
     if (missingViewport || !isPlausibleKeyboardHeight(width, layoutHeight, reported.height)) {
-      if (snapshot.visible && layoutWidth === width && snapshot.layoutHeight === layoutHeight)
-        return
-      const rememberedHeight =
-        measured?.width === width && measured.layoutHeight === layoutHeight
-          ? measured.height
-          : tallestMeasured()
-      if (!active || rememberedHeight === null) return
-      reported = keyboardGeometry(layoutHeight, layoutHeight - rememberedHeight, 0, 1, true)
-      recoveringMeasuredGeometry = true
+      // With no editor focused there is no keyboard to keep. After a fold WebKit can go on
+      // reporting a zero or stale viewport once editing ends; keeping the last keyboard then
+      // strands bottom chrome where the keyboard was until some later resize.
+      if (!active) {
+        if (!editingEnded && snapshot.visible) return
+        reported = keyboardGeometry(layoutHeight, layoutHeight, 0, 1, false)
+      } else {
+        if (snapshot.visible && layoutWidth === width && snapshot.layoutHeight === layoutHeight)
+          return
+        const rememberedHeight =
+          measured?.width === width && measured.layoutHeight === layoutHeight
+            ? measured.height
+            : tallestMeasured()
+        if (rememberedHeight === null) return
+        reported = keyboardGeometry(layoutHeight, layoutHeight - rememberedHeight, 0, 1, true)
+        recoveringMeasuredGeometry = true
+      }
+    }
+    if (holdingReturn) {
+      const sameWindow = windowWidth === hiddenWindow.width && windowHeight === hiddenWindow.height
+      const restored =
+        reported.visible && (!returnSettling || Math.abs(reported.height - snapshot.height) <= 1)
+      if (restored || !active || !sameWindow) endReturnHold()
+      else return
     }
     if (reported.visible) {
       anticipation = null
@@ -704,7 +809,11 @@ export function installKeyboardAdapter(root: HTMLElement) {
   // This listens only to the window; declared scroll surfaces retain ownership.
   window.addEventListener('scroll', update)
   window.addEventListener('resize', viewportResize)
-  window.addEventListener('pageshow', schedule)
+  const shown = () => {
+    returned = true
+    schedule()
+  }
+  window.addEventListener('pageshow', shown)
   root.style.setProperty('--satin-keyboard-easing', keyboardEasing())
   root.style.setProperty('--satin-keyboard-duration', `${KEYBOARD_DURATION_MS}ms`)
   const visibilityChanged = () => {
@@ -714,9 +823,16 @@ export function installKeyboardAdapter(root: HTMLElement) {
       cancelAnimationFrame(frame)
       frame = 0
       resetReveal()
+      endReturnHold()
+      wasHidden = true
+      // The window the keyboard was measured in, not the hidden page's: iOS reports other sizes
+      // while the app is in the switcher.
+      hiddenWindow = { width, height: layoutHeight }
       return
     }
-    schedule()
+    // Re-read now, before viewport fit is chosen in the next frame from this geometry.
+    beginReturn()
+    update()
   }
   document.addEventListener('visibilitychange', visibilityChanged)
   viewport?.addEventListener('resize', viewportResize)
@@ -740,10 +856,8 @@ export function installKeyboardAdapter(root: HTMLElement) {
     const moving = navigationMoving()
     if (moving === wasMoving) return
     wasMoving = moving
-    if (moving) {
-      cancelAnimationFrame(frame)
-      resetReveal()
-    } else schedule()
+    if (moving) resetReveal()
+    else schedule()
   })
   navigationObserver.observe(root, {
     subtree: true,
@@ -764,6 +878,9 @@ export function installKeyboardAdapter(root: HTMLElement) {
     releaseTapFocus()
     clearTimeout(anticipationTimer)
     clearTimeout(resizeTimer)
+    clearTimeout(editingEndTimer)
+    clearTimeout(returnHoldTimer)
+    clearTimeout(returnSettleTimer)
     clearTimeout(motionTimer)
     cancelAnimationFrame(readersFrame)
     clearTimeout(readersTimer)
@@ -785,7 +902,7 @@ export function installKeyboardAdapter(root: HTMLElement) {
     root.removeEventListener('pointerup', up)
     window.removeEventListener('scroll', update)
     window.removeEventListener('resize', viewportResize)
-    window.removeEventListener('pageshow', schedule)
+    window.removeEventListener('pageshow', shown)
     document.removeEventListener('visibilitychange', visibilityChanged)
     viewport?.removeEventListener('resize', viewportResize)
     viewport?.removeEventListener('scroll', update)

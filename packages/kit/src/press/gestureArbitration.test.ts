@@ -1,54 +1,34 @@
-import { describe, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import {
   cancelPointerPressForOwnedGesture,
-  registerPointerPressCancellation,
   observePointerPressCancellation,
 } from './gestureArbitration.ts'
 
-describe('owned gesture arbitration', () => {
-  it('cancels a Pressable once and removes its pointer registration', () => {
-    const cancel = vi.fn()
-    registerPointerPressCancellation(7, cancel)
-
-    expect(cancelPointerPressForOwnedGesture(7)).toBe(true)
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(cancelPointerPressForOwnedGesture(7)).toBe(false)
-  })
-
-  it('does not let stale cleanup remove a newer pointer owner', () => {
-    const oldCancel = vi.fn()
-    const newCancel = vi.fn()
-    const releaseOld = registerPointerPressCancellation(4, oldCancel)
-    registerPointerPressCancellation(4, newCancel)
-
-    releaseOld()
-    expect(cancelPointerPressForOwnedGesture(4)).toBe(true)
-    expect(oldCancel).not.toHaveBeenCalled()
-    expect(newCancel).toHaveBeenCalledOnce()
-  })
-})
-
-it('cancels prepared resources together with the activation owner, once', () => {
-  const owner = vi.fn(),
-    prepared = vi.fn()
-  const stop = observePointerPressCancellation(90, prepared)
-  registerPointerPressCancellation(90, owner)
-  expect(cancelPointerPressForOwnedGesture(90)).toBe(true)
-  expect(owner).toHaveBeenCalledOnce()
-  expect(prepared).toHaveBeenCalledOnce()
+it('an observer hears a claim once, then the touch has nothing left to cancel', () => {
+  const prepared = vi.fn()
+  observePointerPressCancellation(90, prepared)
+  expect(cancelPointerPressForOwnedGesture(90, 'scroll')).toBe(true)
+  expect(prepared).toHaveBeenCalledExactlyOnceWith('scroll', undefined)
   expect(cancelPointerPressForOwnedGesture(90)).toBe(false)
-  stop()
 })
-it('removing an observer does not remove the live activation owner', () => {
-  const owner = vi.fn(),
-    stale = vi.fn(),
+
+it('an observer that declines keeps hearing later claims of its touch', () => {
+  const kept = vi.fn((_owner: string) => false)
+  const stop = observePointerPressCancellation(92, kept)
+  cancelPointerPressForOwnedGesture(92, 'scroll')
+  cancelPointerPressForOwnedGesture(92, 'back-swipe')
+  expect(kept.mock.calls.map(([owner]) => owner)).toEqual(['scroll', 'back-swipe'])
+  stop()
+  expect(cancelPointerPressForOwnedGesture(92)).toBe(false)
+})
+
+it('removing one observer leaves the others of the same touch', () => {
+  const stale = vi.fn(),
     current = vi.fn()
   const stop = observePointerPressCancellation(91, stale)
-  registerPointerPressCancellation(91, owner)
   observePointerPressCancellation(91, current)
   stop()
   cancelPointerPressForOwnedGesture(91)
-  expect(owner).toHaveBeenCalledOnce()
   expect(current).toHaveBeenCalledOnce()
   expect(stale).not.toHaveBeenCalled()
 })

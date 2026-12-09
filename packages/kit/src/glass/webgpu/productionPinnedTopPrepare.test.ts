@@ -371,3 +371,42 @@ it('defers newly missing photos when the pinned top second raster is still incom
     vi.unstubAllGlobals()
   }
 })
+
+it('marks changes.aborted and never emits the aborted sentinel as an image when yieldTile aborts pinned-top capture', async () => {
+  const { rasterProductionSourceTiles } = await import('./capture.ts')
+  const glass = runtime(undefined)
+  glass.attached = true
+  glass.growPlanes.add('plane-1')
+  glass.damageGenerations = new Map()
+  const mockRaster = vi.mocked(rasterProductionSourceTiles)
+  mockRaster.mockResolvedValueOnce({
+    width: 4,
+    height: top.bottom,
+    bands: [],
+    incomplete: false,
+    missingPhotos: [],
+    omittedImages: new Set(),
+    unjudgedImages: new Set(),
+    aborted: true,
+  })
+  const scratchCanvas = { width: 4, height: top.bottom } as HTMLCanvasElement
+  vi.stubGlobal('document', { createElement: () => scratchCanvas })
+  const measured = vi.spyOn(planeSources, 'measurePlane').mockResolvedValue(plane(top))
+  try {
+    const changes = await preparePinnedTops(
+      glass,
+      [plane({ top: 2000, bottom: 3000, viewport: 100 })],
+      new Map(),
+      frame,
+      '17px',
+      undefined,
+      new Set(),
+      async () => false,
+    )
+    expect(changes.aborted).toBe(true)
+    expect(changes.images).toEqual([])
+  } finally {
+    measured.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})

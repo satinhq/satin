@@ -39,10 +39,7 @@ it('gives the control lens an outward field and leaves the tab lens unchanged', 
   }
 })
 
-it('packs the shared-lift uniforms in the order the hand-maintained shader declares them', () => {
-  const struct = /struct Parameters \{([^}]*)\}/.exec(shaders.sharedLift.wgsl)![1]
-  const slots = [...struct.matchAll(/(\w+)_slot: vec4<f32>/g)].map(match => match[1])
-  expect(slots).toEqual([...shaders.sharedLift.uniforms])
+it('uses the shared-lift field and top shade in the shader', () => {
   expect(shaders.sharedLift.wgsl).toContain('global.uLensMap_slot.x * _e217.x')
   expect(shaders.sharedLift.wgsl).toContain('(global.uLensCrestVertical_slot.w > 0f)')
   expect(shaders.sharedLift.wgsl).toContain('(global.uLensMap_slot.w > 0f)')

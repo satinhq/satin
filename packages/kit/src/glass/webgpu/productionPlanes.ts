@@ -3,7 +3,6 @@ import type { MirrorNode } from '../lens/Scene.tsx'
 import { uncoveredRows, type SampleRect } from './captureBands.ts'
 import { searchBackdropScroll } from '../../search/searchBackdrop.ts'
 import { LazyRegularMaterialContext } from '../regularMaterialContext.ts'
-import { REGULAR_TRIGGER_MATERIAL } from '../regularTriggerMaterial.ts'
 import type { Appearance } from '../lens/theme.ts'
 import type { RuntimeGeometry, SurfaceRenderSpec } from '../renderSpecs.ts'
 import type { BackdropLayer } from '../worker/protocol.ts'
@@ -1112,7 +1111,7 @@ type LazyCpuPart = {
 const MAX_AD_HOC_PARTS = 8
 
 /** Per-area row-lazy CPU material context for document-owned captures. Each `materialContextAreas`
- * rectangle (per-tab dock strip, trigger) composes only its own columns on demand, cutting
+ * rectangle (a per-tab strip or the full dock) composes only its own columns on demand, cutting
  * scroll-path CPU work and retained prefix-row memory. Holds its backing locally in `pending`
  * only until commit, then reads through the committed `activeCpuComposition` slot without pinning
  * bands. Never throws on a stale sample: returns `undefined` and emits `material-context-stale`. */
@@ -1285,9 +1284,9 @@ class LazyCpuMaterialContext {
 }
 
 /** The composed screen of one preparation, read back only where it is sampled. The areas known to
- * be sampled are read when it is composed; a sample anywhere else (a trigger that moved with its
- * menu) reads its own disc then, while this composition is still current. After another
- * composition it has nothing to read, and the sample is an error. */
+ * be sampled are read when it is composed. A sample outside those areas reads its own disc while
+ * this composition is current. After another composition it has nothing to read, and the sample
+ * is an error. */
 class AreaMaterialContext {
   private readonly parts: ContextPart[] = []
   private readonly owner: HTMLCanvasElement
@@ -1356,12 +1355,11 @@ class AreaMaterialContext {
   }
 }
 
-/** Material context (trigger and tab-glyph regimes) read from the composed screen, in the
- * navigation plane's content space: rows move with its scroll, not with the viewport. In
- * document-owned mode, rows are box-filtered lazily on the CPU from each plane's full-res
- * `SourceBand` bytes only when sampled (zero GPU blit, zero eager window scan, and zero band
- * pinning across compositions); worker mode draws plane canvases onto `contextCanvas` and reads
- * back only `areas`. */
+/** Material context for tab glyphs read from the composed screen in the navigation plane's
+ * content space, where rows move with its scroll. In document-owned mode, rows are box-filtered
+ * lazily on the CPU from each plane's full-res `SourceBand` bytes only when sampled (zero GPU
+ * blit, zero eager window scan, and zero band pinning across compositions). Worker mode draws
+ * plane canvases onto `contextCanvas` and reads back only `areas`. */
 export function composeMaterialContext(
   contextCanvas: HTMLCanvasElement,
   planes: readonly Plane[],
@@ -1482,10 +1480,8 @@ export function composeMaterialContext(
   return { context: context as MaterialContext, bytes: context.bytes }
 }
 
-/** Where the material context is sampled (`applyTabGlyphContext`, `triggerValues`), in its sample
- * coordinates: the tab glyph discs and the trigger's disc, at every offset the navigation scroller
- * can reach (a context is kept while the list scrolls under it). Rubber-band offsets beyond the
- * ends reach at most one viewport further. A screen that does not scroll needs only the discs. */
+/** The tab glyph discs in sample coordinates, across the scroller's full range.
+ * Reserve another viewport at either end for rubber-band offsets. */
 export function materialContextAreas(
   specs: readonly SurfaceRenderSpec[],
   scroller: { scrollHeight: number; clientHeight: number },
@@ -1496,28 +1492,19 @@ export function materialContextAreas(
   const bounce = range > 0 ? viewport : 0
   const areas: ContextArea[] = []
   for (const spec of specs) {
-    if (spec.id === 'dock') {
-      const stripWidth = 2 * TAB_CONTEXT_RADIUS
-      const fullWidth = spec.frameWidth + stripWidth
-      const areaY = spec.frameY - TAB_CONTEXT_RADIUS - bounce
-      const areaHeight = spec.frameHeight + stripWidth + range + 2 * bounce
-      if (dockTabCount && dockTabCount > 0 && dockTabCount * stripWidth < fullWidth) {
-        const slot = (spec.frameWidth - 20) / dockTabCount
-        for (let i = 0; i < dockTabCount; i++) {
-          const centerX = spec.frameX + 10.5 + slot * (i + 0.5)
-          areas.push([centerX - TAB_CONTEXT_RADIUS, areaY, stripWidth, areaHeight])
-        }
-      } else {
-        areas.push([spec.frameX - TAB_CONTEXT_RADIUS, areaY, fullWidth, areaHeight])
+    if (spec.id !== 'dock') continue
+    const stripWidth = 2 * TAB_CONTEXT_RADIUS
+    const fullWidth = spec.frameWidth + stripWidth
+    const areaY = spec.frameY - TAB_CONTEXT_RADIUS - bounce
+    const areaHeight = spec.frameHeight + stripWidth + range + 2 * bounce
+    if (dockTabCount && dockTabCount > 0 && dockTabCount * stripWidth < fullWidth) {
+      const slot = (spec.frameWidth - 20) / dockTabCount
+      for (let i = 0; i < dockTabCount; i++) {
+        const centerX = spec.frameX + 10.5 + slot * (i + 0.5)
+        areas.push([centerX - TAB_CONTEXT_RADIUS, areaY, stripWidth, areaHeight])
       }
-    } else if (spec.id === 'right') {
-      const radius = REGULAR_TRIGGER_MATERIAL.radiusPt
-      areas.push([
-        spec.frameX + TRIGGER_CONTEXT_X - radius,
-        spec.frameY + TRIGGER_CONTEXT_Y - radius - bounce,
-        2 * radius,
-        2 * radius + range + 2 * bounce,
-      ])
+    } else {
+      areas.push([spec.frameX - TAB_CONTEXT_RADIUS, areaY, fullWidth, areaHeight])
     }
   }
   return areas
@@ -1525,10 +1512,6 @@ export function materialContextAreas(
 
 /** The disc each tab's glyph colour is read from (points). */
 export const TAB_CONTEXT_RADIUS = 24
-
-/** Where `triggerValues` samples the context, relative to the trigger surface's frame (points). */
-export const TRIGGER_CONTEXT_X = 241
-export const TRIGGER_CONTEXT_Y = 50
 
 /** The worker's backdrop layers for the visible planes. Scroll offsets are read now (at commit):
  * later scroll events are ordered after this batch. */

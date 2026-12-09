@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
-import { registerPointerPressCancellation } from '../press/gestureArbitration.ts'
+import { observePointerPressCancellation } from '../press/gestureArbitration.ts'
 import {
   deferGesture,
   failGesture,
@@ -235,7 +235,7 @@ describe('press ownership', () => {
     const { scope, host } = scopeOn()
     scope.register('drawer', participant('drawer', log))
     const cancelled: string[] = []
-    registerPointerPressCancellation(7, () => cancelled.push('row press'))
+    observePointerPressCancellation(7, () => void cancelled.push('row press'))
     host.dispatchEvent(
       Object.assign(new Event('pointerdown', { bubbles: true }), {
         pointerType: 'touch',
@@ -252,7 +252,7 @@ describe('press ownership', () => {
 
     const own = scopeOn()
     own.scope.register('back', participant('back', log, { pressPolicy: 'own' }))
-    registerPointerPressCancellation(8, () => cancelled.push('kept'))
+    observePointerPressCancellation(8, () => void cancelled.push('kept'))
     own.host.dispatchEvent(
       Object.assign(new Event('pointerdown', { bubbles: true }), {
         pointerType: 'touch',

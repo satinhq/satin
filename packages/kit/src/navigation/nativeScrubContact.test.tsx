@@ -14,9 +14,10 @@ import { createNavigator } from './store.ts'
 import { createScreenRegistry, defineScreen } from './registry.ts'
 import type { TransitionController, TransitionControllerContext } from './types.ts'
 
+const layout = vi.hoisted(() => ({ horizontal: 'compact' }))
 vi.mock('../root/runtimeContext.ts', () => ({
   useSatinLayoutRuntime: () => ({
-    layoutClass: { horizontal: 'compact' },
+    layoutClass: { horizontal: layout.horizontal },
     metrics: { layoutViewport: { width: 400 }, screen: { width: 400, height: 874 } },
   }),
 }))
@@ -61,6 +62,7 @@ beforeEach(() => {
   root = createRoot(element)
 })
 afterEach(() => {
+  layout.horizontal = 'compact'
   act(() => root.unmount())
   element.remove()
   stylesheet.remove()
@@ -632,4 +634,201 @@ it('native back swipe keeps the glass pressed after the browser cancels its poin
     expect(changed).not.toHaveBeenCalled()
     act(() => root.render(null))
   }
+})
+
+it('a transition that starts under a held glass button: the glass springs back and the press does not fire', () => {
+  vi.mocked(glassPressHighlight).mockClear()
+  const pressed = vi.fn()
+  const registry = createScreenRegistry(
+    defineScreen('home', { component: () => <GlassButton onPress={pressed}>Actions</GlassButton> }),
+    defineScreen('detail', { component: () => <span>Detail</span> }),
+  )
+  // A programmatic push whose transition is still running when the finger lifts.
+  const navigator = createNavigator({
+    registry,
+    initial: { id: 'home' },
+    transitionControllerFactory: completion => ({
+      progress: 0,
+      start: () => {},
+      finish: completion.finish,
+      cancel: completion.cancel,
+    }),
+  })
+  act(() => root.render(<NavigatorHost navigator={navigator} />))
+  const button = element.querySelector('button')!
+  const pointer = (type: string) =>
+    act(() =>
+      button.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          isPrimary: true,
+          pointerType: 'touch',
+          pointerId: 9,
+          button: 0,
+          clientX: 180,
+          clientY: 300,
+        }),
+      ),
+    )
+  pointer('pointerdown')
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('pressed')
+  act(() => navigator.push('detail'))
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('releasing')
+  pointer('pointerup')
+  expect(pressed).not.toHaveBeenCalled()
+  act(() => root.render(null))
+})
+
+it('a host resize under a recognized back swipe releases the chrome glass it kept pressed', () => {
+  vi.mocked(glassPressHighlight).mockClear()
+  const changed = vi.fn()
+  const { navigator, pops } = setup(false, () => (
+    <GlassButton onPress={changed}>Actions</GlassButton>
+  ))
+  act(() => {
+    navigator.push('detail')
+    root.render(<NavigatorHost navigator={navigator} />)
+  })
+  const button = element.querySelector('button')!
+  act(() =>
+    button.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        isPrimary: true,
+        pointerType: 'touch',
+        pointerId: 7,
+        button: 0,
+        clientX: 180,
+        clientY: 300,
+      }),
+    ),
+  )
+  touch('touchstart', 180, now, true, button)
+  touch('touchmove', 225, now + 40, true, button)
+  flushFrames()
+  expect(pops).toHaveLength(1)
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('pressed')
+  // The host narrows mid-gesture (a rotation, a split resize): the gesture is torn down and its
+  // hand-off retired, so the glass the back swipe kept pressed springs back now, not at the lift.
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 874,
+    right: 300,
+    bottom: 874,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  })
+  act(() => void window.dispatchEvent(new Event('resize')))
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('releasing')
+  touch('touchend', 280, now + 100, false, button)
+  expect(changed).not.toHaveBeenCalled()
+  act(() => root.render(null))
+})
+
+// The teardown paths whose glass a recognized back swipe kept pressed (notes, "Navigator teardown
+// claims are `navigation`"): the back swipe's claim came first, so the teardown's `navigation`
+// claim changes nothing and the glass releases at the lift, not at the teardown.
+it('a layout class change under a recognized touch back swipe keeps the glass pressed until the lift', () => {
+  vi.mocked(glassPressHighlight).mockClear()
+  const changed = vi.fn()
+  const { navigator, pops } = setup(false, () => (
+    <GlassButton onPress={changed}>Actions</GlassButton>
+  ))
+  act(() => {
+    navigator.push('detail')
+    root.render(<NavigatorHost navigator={navigator} />)
+  })
+  const button = element.querySelector('button')!
+  act(() =>
+    button.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        isPrimary: true,
+        pointerType: 'touch',
+        pointerId: 7,
+        button: 0,
+        clientX: 180,
+        clientY: 300,
+      }),
+    ),
+  )
+  touch('touchstart', 180, now, true, button)
+  touch('touchmove', 225, now + 40, true, button)
+  flushFrames()
+  expect(pops).toHaveLength(1)
+  // The layout class changes mid-gesture with no command that cancels the transition: the
+  // gesture's own state is torn down, but the touch's hand-off is not retired.
+  layout.horizontal = 'regular'
+  act(() => root.render(<NavigatorHost navigator={navigator} />))
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('pressed')
+  touch('touchend', 280, now + 100, false, button)
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('releasing')
+  expect(changed).not.toHaveBeenCalled()
+  act(() => root.render(null))
+})
+
+it('a host resize under a recognized pointer back swipe keeps the glass pressed until the lift', () => {
+  // The pointer path (no ScrollTimeline): pointerPop recognizes the swipe and claims the touch
+  // without a hand-off; the pointer stream goes on to the lift.
+  Reflect.deleteProperty(globalThis, 'ScrollTimeline')
+  vi.mocked(glassPressHighlight).mockClear()
+  const changed = vi.fn()
+  const { navigator, pops } = setup(false, () => (
+    <GlassButton onPress={changed}>Actions</GlassButton>
+  ))
+  act(() => {
+    navigator.push('detail')
+    root.render(<NavigatorHost navigator={navigator} />)
+  })
+  const captured = new Set<number>()
+  Object.assign(host(), {
+    hasPointerCapture: (identifier: number) => captured.has(identifier),
+    setPointerCapture: (identifier: number) => captured.add(identifier),
+    releasePointerCapture: (identifier: number) => captured.delete(identifier),
+  })
+  const button = element.querySelector('button')!
+  const pointer = (type: string, x: number, target: Element = button) => {
+    now += 20
+    act(() =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          pointerType: 'touch',
+          pointerId: 8,
+          button: 0,
+          clientX: x,
+          clientY: 300,
+        }),
+      ),
+    )
+  }
+  pointer('pointerdown', 180)
+  pointer('pointermove', 340)
+  flushFrames()
+  expect(pops).toHaveLength(1)
+  expect(captured.has(8)).toBe(true)
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('pressed')
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 874,
+    right: 300,
+    bottom: 874,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  })
+  act(() => void window.dispatchEvent(new Event('resize')))
+  expect(captured.size).toBe(0)
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('pressed')
+  pointer('pointerup', 340, document.body)
+  expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('releasing')
+  expect(changed).not.toHaveBeenCalled()
+  act(() => root.render(null))
 })

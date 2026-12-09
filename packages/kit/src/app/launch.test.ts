@@ -444,6 +444,7 @@ it('fails a stuck required first mount at the launch deadline and cancels dispos
   vi.useFakeTimers()
   const host = document.createElement('div')
   host.innerHTML = '<img fetchpriority="high" data-satin-content-pending="">'
+  const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts')
   Object.defineProperty(document, 'fonts', {
     configurable: true,
     value: { ready: Promise.resolve() },
@@ -464,6 +465,8 @@ it('fails a stuck required first mount at the launch deadline and cancels dispos
     await expect(prepareLaunchContent(host)).resolves.toBeUndefined()
   } finally {
     decode.mockRestore()
+    if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts)
+    else Reflect.deleteProperty(document, 'fonts')
   }
 })
 
@@ -501,11 +504,14 @@ it('marks safe worker install reasons while retaining resource diagnostics', asy
   }
 })
 
-const settledWithin = (promise: Promise<unknown>, ms: number) =>
-  Promise.race([
+const settledWithin = async (promise: Promise<unknown>, ms: number) => {
+  const result = Promise.race([
     promise.then(() => 'prepared'),
     new Promise(resolve => setTimeout(() => resolve('pending'), ms)),
   ])
+  await vi.advanceTimersByTimeAsync(ms)
+  return result
+}
 const box = (y: number, width = 80, height = 80) => new DOMRect(16, y, width, height)
 const never = () => new Promise<void>(() => {})
 // WebKit keeps fonts.ready pending until the load event even when no face is loading.
@@ -516,6 +522,7 @@ const idleFonts = () => ({
 })
 
 it('lifts the launch cover without waiting for covered or offscreen artwork, or idle fonts', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const screen = launchScreen(idleFonts())
   try {
     const covered = document.createElement('div')
@@ -538,6 +545,7 @@ it('lifts the launch cover without waiting for covered or offscreen artwork, or 
 })
 
 it('does not hold the launch for an unsized image in a hidden tab or below the screen', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const screen = launchScreen(idleFonts())
   try {
     const tab = document.createElement('section')
@@ -556,6 +564,7 @@ it('does not hold the launch for an unsized image in a hidden tab or below the s
 })
 
 it('promotes an image that moves into view while the update check runs, and waits for it', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const screen = launchScreen(idleFonts())
   try {
     let position = box(1200)
@@ -581,6 +590,7 @@ it('promotes an image that moves into view while the update check runs, and wait
 })
 
 it('holds the cover briefly for visible remote artwork, never past the hold', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const screen = launchScreen(idleFonts())
   try {
     const artwork = (y: number) => {
@@ -598,8 +608,9 @@ it('holds the cover briefly for visible remote artwork, never past the hold', as
     // Artwork on a slow network: the cover lifts once the hold has passed.
     artwork(220)
     const started = performance.now()
-    await prepareLaunchContent(screen.root)
-    const held = performance.now() - started
+    const finished = prepareLaunchContent(screen.root).then(() => performance.now() - started)
+    await vi.advanceTimersByTimeAsync(LAUNCH_ARTWORK_HOLD_MS + 150)
+    const held = await finished
     expect(held).toBeGreaterThanOrEqual(LAUNCH_ARTWORK_HOLD_MS - 5)
     expect(held).toBeLessThan(LAUNCH_ARTWORK_HOLD_MS + 150)
   } finally {
@@ -608,6 +619,7 @@ it('holds the cover briefly for visible remote artwork, never past the hold', as
 })
 
 it('waits for a face that starts loading while the update check runs', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const faces: { status: FontFaceLoadStatus; loaded: Promise<void> }[] = []
   const screen = launchScreen({
     status: 'loaded',
@@ -763,6 +775,7 @@ it('keeps waiting for a local image found during the artwork hold, and never for
 })
 
 it('signals onInitialContentSettled as soon as above-the-fold images and fonts settle, without waiting for launchWork (update check)', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   const screen = launchScreen(idleFonts())
   try {
     // 1. App with no images pays nothing even while launchWork (update check) is pending.

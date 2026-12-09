@@ -6,7 +6,7 @@ import { GlassButton } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 let dark = false
-vi.mock('../app/appearance.ts', () => ({ useDarkAppearance: () => dark }))
+vi.mock('../app/appearance.ts', () => ({ useGlassDarkAppearance: () => dark }))
 
 it('retires accent material when disabled, updates appearance, and restores the authored tint', () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

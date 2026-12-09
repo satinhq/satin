@@ -39,6 +39,8 @@ export type PinnedTopChanges = {
   next: Map<string, PinnedTop>
   /** Snapshot separately from the preparation revision: damage invalidates only this pin. */
   generations: Map<string, number>
+  /** True when an inter-tile yield aborted a pinned-top capture before completion. */
+  aborted?: boolean
 }
 
 const slot = (id: string) => `plane:${id}:top`
@@ -76,6 +78,7 @@ export async function preparePinnedTops(
   text: string,
   capturedGenerations?: ReadonlyMap<string, number>,
   pendingPhotos: ReadonlySet<string> = new Set(),
+  yieldTile?: () => Promise<boolean>,
 ): Promise<PinnedTopChanges> {
   const changes: PinnedTopChanges = {
     images: [],
@@ -157,7 +160,21 @@ export async function preparePinnedTops(
         changes.generations.set(plane.id, capturedGenerations.get(plane.id) ?? 0)
       const rows = Math.min(outgoingImage!.height, Math.round(plan.window.bottom * resolution))
       image = cropTopImage(outgoingImage!, rows, outgoingBands, outgoingBytes)
-    } else image = await capturePinnedTop(runtime, plane, plan.window, frame, appearance)
+    } else {
+      const captured = await capturePinnedTop(
+        runtime,
+        plane,
+        plan.window,
+        frame,
+        appearance,
+        yieldTile,
+      )
+      if (captured === 'aborted') {
+        changes.aborted = true
+        return changes
+      }
+      image = captured
+    }
     if (!image) {
       ;(changes.pendingPhotos ??= new Set()).add(plane.id)
       if (existing) changes.next.set(plane.id, existing)
@@ -207,7 +224,8 @@ async function capturePinnedTop(
   window: PinnedTop['window'],
   frame: PlaneCaptureFrame,
   appearance: Appearance,
-) {
+  yieldTile?: () => Promise<boolean>,
+): Promise<ImageBitmap | 'aborted' | undefined> {
   runtime.preparingPinnedWindows ??= new Map()
   runtime.preparingPinnedWindows.set(plane.id, window)
   const top = await measurePlane(plane.host, frame, () => plane.id, false, undefined, window)
@@ -224,6 +242,7 @@ async function capturePinnedTop(
       fill: cssColor(top.fill),
       unavailable,
       readback: true,
+      yieldTile,
     })
   const deferTopMissing = (missing: readonly string[], preservePending = false) => {
     const settled = runtime.photoRecovery.defer(plane.id, missing, 'top', preservePending)
@@ -237,12 +256,14 @@ async function capturePinnedTop(
     }
   }
   let result = await raster(runtime.photoRecovery?.unavailable(plane.id))
+  if (result.aborted) return 'aborted'
   if (result.incomplete) {
     // Teardown can finish while the raster awaits a page callback.
     if (!runtime.attached) return undefined
     deferTopMissing(result.missingPhotos)
     if (runtime.photoRecovery.pending(plane.id, 'top')) return undefined
     result = await raster(runtime.photoRecovery.unavailable(plane.id))
+    if (result.aborted) return 'aborted'
     if (!runtime.attached) return undefined
     if (result.incomplete) {
       deferTopMissing(result.missingPhotos, true)

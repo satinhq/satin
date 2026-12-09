@@ -1,5 +1,6 @@
 import {
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -7,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { MaterialEffectContext } from './liquidContext.ts'
-import { GlassContact, type GlassContactEnd } from './glassContact.ts'
+import { GlassContact, glassRegionClock, type GlassContactEnd } from './glassContact.ts'
 import { Glass } from './regions.ts'
 import { requestGlassSourceDamage } from './sourceDamage.ts'
 import type { ControlLiftKind } from './lens/controlLift.ts'
@@ -15,8 +16,10 @@ import type { ControlLiftKind } from './lens/controlLift.ts'
 export type ControlLensHandle = {
   /** The renderer has presented the (transparent) lens, so a lift shows glass in its first frame. */
   readonly ready: boolean
-  /** `centerX`: the lens centre in the lens element's CSS px; `epoch` as performance.timeOrigin +
-   * performance.now(), the clock of the page's own copy of the lift spring. */
+  /** `centerX`: the lens centre in the lens element's CSS px; `epoch` on the epoch clock
+   * (performance.timeOrigin based), the clock of the page's own copy of the lift spring: the
+   * touch's session time for input, the frame's time for the spring's own steps. Each input goes
+   * out no earlier than the lens's previous one (the region clock). */
   interact(
     phase: 'pressed' | 'dragging' | 'releasing' | 'rest',
     centerX: number,
@@ -74,6 +77,7 @@ export function ControlLens({
       requestGlassSourceDamage(lens)
     }
   }, [active, regions, id, kind])
+  useEffect(() => () => glassRegionClock.forget(id), [id])
   useLayoutEffect(() => {
     handle.current = {
       get ready() {
@@ -83,7 +87,7 @@ export function ControlLens({
         regions?.interact({
           regionId: id,
           phase,
-          epoch,
+          epoch: glassRegionClock.stamp(id, epoch),
           contact: { x: centerX, y: 0 },
         })
       },
@@ -117,35 +121,38 @@ export function ControlLens({
 }
 
 /**
- * A Toggle or Slider thumb's finger, through the one contact path of interactive glass
- * (GlassContact): the same pointer tracking, innermost-glass claim, owned-gesture cancellation and
- * window-blur end as every glass button, field and surface. The thumb's response (it follows the
- * finger along its track and lifts into a lens; contactPhysics.ts, track thumbs) is the control's
- * own model; this only delivers the finger. Returns the contact, or undefined when the touch is not
- * the thumb's (a glass inside it took it, or it is not a primary press).
+ * A Toggle or Slider thumb's finger, as a view of its press session (GlassContact): the same
+ * pointer tracking, innermost-target claim, owned-gesture cancellation and session ends as every
+ * glass button, field and surface. The thumb's response (it follows the finger along its track
+ * and lifts into a lens; contactPhysics.ts, track thumbs) is the control's own model; this only
+ * delivers the finger, each input with its time on the touch's session clock (`at`, the clock the
+ * model and the lens use). Returns the contact (its `downAt` is the touch-down's session time), or
+ * undefined when the touch is not the thumb's (a target inside it took it, or it is not a primary
+ * press).
  */
 export function trackThumbContact(
   event: PointerEvent,
+  /** The control's own element (stable across renders): the session's target. */
+  host: Element,
   finger: {
-    move(x: number, y: number): void
-    up(x: number, y: number): void
+    move(x: number, y: number, at: number): void
+    up(x: number, y: number, at: number): void
     /** The contact ended without a release: `cancel` (the browser), `gesture` (a scroll or a
-     * sheet claimed the touch) or `clear` (window blur, unmount). */
-    cancel(end: GlassContactEnd): void
+     * sheet claimed the touch) or `clear` (the page hidden, window blur, unmount). */
+    cancel(end: GlassContactEnd, at: number): void
     /** Whether a gesture that claims the touch now takes it from the thumb. */
     yields(): boolean
   },
 ) {
   const contact = new GlassContact({
-    send: (phase, point, _epoch, end) => {
+    send: (phase, point, at, end) => {
       if (phase === 'dragging') {
-        if (point) finger.move(point.x, point.y)
-      } else if (phase === 'releasing' && end === 'up' && point) finger.up(point.x, point.y)
-      else if (phase !== 'pressed') finger.cancel(end ?? 'clear')
+        if (point) finger.move(point.x, point.y, at)
+      } else if (phase === 'releasing' && end === 'up' && point) finger.up(point.x, point.y, at)
+      else if (phase !== 'pressed') finger.cancel(end ?? 'clear', at)
     },
     yieldsTo: () => finger.yields(),
     ownsNativePan: () => !finger.yields(),
   })
-  const target = event.target instanceof Node ? event.target.ownerDocument : null
-  return target && contact.down(event, target) ? contact : undefined
+  return contact.down(event, host) ? contact : undefined
 }

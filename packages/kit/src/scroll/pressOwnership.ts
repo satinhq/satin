@@ -1,6 +1,7 @@
 import { cancelOnNativeScroll } from './nativeScroll.ts'
 import { armPointerClickSuppression } from '../press/activation.ts'
 import { cancelPointerPressForOwnedGesture } from '../press/gestureArbitration.ts'
+import { beforePressLift } from '../press/session/registry.ts'
 import type { ScrollAxis } from './types.ts'
 
 // Native Settings, iOS 26.5: 9 pt out-and-back selects; 10 pt cancels.
@@ -13,7 +14,7 @@ export function installScrollPressOwnership(element: HTMLElement, axis: ScrollAx
   const cancel = (id: number, contact: { cancelled: boolean }) => {
     if (contact.cancelled) return
     contact.cancelled = true
-    cancelPointerPressForOwnedGesture(id)
+    cancelPointerPressForOwnedGesture(id, 'scroll')
   }
   const down = (event: PointerEvent) => {
     if (event.pointerType === 'mouse') return
@@ -28,8 +29,10 @@ export function installScrollPressOwnership(element: HTMLElement, axis: ScrollAx
       across = axis === 'vertical' ? x : y
     if (along >= SCROLL_PRESS_SLOP_PX && along >= across) cancel(event.pointerId, contact)
   }
+  // The final sample can cross the threshold without an intervening move. The press session
+  // decides its lift before this scroller hears it, so the check runs there first.
+  const releaseLiftCheck = beforePressLift(move)
   const up = (event: PointerEvent) => {
-    // The final sample can cross the threshold without an intervening move.
     move(event)
     if (contacts.get(event.pointerId)?.cancelled) {
       // Refresh at UP: a user can hold a cancelled pan longer than the receipt.
@@ -59,5 +62,6 @@ export function installScrollPressOwnership(element: HTMLElement, axis: ScrollAx
     element.removeEventListener('pointerup', up, options)
     element.removeEventListener('pointercancel', cancelled, options)
     releaseScroll()
+    releaseLiftCheck()
   }
 }

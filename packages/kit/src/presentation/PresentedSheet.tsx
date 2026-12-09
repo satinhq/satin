@@ -517,7 +517,7 @@ export function PresentedSheet({
             }
             value.moved = true
             value.y += Math.sign(deltaY) * SHEET_PAN_TAKEOVER
-            cancelPointerPressForOwnedGesture(event.pointerId)
+            cancelPointerPressForOwnedGesture(event.pointerId, 'sheet')
             const gestureOwner = event.currentTarget
             gestureOwner.setPointerCapture(event.pointerId)
             moving(gestureOwner, true)

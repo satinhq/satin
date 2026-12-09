@@ -2,6 +2,7 @@ import {
   GLASS_CONTACT_PHYSICS,
   menuPull,
   menuReturn,
+  menuReturnEnvelope,
   MENU_STRAIN_RESPONSE_MS,
   type GlassContactParameters,
 } from '../contactPhysics.ts'
@@ -25,6 +26,9 @@ import { MenuTouchLight } from './menuTouchLight.ts'
 const VELOCITY_WINDOW_MS = 100
 const VELOCITY_AGE_MS = 60
 const RETURN_MS = 850
+/** Stop returning a released pose once its remaining displacement envelope falls under 1/16 pt
+ * (`~0.19` device pixels at 3x). */
+export const CONTACT_SETTLE_PT = 1 / 16
 
 /** Offset and size change of the pressed shape, in CSS px (added to the resting frame). */
 export type GlassContactPose = Readonly<{ x: number; y: number; width: number; height: number }>
@@ -85,17 +89,38 @@ export class InteractiveContact {
   }
 
   needsFrame(at: number) {
-    if (this.light.needsFrame(at)) return true
-    if (this.releasedAt !== undefined) return at < this.releasedAt + RETURN_MS
+    if (this.physics.light.kind === 'finger' && this.light.needsFrame(at)) return true
+    if (this.releasedAt !== undefined) {
+      const peak = posePeak(this.releasedPose)
+      if (peak <= 0) return false
+      const elapsed = Math.max(0, at - this.releasedAt)
+      if (elapsed < RETURN_MS && peak * menuReturnEnvelope(elapsed) > CONTACT_SETTLE_PT) return true
+      // Draw one final exact-rest frame if the last presented pose was non-zero.
+      return posePeak(this.presented) > 0
+    }
     return this.start !== undefined && !isRest(this.presented, this.velocity)
   }
 
   /** The shape's pose at `at` (epoch ms). Reduce Motion keeps glass at rest; the light answers. */
   pose(at: number, reducedMotion = false): GlassContactPose {
-    if (reducedMotion || !this.start || !this.current) return GLASS_CONTACT_REST
+    if (reducedMotion || !this.start || !this.current) {
+      this.presented = GLASS_CONTACT_REST
+      return GLASS_CONTACT_REST
+    }
     if (this.releasedAt !== undefined) {
-      const amount = menuReturn(Math.max(0, at - this.releasedAt))
-      return scalePose(this.releasedPose, amount)
+      const elapsed = Math.max(0, at - this.releasedAt)
+      const peak = posePeak(this.releasedPose)
+      if (
+        peak <= 0 ||
+        elapsed >= RETURN_MS ||
+        peak * menuReturnEnvelope(elapsed) <= CONTACT_SETTLE_PT
+      ) {
+        this.presented = GLASS_CONTACT_REST
+        return GLASS_CONTACT_REST
+      }
+      const amount = menuReturn(elapsed)
+      this.presented = scalePose(this.releasedPose, amount)
+      return this.presented
     }
     const elapsed = Math.max(0, at - (this.sampledAt ?? at))
     this.sampledAt = Math.max(this.sampledAt ?? at, at)
@@ -158,6 +183,15 @@ function scalePose(pose: GlassContactPose, amount: number): GlassContactPose {
     width: pose.width * amount,
     height: pose.height * amount,
   }
+}
+
+function posePeak(pose: GlassContactPose) {
+  return Math.max(
+    Math.abs(pose.x),
+    Math.abs(pose.y),
+    Math.abs(pose.width),
+    Math.abs(pose.height),
+  )
 }
 
 function isRest(pose: GlassContactPose, velocity: Point) {

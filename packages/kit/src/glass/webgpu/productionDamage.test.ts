@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { prepareLaunchContent } from '../../app/launch.ts'
 import type { MirrorNode } from '../lens/Scene.tsx'
 import { measureProductionSource } from './capture.ts'
-import { MenuSurfaceGuard } from './menuSurfaceGuard.ts'
 import { PhotoRecovery } from './photoRecovery.ts'
 import { ProductionGlassRuntime } from './production.ts'
 import { measurePlane } from './productionPlanes.ts'
@@ -295,6 +294,40 @@ it('recaptures a downstream row in a bottom-anchored host', () => {
   list.queue.queueSourceDamage(list.row)
   list.flush()
   expect(list.runtime.schedulePrepare).toHaveBeenCalledOnce()
+})
+
+it('keeps capture-window damage skipping inactive on WebKit position:relative 0px/0px hosts (parity with strict check)', () => {
+  for (const variant of ['abs-sibling', 'fit-content', 'gradient'] as const) {
+    const list = fixture(2200)
+    // Simulate real WebKit CSSOM resolved values for unshifted position:relative on Satin scrollers.
+    list.host.style.position = 'relative'
+    list.host.style.top = '0px'
+    list.host.style.bottom = '0px'
+
+    const wrap = document.createElement('div')
+    wrap.style.display = 'block'
+    wrap.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 440, bottom: 2500, width: 440, height: 2500 }) as DOMRect
+    if (variant === 'abs-sibling') {
+      wrap.style.position = 'relative'
+      wrap.style.top = '0px'
+      wrap.style.bottom = '0px'
+      const badge = document.createElement('div')
+      badge.style.position = 'absolute'
+      badge.style.top = '30%'
+      wrap.append(badge)
+    } else if (variant === 'fit-content') {
+      wrap.style.width = 'fit-content'
+    } else {
+      wrap.style.backgroundImage = 'linear-gradient(#f00, #00f)'
+    }
+    list.host.append(wrap)
+    wrap.append(list.row)
+
+    list.queue.queueSourceDamage(list.row)
+    list.flush()
+    expect(list.runtime.schedulePrepare).toHaveBeenCalledOnce()
+  }
 })
 
 it('damages a style change even if removing a transform leaves the new box below the window', () => {
@@ -591,9 +624,7 @@ it('orders ProductionGlassRuntime.initialize() initial prepare() on explicit lau
       options: { appearance: 'light'; launchContentReady?: Promise<void> }
       client: { init: ReturnType<typeof vi.fn>; attachLayer: ReturnType<typeof vi.fn> }
       canvas: HTMLCanvasElement
-      menuCanvas: HTMLCanvasElement
       liftCanvas: HTMLCanvasElement
-      menuLiftCanvas: HTMLCanvasElement
       mount: ReturnType<typeof vi.fn>
       bind: ReturnType<typeof vi.fn>
       prepare: ReturnType<typeof vi.fn>
@@ -613,9 +644,7 @@ it('orders ProductionGlassRuntime.initialize() initial prepare() on explicit lau
         attachLayer: vi.fn(() => Promise.resolve()),
       },
       canvas: document.createElement('canvas'),
-      menuCanvas: document.createElement('canvas'),
       liftCanvas: document.createElement('canvas'),
-      menuLiftCanvas: document.createElement('canvas'),
       mount: vi.fn(),
       bind: vi.fn(() => markBound()),
       prepare,
@@ -699,14 +728,12 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
   host.getBoundingClientRect = () => new DOMRect(0, 0, 390, 844)
   document.body.append(host)
   const prepare = vi.fn(() => Promise.resolve())
-  const menuSurface = new MenuSurfaceGuard(10_000, () => 'prepare', vi.fn())
   const runtime = Object.create(ProductionGlassRuntime.prototype) as unknown as {
     attached: boolean
     lifecycleHidden: boolean
     navigationActive: boolean
     contentInstall?: number
     contentSwitchPending: boolean
-    menuSurface: MenuSurfaceGuard
     lastScrollAt: number
     lastContactAt: number
     bind: () => void
@@ -720,7 +747,6 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     navigationActive: false,
     contentInstall: undefined,
     contentSwitchPending: false,
-    menuSurface,
     lastScrollAt: -Infinity,
     lastContactAt: -Infinity,
     scrollScopes: [],
@@ -732,8 +758,6 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     growTimer: 0,
     revision: 0,
     navigationRevision: 0,
-    menuGeneration: 0,
-    menuReady: false,
     options: {
       recovery: true,
       elements: { contentHost: host, scroller: host, chrome: { dock: null, left: null, right: null } },
@@ -752,10 +776,6 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     sourceLoaded: () => {},
     scheduleEdges: () => {},
     prepareScrollToTop: () => undefined,
-    menuCancel: () => {},
-    menuDown: () => {},
-    menuMove: () => {},
-    menuUp: () => {},
     coverageInstalled: () => {},
     releasePinnedTops: () => {},
     prepare,
@@ -805,12 +825,10 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     // already elapsed without any menu-specific exemption, so capture schedules immediately.
     dispatchPointer('pointerdown', 10)
     vi.advanceTimersByTime(400)
-    menuSurface.start()
     runtime.schedulePrepare('dom-damage')
     expect(frames).toHaveLength(1)
     frames.shift()!(0)
     expect(prepare).toHaveBeenCalledTimes(4)
-    menuSurface.cancel()
 
     // 4. Held presentations (presentationAwaitingSource) and tab/content switches
     // (contentSwitchPending) bypass fresh touch contact immediately.
@@ -846,7 +864,6 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     removeListenerSpy.mockRestore()
     heldPresentation.remove()
     host.remove()
-    menuSurface.cancel()
     runtime.teardown()
     vi.clearAllTimers()
     vi.useRealTimers()

@@ -292,14 +292,12 @@ export function materialUniforms(
     uSearchMixture: [SEARCH_LIGHT_MIXTURE, SEARCH_LIGHT_OUTER_KERNEL, lightSearch ? 1 : 0, 0],
     // Key single-control blur off the resting frame so press-and-hold growth on 50..63 pt
     // buttons cannot cross 64 pt and squishing a 66..70 pt surface cannot drop blur mid-drag.
-    // Multi-member morph fields still read members[0]'s live size (tracked in BACKLOG.md).
+    // Multi-member morph fields derive per-pixel blur, refraction, and size response in the
+    // bar shader from each member's shape and resting short side (uMorphRest0..3).
     uControlBlur:
       menu || spec.materialProfile === 'searchField'
         ? [0, 0, 0, 0]
-        : controlBlur(
-            spec.shape.members ? first.halfWidth * 2 : spec.frameWidth,
-            spec.shape.members ? first.halfHeight * 2 : spec.frameHeight,
-          ),
+        : controlBlur(spec.frameWidth, spec.frameHeight),
     uControlRim: controlRimUniform(appearance),
     uControlSpecular: CONTROL_SPECULAR,
     uControlTransmission:
@@ -542,7 +540,6 @@ export function sharedLiftUniforms(
     uLensTopShade: lighting.topShade,
     uLiftMix: lensAmount,
     uMotionMix: optics.motionMix,
-    uBackgroundWarpPt: optics.backgroundWarpPt,
     uTravelWarpPt: optics.travelWarpPt,
     uForegroundChroma: optics.foregroundChroma,
     uForegroundScaleX: optics.foregroundScaleX,
@@ -552,7 +549,6 @@ export function sharedLiftUniforms(
     uForegroundShiftPt: contentGlyphs
       ? [0, 0]
       : [fit.foregroundShiftPt.icon, fit.foregroundShiftPt.label],
-    uRimGradient: optics.rimGradient,
     uGlyphAnchors: anchors,
     uGlyphCount: count,
     uGlyphLayers: spec.tabSelection?.glyphLayers
@@ -582,7 +578,6 @@ export function lensLiftUniforms(
     uMaterialMix: Math.max(0, Math.min(1, lift.amount)),
     uGlyphAnchors: lift.glyphAnchors ?? [centerX, centerX],
     uGlyphCount: lift.glyphCount ?? 1,
-    uDockShape: shapeUniform(spec, spec.shape.first),
     uGlyphVibrancy: glyphVibrancy(appearance),
   }
 }

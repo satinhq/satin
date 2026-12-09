@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { fallbackGlassRequested, requestedCssMaterial } from './selection.ts'
 import { FallbackGlassRuntime } from './runtime.ts'
 import { FallbackMaterial } from './material.ts'
@@ -340,6 +340,11 @@ it.each([0, -30_000, 30_000])(
 )
 
 function tabFixture(finished = new Promise<void>(() => {})) {
+  const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts')
+  onTestFinished(() => {
+    if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts)
+    else Reflect.deleteProperty(document, 'fonts')
+  })
   Object.defineProperty(document, 'fonts', {
     configurable: true,
     value: { ready: Promise.resolve() },
@@ -471,17 +476,13 @@ it.each(['fallback', 'webgpu'] as const)(
       dispose = () => runtime.dispose()
     } else {
       const minimize = new TabBarMinimization('onScrollDown')
-      const menuUp = vi.fn(),
-        menuCancel = vi.fn()
       const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
       Object.assign(runtime, {
         options,
         minimize,
-        menuUp,
-        menuCancel,
         currentSpecs: () => createRenderSpecs(options.geometry, options.appearance),
         tabInput: vi.fn(),
-        track: vi.fn(),
+        trackDock: vi.fn(),
         schedulePrepare: vi.fn(),
       })
       runtime['bindInput']()
@@ -493,9 +494,6 @@ it.each(['fallback', 'webgpu'] as const)(
         unsubscribe()
         minimize.unbind()
         runtime['minimizeDom']?.dispose()
-        document.removeEventListener('pointerup', menuUp, true)
-        document.removeEventListener('pointercancel', menuUp, true)
-        window.removeEventListener('blur', menuCancel)
       }
     }
     try {

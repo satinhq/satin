@@ -10,14 +10,13 @@ import type { Appearance } from './lens/theme.ts'
 import type { TabFrame } from './lens/tabMotion.ts'
 import type { ScrollAnchorSummary } from './lens/scrollAnchoring.ts'
 import { GLASS_OVERSCAN_X_PX, GLASS_OVERSCAN_Y_PX, type ScreenId } from './lens/geometry.ts'
-import { projectToolbarMenu } from './lens/menuPlacement.ts'
 import {
   stableTabSelection,
   tabSelectionCapsule,
   TAB_BAR_BLUR_SIGMA,
 } from './lens/tabSelectionMaterial.ts'
 import { LIQUID_ENVELOPES, sampleLiquidShape, type LiquidMotionMode } from './lens/liquidMotion.ts'
-import { MENU_ENVELOPE, sampleMenuMotion, type MenuMotionFrame } from './lens/menuMotion.ts'
+import type { MenuMotionFrame } from './lens/menuMotion.ts'
 
 export type LensMode = 'reference-clear' | 'reference-regular'
 export type SurfaceId = 'dock' | 'left' | 'right' | `region:${string}`
@@ -29,6 +28,9 @@ export type CapsuleShape = Readonly<{
   halfWidth: number
   radius: number
   bottomRadius?: number
+  /** Resting short side in points, preserved across interactive press growth so grouped
+   * small controls do not cross the blur threshold while pressed. */
+  restShortSide?: number
 }>
 
 export type SurfaceShape = Readonly<{
@@ -146,155 +148,6 @@ export type ChromeBandSpec = Readonly<{
   y: number
 }>
 
-function roundedRectPath(shape: CapsuleShape, offsetX: number, offsetY: number, inset: number) {
-  if (inset >= shape.halfWidth || inset >= shape.halfHeight) return 'M 0 0 Z'
-  const x = offsetX + shape.centerX - shape.halfWidth + inset
-  const y = offsetY + shape.centerY - shape.halfHeight + inset
-  const right = x + shape.halfWidth * 2 - inset * 2
-  const bottom = y + shape.halfHeight * 2 - inset * 2
-  const radius = Math.max(
-    0,
-    Math.min(shape.radius - inset, shape.halfWidth - inset, shape.halfHeight - inset),
-  )
-  const bottomRadius = Math.max(
-    0,
-    Math.min(
-      (shape.bottomRadius ?? shape.radius) - inset,
-      shape.halfWidth - inset,
-      shape.halfHeight - inset,
-    ),
-  )
-  return [
-    `M ${x + radius} ${y}`,
-    `H ${right - radius}`,
-    `A ${radius} ${radius} 0 0 1 ${right} ${y + radius}`,
-    `V ${bottom - bottomRadius}`,
-    `A ${bottomRadius} ${bottomRadius} 0 0 1 ${right - bottomRadius} ${bottom}`,
-    `H ${x + bottomRadius}`,
-    `A ${bottomRadius} ${bottomRadius} 0 0 1 ${x} ${bottom - bottomRadius}`,
-    `V ${y + radius}`,
-    `A ${radius} ${radius} 0 0 1 ${x + radius} ${y}`,
-    'Z',
-  ].join(' ')
-}
-
-function roundedRectDistance(x: number, y: number, shape: CapsuleShape, continuous = false) {
-  const radius = y > shape.centerY ? (shape.bottomRadius ?? shape.radius) : shape.radius
-  const qx = Math.abs(x - shape.centerX) - shape.halfWidth + radius
-  const qy = Math.abs(y - shape.centerY) - shape.halfHeight + radius
-  if (continuous) {
-    const n = 2 + 0.900378259 * Math.max(0, Math.min(1, (shape.halfWidth - 24) / 101))
-    const ax = Math.max(qx, 0),
-      ay = Math.max(qy, 0)
-    const length = (ax ** n + ay ** n) ** (1 / n)
-    const gradient =
-      Math.hypot(ax ** (n - 1), ay ** (n - 1)) / Math.max(length ** (n - 1), 0.000001)
-    return length < 0.000001
-      ? Math.max(qx, qy) - radius
-      : Math.min(Math.max(qx, qy), 0) + (length - radius) / Math.max(gradient, 0.000001)
-  }
-  return Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - radius
-}
-
-function surfaceDistance(x: number, y: number, shape: SurfaceShape, continuous = false) {
-  const first = roundedRectDistance(x, y, shape.first, continuous)
-  if (!shape.second) return first
-  const second = roundedRectDistance(x, y, shape.second, continuous)
-  if (shape.blendRadius <= 0) return Math.min(first, second)
-  const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (second - first)) / shape.blendRadius))
-  return second * (1 - h) + first * h - shape.blendRadius * h * (1 - h)
-}
-
-/* `inset` shrinks the aperture (measured-reference registration); the smooth union is contoured at -inset. */
-function blendedShapePath(
-  shape: SurfaceShape,
-  offsetX: number,
-  offsetY: number,
-  inset = 0,
-  continuous = false,
-) {
-  if (!continuous && (!shape.second || shape.blendRadius <= 0)) {
-    return [shape.first, shape.second]
-      .filter((candidate): candidate is CapsuleShape => Boolean(candidate))
-      .map(candidate => roundedRectPath(candidate, offsetX, offsetY, inset))
-      .join(' ')
-  }
-  // The CPU clip must use the shader's contour; a circular DOM clip cuts off
-  // the continuous menu corners even when the GPU distance field is correct.
-  if (!shape.second) shape = { ...shape, second: shape.first, blendRadius: 0 }
-  const distance = (x: number, y: number) => surfaceDistance(x, y, shape, continuous)
-  const secondShape = shape.second!
-  const left =
-    Math.min(
-      shape.first.centerX - shape.first.halfWidth,
-      secondShape.centerX - secondShape.halfWidth,
-    ) + Math.min(0, inset)
-  const right =
-    Math.max(
-      shape.first.centerX + shape.first.halfWidth,
-      secondShape.centerX + secondShape.halfWidth,
-    ) - Math.min(0, inset)
-  const top =
-    Math.min(
-      shape.first.centerY - shape.first.halfHeight,
-      secondShape.centerY - secondShape.halfHeight,
-    ) -
-    shape.blendRadius -
-    1
-  const bottom =
-    Math.max(
-      shape.first.centerY + shape.first.halfHeight,
-      secondShape.centerY + secondShape.halfHeight,
-    ) +
-    shape.blendRadius +
-    1
-  const seedYs = [
-    shape.first.centerY,
-    secondShape.centerY,
-    (shape.first.centerY + secondShape.centerY) / 2,
-  ]
-  const contours: Array<{ bottom: string[]; top: string[] }> = []
-  let contour: { bottom: string[]; top: string[] } | undefined
-  const columns = 192
-  for (let index = 0; index <= columns; index += 1) {
-    const x = left + ((right - left) * index) / columns
-    const insideY = seedYs.reduce((best, candidate) =>
-      distance(x, candidate) < distance(x, best) ? candidate : best,
-    )
-    if (distance(x, insideY) > -inset) {
-      if (contour) contours.push(contour)
-      contour = undefined
-      continue
-    }
-    contour ??= { bottom: [], top: [] }
-    let outside = top
-    let inside = insideY
-    for (let iteration = 0; iteration < 14; iteration += 1) {
-      const middle = (outside + inside) / 2
-      if (distance(x, middle) <= -inset) inside = middle
-      else outside = middle
-    }
-    const contourTop = inside
-    inside = insideY
-    outside = bottom
-    for (let iteration = 0; iteration < 14; iteration += 1) {
-      const middle = (inside + outside) / 2
-      if (distance(x, middle) <= -inset) inside = middle
-      else outside = middle
-    }
-    contour.top.push(`${offsetX + x} ${offsetY + contourTop}`)
-    contour.bottom.push(`${offsetX + x} ${offsetY + inside}`)
-  }
-  if (contour) contours.push(contour)
-  return contours
-    .map(segment => `M ${segment.top.join(' L ')} L ${segment.bottom.reverse().join(' L ')} Z`)
-    .join(' ')
-}
-
-export function createSurfaceClipPath(spec: Pick<SurfaceRenderSpec, 'shape' | 'materialProfile'>) {
-  return `path("${blendedShapePath(spec.shape, 0, 0, spec.materialProfile === 'menu' ? -1 : 0, spec.materialProfile === 'menu')}")`
-}
-
 export type Scenario = 'idle' | 'scroll-bridge-off' | 'scroll-bridge-on' | 'scroll-glass-off'
 
 export type ScenarioMetrics = Readonly<{
@@ -337,21 +190,11 @@ export type RuntimeElements = Readonly<{
     right: HTMLDivElement
   }>
   contentHost: HTMLDivElement
-  menu?: Readonly<{
-    items: HTMLDivElement
-    itemsClip: HTMLDivElement
-    shadow: HTMLDivElement
-    shadowPlate: HTMLDivElement
-    trigger: HTMLButtonElement
-  }>
   scroller: HTMLDivElement
   syncMarkers: HTMLDivElement
 }>
 
 export type RuntimeGeometry = Readonly<{
-  menuOffsetX?: number
-  menuOffsetY?: number
-  menuToolbar?: boolean
   bottomInset: number
   circleSize: number
   circleY: number
@@ -395,8 +238,6 @@ export type RuntimeOptions = Readonly<{
   glassEnabled: boolean
   lensMode: LensMode
   liquidMotion: LiquidMotionMode
-  menuEnabled: boolean
-  menuCompositor?: boolean
   markers: boolean
   onSnapshot: (snapshot: RuntimeSnapshot) => void
   onSourceReady?: (source: HTMLDivElement) => void
@@ -611,10 +452,7 @@ export function createRenderSpecs(
   liquidShape = liquidMotion === 'none'
     ? undefined
     : sampleLiquidShape(liquidMotion, 0, appearance, false),
-  menuEnabled = false,
-  menuFrame = sampleMenuMotion('close', 0, appearance, true),
 ): readonly SurfaceRenderSpec[] {
-  menuFrame = projectToolbarMenu(menuFrame, geometry.menuToolbar)
   if (liquidMotion !== 'none' && liquidShape) {
     const envelope = LIQUID_ENVELOPES[liquidMotion]
     return [
@@ -671,25 +509,6 @@ export function createRenderSpecs(
   // frame on each side, plus the usual overscan. A full-width bar has no overhang.
   const dockReach = Math.max(0, -(geometry.tabBarMinimizedOffsetX ?? 0))
   return definitions.map(definition => {
-    if (menuEnabled && definition.id === 'right') {
-      return {
-        ...MENU_ENVELOPE,
-        frameX: MENU_ENVELOPE.frameX + (geometry.menuOffsetX ?? 0),
-        frameY: MENU_ENVELOPE.frameY - geometry.physicalTopInset + (geometry.menuOffsetY ?? 0),
-        id: 'right',
-        materialMix: menuFrame.materialMix,
-        returningTrigger: menuFrame.returningTrigger,
-        menuTintMix: menuFrame.menuTintMix,
-        materialProfile: 'menu',
-        radius: menuFrame.shape.first.radius,
-        sampleHeight: MENU_ENVELOPE.frameHeight + 40,
-        sampleInsetX: 20,
-        sampleInsetY: 20,
-        sampleWidth: MENU_ENVELOPE.frameWidth + 40,
-        shaderAperture: true,
-        shape: menuFrame.shape,
-      }
-    }
     return {
       ...definition,
       blurSigmaCssPx:

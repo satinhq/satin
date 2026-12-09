@@ -8,7 +8,7 @@ import type { GlassInteraction } from '../../../glass/dist/rendererContract.js'
 vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {}, glassPressScale: () => 1 }))
 const { GlassButton, GlassEffect } = await import('./GlassEffect.tsx')
 const { trackThumbContact } = await import('./ControlLens.tsx')
-const { OWN_CONTACT_ATTRIBUTE } = await import('./pressDispatcher.ts')
+const { OWN_CONTACT_ATTRIBUTE } = await import('../press/session/dispatcher.ts')
 const { MaterialEffectContext } = await import('./liquidContext.ts')
 const { GlassRegionRegistry } = await import('../../../glass/dist/regionRegistry.js')
 const { Glass } = await import('../../../glass/dist/regions.js')
@@ -112,7 +112,9 @@ it('leaves a thumb control its own touch; the glass around it presses only when 
       <div
         data-testid="claims"
         {...{ [OWN_CONTACT_ATTRIBUTE]: 'true' }}
-        onPointerDown={event => thumbs.push(!!trackThumbContact(event.nativeEvent, finger))}
+        onPointerDown={event =>
+          thumbs.push(!!trackThumbContact(event.nativeEvent, event.currentTarget, finger))
+        }
       />
       <div data-testid="declines" {...{ [OWN_CONTACT_ATTRIBUTE]: 'true' }} />
     </GlassEffect>,

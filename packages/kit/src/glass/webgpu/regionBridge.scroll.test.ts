@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 import { Glass } from '../../../../glass/dist/regions.js'
 import type { GlassRendererOperation } from '../../../../glass/dist/rendererContract.js'
@@ -11,7 +11,12 @@ vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
 }))
 
+beforeEach(() => {
+  vi.useFakeTimers()
+})
+
 afterEach(() => {
+  vi.useRealTimers()
   document.body.replaceChildren()
   vi.restoreAllMocks()
 })
@@ -46,7 +51,7 @@ function page({ header: withHeader = true, hiddenTab = false } = {}) {
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
   const frame = async () => {
     for (const callback of frames.splice(0)) callback(performance.now())
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await vi.advanceTimersByTimeAsync(0)
   }
   const reads = { rect: 0, style: 0 }
   const boxes = new Map<Element, () => DOMRect>()
@@ -139,7 +144,7 @@ it('scrolls content under a fixed bar with no layout read and no scene', async (
     expect(reads).toEqual({ rect: 0, style: 0 })
     expect(messages).toEqual([])
     // Once scrolling stops, one refresh catches anything an app's own scroll handler moved.
-    await new Promise(resolve => setTimeout(resolve, 200))
+    await vi.advanceTimersByTimeAsync(200)
     await frame()
     expect(refreshes('scroll-settled')).toBe(settled + 1)
     expect(messages.filter(message => message.type === 'scene')).toHaveLength(1)

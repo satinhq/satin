@@ -1,3 +1,4 @@
+import { installRenderClock } from '../../test/renderClock.ts'
 import { Link, useOpenURL, type OpenURLAction } from '../web/openURL.tsx'
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
 import { ScreenContentContext } from './screenChrome.tsx'
@@ -156,6 +157,7 @@ afterEach(() => {
   if (root) act(() => root!.unmount())
   root = undefined
   vi.restoreAllMocks()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 const click = (text: string) =>
@@ -1966,6 +1968,52 @@ it('presents bottom search above the keyboard: the bar and compose give way, Clo
   expect(toolbar.hasAttribute('data-satin-search-presented')).toBe(false)
 })
 
+it('makes the hidden back control inert while bottom search hides the bar, leaving its glass and title inputs alone', async () => {
+  let push: ((id: 'inbox') => unknown) | undefined
+  const routes = defineRoutes({
+    home: route(() => {
+      push = useNavigation().push as (id: 'inbox') => unknown
+      return <Screen title="Mail">{null}</Screen>
+    }),
+    inbox: route(() => <BottomSearch items="messages" />),
+  })
+  act(() => {
+    root = runApp({ app, routes, navigation: { stack: { root: 'home' } } })
+  })
+  act(() => void push!('inbox'))
+  const header = document.querySelector<HTMLElement>('[data-satin-navigation-chrome]')!
+  const back = () => header.querySelector<HTMLButtonElement>('[data-satin-navigation-back-button]')!
+  // What the back glass (ToolbarGlass) and the title space (screenChrome) read.
+  const inputs = () => ({
+    visible: back().getAttribute('data-satin-navigation-back-visible'),
+    disabled: back().disabled,
+    glassVisual:
+      header.querySelector(
+        '[data-satin-navigation-back-visible="true"] [data-satin-navigation-back-visual]',
+      ) !== null,
+  })
+  const resting = inputs()
+  expect(resting).toEqual({ visible: 'true', disabled: false, glassVisual: true })
+  expect(back().inert).toBe(false)
+  const bottom = document.querySelector<HTMLElement>(
+    '[data-satin-entry-toolbar-active] [data-satin-navigation-toolbar-slot="bottom"]',
+  )!
+  await act(async () => {
+    bottom.querySelector<HTMLInputElement>('[data-satin-search-toolbar] input')!.focus()
+    await Promise.resolve()
+  })
+  expect(header.getAttribute('data-satin-search-presented')).toBe('toolbar')
+  // Hidden with the bar: no tap or focus reaches it, and nothing keyed on its visibility moves.
+  expect(back().inert).toBe(true)
+  expect(inputs()).toEqual(resting)
+  await act(async () => {
+    bottom.querySelector<HTMLButtonElement>('[data-satin-search-toolbar-close]')!.click()
+    await Promise.resolve()
+  })
+  expect(back().inert).toBe(false)
+  expect(inputs()).toEqual(resting)
+})
+
 it('keeps authored titles and titleDisplay none in a screen-bounded primary scroll view', () => {
   const style = document.createElement('style')
   style.textContent = frameworkStyleDeclarations()
@@ -2641,12 +2689,10 @@ it.each(['uncontrolled', 'controlled'] as const)(
         for (const listener of listeners) listener()
       },
     }
-    function busy(ms: number) {
-      const end = performance.now() + ms
-      while (performance.now() < end) {}
-    }
+    const clock = installRenderClock()
+    let libraryRenders = 0
     function SlowRow({ index }: { index: number }) {
-      busy(1)
+      clock.work(1)
       return <div>Row {index}</div>
     }
     function StreamingHome() {
@@ -2658,6 +2704,7 @@ it.each(['uncontrolled', 'controlled'] as const)(
       return <p>Stream #{value}</p>
     }
     function SlowLibrary() {
+      libraryRenders++
       return (
         <div>
           {Array.from({ length: 100 }, (_, index) => (
@@ -2693,32 +2740,29 @@ it.each(['uncontrolled', 'controlled'] as const)(
     }
     const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
       .IS_REACT_ACT_ENVIRONMENT
-    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
     try {
-      root = runApp({ app, routes, navigation, content: App })
-      await new Promise(resolve => setTimeout(resolve, 80))
+      act(() => {
+        root = runApp({ app, routes, navigation, content: App })
+      })
+      ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
       const libBtn = [...document.querySelectorAll<HTMLButtonElement>('nav button')].find(
         button => button.textContent === 'library',
       )!
-      const started = performance.now()
       libBtn.click()
-      let elapsed = -1
-      while (performance.now() - started < 2000) {
-        if (
+      const elapsed = await clock.until(
+        () =>
           document
             .querySelector('[data-satin-tab-panel="library"]')
-            ?.getAttribute('data-satin-tab-active') === 'true'
-        ) {
-          elapsed = performance.now() - started
-          break
-        }
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
+            ?.getAttribute('data-satin-tab-active') === 'true',
+        2000,
+      )
+      expect(tick).toBeGreaterThan(0)
+      expect(libraryRenders).toBeGreaterThanOrEqual(4)
       expect(elapsed).toBeGreaterThan(0)
       expect(elapsed).toBeLessThan(800)
       // Uncontrolled DeclaredTabView commits forced switches via onCommitSelection so the app's
       // onSelectionChange observer fires only once per tap even on a starved promotion.
-      if (mode === 'uncontrolled') expect(onSelectionChange).toHaveBeenCalledTimes(1)
+      expect(onSelectionChange).toHaveBeenCalledTimes(mode === 'uncontrolled' ? 1 : 2)
     } finally {
       ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
     }

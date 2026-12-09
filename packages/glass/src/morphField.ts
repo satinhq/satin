@@ -105,6 +105,15 @@ export function morphFieldUniforms(spec: SurfaceRenderSpec): Record<string, numb
         Array.from({ length: 4 }, (_, j) => members[i * 4 + j]?.radius ?? 0),
       ]),
     ),
+    ...Object.fromEntries(
+      Array.from({ length: 4 }, (_, i) => [
+        `uMorphRest${i}`,
+        Array.from({ length: 4 }, (_, j) => {
+          const s = members[i * 4 + j]
+          return s ? (s.restShortSide ?? Math.min(s.halfWidth, s.halfHeight) * 2) : 0
+        }),
+      ]),
+    ),
   }
 }
 /** The union field (fieldGeometry.ts is its CPU twin; both share the zero set).

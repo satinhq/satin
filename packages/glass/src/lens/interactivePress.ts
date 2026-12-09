@@ -44,6 +44,12 @@ export function interactivePressScale(kind: InteractivePressKind, width: number,
 }
 
 const FRAME_MS = 1000 / 60
+/** Perceptual amplitude stop threshold for `InteractivePress` (`1/512 ≈ 0.00195`). Once a spring's
+ * monotonic energy envelope `sqrt(dx^2 + v^2 / k)` falls to or below this bound, future amplitude
+ * never exceeds `0.047` device px per edge on a 16 pt button at 3x (measured against 60 fps iPhone
+ * 16e video: preserves the final visible rim lobe near `~934 ms` and stops once the remaining
+ * displacement is in the noise floor). */
+export const DEFAULT_PRESS_SETTLE_AMPLITUDE = 1 / 512
 /** A late release's hand-over lasts at least two 60 Hz frames (the light's shortest fade). */
 export const RELEASE_SEAM_MIN_MS = 2 * FRAME_MS
 /** The growth meets the release curve well inside this; a guard, not a duration. */
@@ -90,8 +96,13 @@ function handOverLine(over: GrowthHandOver | undefined, at: number) {
 /** Damped spring toward 1 (held) or 0 (rest). Times are epoch milliseconds. */
 export class InteractivePress {
   private readonly profile: InteractivePressProfile
-  constructor(profile: InteractivePressProfile = INTERACTIVE_GLASS_PRESS) {
+  private readonly settleAmplitude: number
+  constructor(
+    profile: InteractivePressProfile = INTERACTIVE_GLASS_PRESS,
+    settleAmplitude = DEFAULT_PRESS_SETTLE_AMPLITUDE,
+  ) {
     this.profile = profile
+    this.settleAmplitude = settleAmplitude
   }
   private x = 0
   private v = 0
@@ -109,8 +120,15 @@ export class InteractivePress {
   get seam(): ReleaseSeam | undefined {
     return this.handOver
   }
+  /** Energy-envelope stop test: for a damped mass-1 spring `a = k·dx - c·v`, the potential +
+   * kinetic energy `E = dx^2 + v^2 / k` is strictly non-increasing, so `sqrt(E)` bounds `|dx|`
+   * for all future times. Stopping once `E <= settleAmplitude^2` snaps cleanly to exact `target`
+   * when no later overshoot can exceed `settleAmplitude`. */
   private get moving() {
-    return Math.abs(this.target - this.x) > 1e-4 || Math.abs(this.v) > 1e-3
+    const dx = this.target - this.x
+    if (dx === 0 && this.v === 0) return false
+    const k = this.target === 1 ? this.profile.press.stiffness : this.profile.release.stiffness
+    return dx * dx + (this.v * this.v) / k > this.settleAmplitude * this.settleAmplitude
   }
   get needsFrame() {
     return (
@@ -191,7 +209,7 @@ export class InteractivePress {
   }
   /** A playback copy can sample future keyframes without advancing the live contact. */
   copy() {
-    const copy = new InteractivePress(this.profile)
+    const copy = new InteractivePress(this.profile, this.settleAmplitude)
     copy.x = this.x
     copy.v = this.v
     copy.target = this.target

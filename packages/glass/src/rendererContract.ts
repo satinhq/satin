@@ -42,26 +42,6 @@ export type GlassMaterialResponse = Readonly<{
   }>
   liftMix: number
 }>
-/** A zero mix MUST take the original reference rest path without changed arithmetic. */
-export function glassMaterialResponse(
-  material: GlassMaterial,
-  liftMix: number,
-): GlassMaterialResponse {
-  if (!Number.isFinite(liftMix) || liftMix < 0 || liftMix > 1)
-    throw new Error('Glass liftMix must be in 0...1.')
-  return {
-    rest: material,
-    lift: {
-      variant: 'clear',
-      source: 'transmitted-backdrop',
-      blurSigma: 0,
-      tintAlpha: 0,
-      rimProfile: 'measured-reference-native',
-      refractForeground: true,
-    },
-    liftMix: material.interactive ? liftMix : 0,
-  }
-}
 export type GlassSource = Readonly<{
   id: string
   revision: number

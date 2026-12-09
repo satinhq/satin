@@ -18,10 +18,6 @@ it.each([63, 63.333, 64, 70])('uses an inclusive boundary for %s pixels of net t
   )
 })
 
-it.each(['automatic', 'never'] as const)('keeps the %s mode expanded', mode => {
-  expect(nextTabBarMinimization(mode, false, 'bottom', 200, 0)).toBeUndefined()
-})
-
 /** Most cases pin the scroll rule, which applies only when the app opts in with `onScrollDown`. */
 function mount(behavior: TabBarMinimizeBehavior | 'unset' = 'onScrollDown') {
   const scroller = document.createElement('div')

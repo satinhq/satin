@@ -67,9 +67,3 @@ export function interruptedRestoreSample(milliseconds: number, from: TabMorphFra
   }
 }
 export const INTERRUPTED_RESTORE_DURATION = interrupted.at(-1)![0]
-
-/** Backing storage includes the largest measured restore overshoot. */
-export const TAB_RESTORE_OVERSHOOT = Math.max(
-  0,
-  ...Object.values(samples).flatMap(path => path.samples.flatMap(row => [row[1] - 1, row[2] - 1])),
-)

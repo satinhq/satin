@@ -10,6 +10,7 @@ afterEach(() => {
   cleanup.splice(0).forEach(dispose => dispose())
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 function setup(overflow = false) {
   document.dispatchEvent(new Event('pointerdown'))

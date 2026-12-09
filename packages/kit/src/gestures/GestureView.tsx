@@ -158,7 +158,7 @@ export function GestureView({
             recognized.add(entry.id)
             claiming = true
             try {
-              cancelPointerPressForOwnedGesture(next.pointerId)
+              cancelPointerPressForOwnedGesture(next.pointerId, 'other')
             } finally {
               claiming = false
             }
@@ -253,10 +253,14 @@ export function GestureView({
         x: event.clientX,
         y: event.clientY,
       })
-      stopObserving = observePointerPressCancellation(event.pointerId, () => {
-        if (!claiming) cancel()
-        return false
-      })
+      stopObserving = observePointerPressCancellation(
+        event.pointerId,
+        () => {
+          if (!claiming) cancel()
+          return false
+        },
+        element,
+      )
       for (const entry of activeEntries) {
         if (entry.gesture.delay === undefined) continue
         const timer = setTimeout(() => {
