@@ -16,8 +16,9 @@ export type GlassLift = {
   /** Frozen 11k geometry for shared-material development; production presenter pending. */
   optics?: import('../lens/tabMotionFit.ts').TabMotionOptics
   source: 'transmissive' | 'composed'
-  /** Lens lighting/field profile; by default a composed non-tab lift is 'button', otherwise 'tab'. */
-  profile?: 'tab' | 'button' | 'control'
+  /** Lens lighting/field profile; by default a composed non-tab lift is 'button', otherwise 'tab'.
+   * 'tabBar' is the bottom or top tab bar's own lens. */
+  profile?: 'tab' | 'tabBar' | 'button' | 'control'
   glyphAnchors?: readonly [number, number]
   glyphCount?: number
 }
@@ -191,6 +192,7 @@ export type Request =
       widths?: readonly number[]
       height?: number
       dockWidth: number
+      dockHeight?: number
       placement?: 'bottom' | 'top'
       selected: number
       sharedLift?: boolean
@@ -200,9 +202,16 @@ export type Request =
       type: 'tab-input'
       event: 'down' | 'move' | 'up' | 'select' | 'reset'
       x: number
+      y?: number
       index: number
       at: number
       cancelled?: boolean
+      reducedMotion?: boolean
+      /** `up`: the tab the app committed for a dragged release. */
+      release?: number
+      /** `reset`: the app's committed selection changed (or it refused one), so a lens still
+       * travelling after release heads there. Other resets wait for the lens to settle. */
+      follow?: boolean
     }
   | { type: 'region-track'; track: RegionTrack }
   | { type: 'region-spec'; id: string; spec: SurfaceRenderSpec }

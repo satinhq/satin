@@ -3,6 +3,7 @@ import type { SurfaceRenderSpec } from '../../../../glass/dist/renderSpecs.js'
 import type { RasterSetup } from '../../../../glass/dist/worker/protocol.js'
 import type { Target } from '../../../../glass/dist/webgpu/passes.js'
 import {
+  encodeTabSelection,
   tabMaterialBounds,
   usesAreaMips,
   usesBarKernel,
@@ -474,4 +475,65 @@ it('interpolates restShortSide smoothly across field resize springs without brea
   expect(pressed.shape.members![0]!.halfHeight * 2).toBeGreaterThan(64)
   expect(pressed.shape.members![0]!.restShortSide).toBe(56)
   expect(uniformsFor(pressed, 'dark').uMorphRest0).toEqual([56, 0, 0, 0])
+})
+
+it('skips resting-pill blur and pill passes when restMix reaches 0 under the lifted lens', () => {
+  const makeTarget = (width: number, height: number) =>
+    ({
+      width,
+      height,
+      texture: { createView: () => ({}) },
+    }) as unknown as Target
+  const targets = {
+    source: makeTarget(160, 84),
+    material: makeTarget(160, 84),
+    composed: makeTarget(160, 84),
+    horizontal: makeTarget(40, 21),
+    vertical: makeTarget(40, 21),
+    result: makeTarget(160, 84),
+  }
+  const runForRestMix = (restMix: number) => {
+    const kernels: string[] = []
+    const passes = {
+      copyDraw: () => ({ kind: 'copy' }),
+      drawPass: () => {},
+      kernel: (_enc: unknown, name: string) => {
+        kernels.push(name)
+      },
+      kernelDraw: () => ({ kind: 'kernel' }),
+    }
+    const graph = {
+      publishedReadWithin: () => false,
+      publish: () => {},
+      mark: () => {},
+    }
+    const spec = surface({
+      tabSelection: { capsule, materialMix: 1, blurSigmaCssPx: 4, lensMix: 0, restMix },
+    })
+    encodeTabSelection(
+      {} as GPUCommandEncoder,
+      passes as never,
+      targets,
+      graph as never,
+      {
+        spec,
+        appearance: 'dark',
+        resolution: 1,
+        width: spec.sampleWidth,
+        height: spec.sampleHeight,
+        sampleWidth: spec.sampleWidth,
+        sampleHeight: spec.sampleHeight,
+        local: false,
+        resultSampleX: 0,
+        resultSampleY: 0,
+        resultWidth: spec.sampleWidth,
+        resultHeight: spec.sampleHeight,
+      } as unknown as ResultLayout,
+      'base',
+      restMix === 0,
+    )
+    return kernels
+  }
+  expect(runForRestMix(1)).toEqual(['gaussian', 'gaussian', 'pill'])
+  expect(runForRestMix(0)).toEqual([])
 })

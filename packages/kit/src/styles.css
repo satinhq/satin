@@ -2264,6 +2264,24 @@ body[data-satin-document='true'] {
   font-weight: 600;
 }
 
+/* While the refractive selection lens is lifted, it paints the selected tint inside
+ * its moving capsule; DOM items outside the lens stay in their neutral unselected ink. */
+[data-satin-tab-pressing='true'] .satin-lens-tab-item.satin-lens-is-selected .satin-lens-tab-icon {
+  color: var(--tab-unselected-icon, #737378);
+}
+[data-satin-tab-pressing='true'] .satin-lens-tab-item.satin-lens-is-selected small {
+  color: var(--tab-unselected-label, #737378);
+}
+[data-satin-tab-pressing='true'] .satin-lens-tab-items {
+  transform-origin: 50% 50%;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-satin-tab-held='true'] .satin-lens-tab-items {
+  transform-origin: 50% 50%;
+  transform: scale(var(--satin-tab-scale-x, 1.04), var(--satin-tab-scale-y, 1.042));
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .satin-lens-tab-item[style*='--tab-active-weight'] .satin-lens-tab-icon {
   color: color-mix(
     in srgb,
@@ -5024,6 +5042,10 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
   letter-spacing: 0;
   pointer-events: none;
 }
+[data-satin-scroll-title='true'][data-satin-large-title-collapsed='true'],
+[data-satin-list-title='true'][data-satin-large-title-collapsed='true'] {
+  opacity: 0;
+}
 [data-satin-scroll-title='true'],
 [data-satin-screen-title='true'] {
   margin: 0 20px 8.666667px;
@@ -5263,8 +5285,8 @@ html[data-satin-appearance='dark'] {
 }
 /* Native applies the edge only to content scrolled under the bar; at rest the
    material and its tint are absent (rest/scrolled reference pairs). NavigationChrome
-   drives visibility and strength from the primary scroller's content.
-   Drop backdrop-filter when hidden so WebKit keeps no backdrop surface at rest while
+   drives visibility and fade timing from the primary scroller's content.
+   Drop backdrop-filter when settled hidden so WebKit keeps no backdrop surface at rest while
    preserving the layout box for navigationEdge.ts geometry reads. */
 [data-satin-scroll-edge]:not([data-satin-scroll-edge-visible='true']) {
   visibility: hidden;
@@ -5275,6 +5297,23 @@ html[data-satin-appearance='dark'] {
   display: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+[data-satin-scroll-edge][data-satin-scroll-edge-fading='true'] {
+  visibility: visible;
+  -webkit-backdrop-filter: var(--satin-edge-near-filter);
+  backdrop-filter: var(--satin-edge-near-filter);
+}
+[data-satin-scroll-edge][data-satin-scroll-edge-fading='true']
+  ~ [data-satin-scroll-edge-layer='wide'] {
+  display: block;
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+[data-satin-scroll-edge][data-satin-scroll-edge-fading='true']
+  ~ [data-satin-scroll-edge-layer='finish'] {
+  display: block;
+  -webkit-backdrop-filter: saturate(1.25);
+  backdrop-filter: saturate(1.25);
 }
 
 /* Native searchable headers use a short, progressively fading treatment.
@@ -5323,6 +5362,9 @@ html[data-satin-appearance='dark']
    stays: the top of the screen looks the same with or without a pinned header, as natively. */
 html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   :is([data-satin-scroll-edge-visible='true'], [data-satin-scroll-edge-yielded])
+  ~ [data-satin-scroll-edge-cap],
+html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
+  [data-satin-scroll-edge-fading='true']
   ~ [data-satin-scroll-edge-cap] {
   display: block;
   position: absolute;

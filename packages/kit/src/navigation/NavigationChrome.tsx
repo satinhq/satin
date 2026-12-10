@@ -24,8 +24,29 @@ import {
   type Ref,
   type ReactNode,
 } from 'react'
-import { settingsChromeTokens } from '../settings/tokens.ts'
+import {
+  afterNativeScroll,
+  observeNativeScroll,
+  observeProgrammaticScroll,
+} from '../scroll/nativeScroll.ts'
 import { observeNavigationEdge } from './navigationEdge.ts'
+import {
+  diffFirstContentResizeObserver,
+  firstSizedContentStable,
+  measureBaseFirstContentTop,
+  measureFirstSizedContent,
+  scrollFlowContainer,
+  type FirstContentTrack,
+} from './scrollEdge.ts'
+import {
+  DEFAULT_LARGE_TITLE_COLLAPSE_PX,
+  animateLargeTitleTransition,
+  createScrollSettle,
+  createUpwardScrollLead,
+  nextLargeTitleCollapsed,
+  scrollEventTime,
+  type LargeTitleAnimationHandles,
+} from './largeTitleScroll.ts'
 import { Pressable } from '../press/Pressable.tsx'
 import type { ScreenRegistry } from './registry.ts'
 import type { NavigatorStore, RegistryScreenEntry } from './store.ts'
@@ -36,7 +57,12 @@ import {
   resolveNavigationTitle,
 } from './navigationChromeModel.ts'
 
+// `inlineLarge` settles from the bar's large title to its inline title within the first 5 pt.
 const INLINE_LARGE_SETTLE_PX = 5
+// Large-title screens with a search drawer retain the linear collapse range until native
+// search-drawer title motion is separately measured.
+const SEARCH_LARGE_TITLE_COLLAPSE_START_PX = 13.333333
+const SEARCH_LARGE_TITLE_COLLAPSE_END_PX = 54.333333
 
 type NavigationChromeProps = Readonly<{
   trailing?: ReactNode
@@ -235,34 +261,193 @@ export function NavigationChrome({
       // `inlineLarge` settles from the bar's large title to its inline title within the first 5 pt
       // of scroll (measured on iOS 27: settled at every sampled offset from 5 pt).
       const inlineLarge = entry.display === 'inlineLarge'
-      let lastCollapsed: number | undefined
-      const updateInlineLarge = () => {
-        const collapsed = Math.min(1, Math.max(0, scroller.scrollTop / INLINE_LARGE_SETTLE_PX))
-        if (collapsed === lastCollapsed) return
-        lastCollapsed = collapsed
-        layer.style.setProperty('--satin-inline-large-collapsed', String(collapsed))
-        // A transparent title still reaches the bar's glass sampling; a settled one leaves the bar.
-        layer.toggleAttribute('data-satin-inline-large-settled', collapsed === 1)
+      if (inlineLarge) {
+        let lastCollapsed: number | undefined
+        const updateInlineLarge = () => {
+          const collapsed = Math.min(1, Math.max(0, scroller.scrollTop / INLINE_LARGE_SETTLE_PX))
+          if (collapsed === lastCollapsed) return
+          lastCollapsed = collapsed
+          layer.style.setProperty('--satin-inline-large-collapsed', String(collapsed))
+          // A transparent title still reaches the bar's glass sampling; a settled one leaves the bar.
+          layer.toggleAttribute('data-satin-inline-large-settled', collapsed === 1)
+        }
+        updateInlineLarge()
+        const releaseScroll = observeNativeScroll(scroller, updateInlineLarge)
+        cleanups.push(releaseScroll)
+        continue
       }
-      const updateLarge = () => {
-        const collapsed = Math.min(
-          1,
-          Math.max(
-            0,
-            (scroller.scrollTop -
-              settingsChromeTokens.rootLargeTitleTopOffsetPx +
-              settingsChromeTokens.navigationBarHeightPx) /
-              settingsChromeTokens.largeTitleLineHeightPx,
-          ),
+      const queryLargeTitle = () =>
+        scroller.querySelector<HTMLElement>('[data-satin-scroll-title], [data-satin-list-title]')
+      const queryInlineTargets = () => [
+        ...layer.querySelectorAll<HTMLElement>(
+          "[data-satin-navigation-title-content] > strong, [data-satin-navigation-title-content] > [data-satin-navigation-subtitle='true'], [data-satin-navigation-title-content] > [data-satin-navigation-title-slot='subtitle']",
+        ),
+      ]
+      const hasSearchDrawer = () => scroller.querySelector(':scope > [data-satin-search]') !== null
+      let thresholdPx = DEFAULT_LARGE_TITLE_COLLAPSE_PX
+      const measureThreshold = () => {
+        const edge = edgeRef.current
+        const edgeBottom =
+          edge && edge.getClientRects().length > 0 ? edge.getBoundingClientRect().bottom : 0
+        const baseTop = measureBaseFirstContentTop(scroller, scroller.scrollTop)
+        const measured = edgeBottom > 0 && baseTop !== undefined ? baseTop - edgeBottom : 0
+        thresholdPx = measured > 8 ? measured : DEFAULT_LARGE_TITLE_COLLAPSE_PX
+      }
+      measureThreshold()
+      let lastCollapsed: boolean | undefined
+      let lastLinear: number | undefined
+      let suppressAnimate = false
+      let animations: LargeTitleAnimationHandles | undefined
+      const syncLargeTitleAttribute = (largeTitle: HTMLElement | null, collapsed: boolean) => {
+        if (!largeTitle) return
+        if (collapsed) {
+          if (largeTitle.getAttribute('data-satin-large-title-collapsed') !== 'true')
+            largeTitle.setAttribute('data-satin-large-title-collapsed', 'true')
+        } else if (largeTitle.hasAttribute('data-satin-large-title-collapsed')) {
+          largeTitle.removeAttribute('data-satin-large-title-collapsed')
+        }
+      }
+      const upwardLead = createUpwardScrollLead()
+      // Where the title last expanded while scrolling (see nextLargeTitleCollapsed).
+      let expandedAt: number | undefined
+      const updateLarge = (
+        scrollTop: number,
+        animate: boolean,
+        upwardLeadPx = 0,
+        scrolling = false,
+      ) => {
+        const largeTitle = queryLargeTitle()
+        if (hasSearchDrawer()) {
+          animations?.cancel()
+          animations = undefined
+          lastCollapsed = undefined
+          if (largeTitle?.hasAttribute('data-satin-large-title-collapsed'))
+            largeTitle.removeAttribute('data-satin-large-title-collapsed')
+          const value = Math.min(
+            1,
+            Math.max(
+              0,
+              (scrollTop - SEARCH_LARGE_TITLE_COLLAPSE_START_PX) /
+                (SEARCH_LARGE_TITLE_COLLAPSE_END_PX - SEARCH_LARGE_TITLE_COLLAPSE_START_PX),
+            ),
+          )
+          if (value === lastLinear) return
+          lastLinear = value
+          layer.style.setProperty('--satin-large-title-collapsed', String(value))
+          return
+        }
+        lastLinear = undefined
+        const collapsed = nextLargeTitleCollapsed(
+          scrollTop,
+          thresholdPx,
+          Boolean(lastCollapsed),
+          upwardLeadPx,
+          scrolling ? expandedAt : undefined,
         )
-        if (collapsed === lastCollapsed) return
+        // Remember an early expand (past the bar line) while scrolling; at rest the plain band holds.
+        if (collapsed || !scrolling) expandedAt = undefined
+        else if (lastCollapsed !== false && scrollTop > thresholdPx) expandedAt = scrollTop
+        if (collapsed === lastCollapsed) {
+          // Keep a remounted large title in step with the current collapsed state without writing
+          // redundant attribute mutations on steady scroll frames.
+          syncLargeTitleAttribute(largeTitle, collapsed)
+          return
+        }
+        const hadState = lastCollapsed !== undefined
         lastCollapsed = collapsed
-        layer.style.setProperty('--satin-large-title-collapsed', String(collapsed))
+        layer.style.setProperty('--satin-large-title-collapsed', collapsed ? '1' : '0')
+        syncLargeTitleAttribute(largeTitle, collapsed)
+        if (animate && hadState) {
+          animations = animateLargeTitleTransition(
+            largeTitle,
+            queryInlineTargets(),
+            collapsed,
+            animations,
+          )
+        } else {
+          animations?.cancel()
+          animations = undefined
+        }
       }
-      const update = inlineLarge ? updateInlineLarge : updateLarge
-      update()
-      scroller.addEventListener('scroll', update, { passive: true })
-      cleanups.push(() => scroller.removeEventListener('scroll', update))
+      updateLarge(scroller.scrollTop, false)
+      const releaseProgrammatic = observeProgrammaticScroll(scroller, () => {
+        suppressAnimate = true
+      })
+      const clearProgrammatic = () => {
+        suppressAnimate = false
+      }
+      scroller.addEventListener('touchstart', clearProgrammatic, { passive: true })
+      // Crossing writes (title attribute, collapsed variable, animations) run after the scroll
+      // event's readers, so they never force those readers into a style and layout pass.
+      const leadSettle = createScrollSettle(scroller, () => updateLarge(scroller.scrollTop, true))
+      const releaseScroll = afterNativeScroll(scroller, snapshot => {
+        const animate = !suppressAnimate
+        suppressAnimate = false
+        const top = snapshot.top
+        const lead = upwardLead(top, scrollEventTime(snapshot.event))
+        // The kit's own scroll writes (`setProgrammaticScrollTop`) take no lead; other scrolling,
+        // including an app's own `scrollTo`, is treated like finger motion.
+        const appliedLead = animate ? lead : 0
+        updateLarge(top, animate, appliedLead, true)
+        // A lead assumes the motion continues. If scrolling stops inside it, settle without one.
+        if (appliedLead > 0 || expandedAt !== undefined) leadSettle.arm(top)
+        else leadSettle.cancel()
+      })
+      let observedLargeTitle: HTMLElement | null = queryLargeTitle()
+      let observedFirstContent: FirstContentTrack = measureFirstSizedContent(scroller)
+      let observedHasSearch = hasSearchDrawer()
+      const syncFirstContentTrack = () => {
+        const nextTrack = measureFirstSizedContent(scroller)
+        diffFirstContentResizeObserver(resize, observedFirstContent, nextTrack)
+        observedFirstContent = nextTrack
+      }
+      const resize =
+        typeof ResizeObserver === 'function'
+          ? new ResizeObserver(() => {
+              syncFirstContentTrack()
+              measureThreshold()
+              updateLarge(scroller.scrollTop, false)
+            })
+          : undefined
+      resize?.observe(scroller)
+      if (observedLargeTitle) resize?.observe(observedLargeTitle)
+      diffFirstContentResizeObserver(
+        resize,
+        { element: null, precedingZeroSize: [] },
+        observedFirstContent,
+      )
+      const flowContainer = scrollFlowContainer(scroller)
+      const structure =
+        typeof MutationObserver === 'function'
+          ? new MutationObserver(() => {
+              const nextLargeTitle = queryLargeTitle()
+              const nextHasSearch = hasSearchDrawer()
+              const titleChanged = nextLargeTitle !== observedLargeTitle
+              const firstContentChanged = !firstSizedContentStable(scroller, observedFirstContent)
+              const searchChanged = nextHasSearch !== observedHasSearch
+              if (!titleChanged && !firstContentChanged && !searchChanged) return
+              if (titleChanged) {
+                if (observedLargeTitle) resize?.unobserve(observedLargeTitle)
+                observedLargeTitle = nextLargeTitle
+                if (observedLargeTitle) resize?.observe(observedLargeTitle)
+              }
+              if (firstContentChanged) syncFirstContentTrack()
+              observedHasSearch = nextHasSearch
+              measureThreshold()
+              updateLarge(scroller.scrollTop, false)
+            })
+          : undefined
+      structure?.observe(scroller, { childList: true })
+      if (flowContainer !== scroller) structure?.observe(flowContainer, { childList: true })
+      cleanups.push(() => {
+        animations?.cancel()
+        releaseProgrammatic()
+        scroller.removeEventListener('touchstart', clearProgrammatic)
+        releaseScroll()
+        leadSettle.cancel()
+        resize?.disconnect()
+        structure?.disconnect()
+      })
     }
     return () => {
       for (const cleanup of cleanups) cleanup()

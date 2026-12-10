@@ -165,9 +165,7 @@ export class GlassMaterialRuntime {
         if (promoted) this.options.onPresentationError?.(error, rebuilding)
         else if (!rebuilding) reject(error)
       },
-      onTabActivated: index => {
-        if (promoted) this.options.onTabActivated?.(index)
-      },
+      onTabActivated: index => (promoted ? this.options.onTabActivated?.(index) : undefined),
       onTabSelected: index => {
         if (promoted) this.options.onTabSelected?.(index)
       },

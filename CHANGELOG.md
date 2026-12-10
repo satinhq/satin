@@ -2,7 +2,35 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
-## 0.3.1
+## 0.3.2
+
+### Changed
+
+- **Behavior change:** `--satin-large-title-collapsed` now switches between `0` and `1` instead of following scroll position, so an app fading its own element with it will see a jump (except on screens with a search field, where it still follows the scroll).
+- On scrolling screens with a large navigation title (except screens with a search field), the large title stays fully visible until the content below it reaches the navigation bar, then fades out as the inline title and top-edge blur fade in; the top-edge blur on those large-title pages now starts about 50 pt later (when content reaches the bar) and fades smoothly on both large-title and inline-title screens, appearing instantly under Reduce Motion.
+- Pressing, holding or dragging on the bottom tab bar makes the bar grow slightly and brighten. A tinted bar keeps its tint.
+- Tapping another tab now makes the whole tab bar flash brighter for a moment, more than holding does, and the brightening fades out more slowly after you let go. In light mode the bar now brightens by about the same small amount over photos and dark content as over white, as on iPhone.
+- While you hold or drag on the bottom tab bar, the selection lifts into a lens that follows your finger and rises a little when your finger moves above the bar. The tab under the lens is selected when you lift your finger.
+- Tapping the tab that is already selected briefly lifts its lens and sets it back down.
+- On four-tab bottom tab bars on 390 pt-wide iPhones, such as iPhone 16e, the selected pill is the right size and lines up with its tab, and the lens keeps up with a drag more closely. Other screen widths, tab counts and bars with a separate search button keep their current layout and motion.
+- On those same four-tab bars on 390 pt-wide iPhones, a drag or tap released near the edge between two tabs stays with the selected tab unless your finger is a few points past the middle. Once a drag gets going, the lens flattens for a moment and then rises back to its held height. When the lens comes to rest under your finger after moving, at the end of a drag or when you press another tab, it stands taller than when you hold the tab that is already selected. Tapping another tab lifts a lower lens that settles as it arrives, where before a taller lens hung on after it arrived. Switching tabs with the keyboard or from code looks as it did.
+- A held or dragged tab bar lens now bends what is behind it as on iPhone: the content around its edge is shown across a band about 8 pt wide instead of being squeezed into a thin line, the bar's own edge shows inside the lens at its normal width, and the tab's icon and label sit in the middle of the lens, staying whole while you drag.
+- In light mode, a held tab bar lens has a thin grey outline and a soft shadow under it, so it stands out from the white bar. A quick tap's lens shows almost none of either.
+- While a list scrolls under a minimized bottom tab bar, its glass takes less GPU time (about a fifth less in a song list with a mini player): the bar no longer redraws the empty space between its buttons, where the accessory sits. The bar looks the same.
+- The edge of the tab bar lens now splits what is behind it into a rainbow, strongest where the bar's own edge shows through the lens's corners. Its outline is darker at the rounded ends, keeps the same strength over photos as over plain backgrounds, and now also shows in dark mode. Other glass and the search scope thumb look as they did.
+- In dark mode, a held tab bar lens shows what is behind it with more contrast: brighter over light photos and darker over black, as on iPhone. A quick tap looks as it did.
+- Scrolling back up on a large-title screen now clears the top-edge blur and starts bringing the large title back at the same point as iOS, instead of a few points late (more so the faster you scrolled), and the blur clears at once there instead of fading.
+- On the way back up, the large title fades in a little more gently and the inline title fades out over about half a second instead of a third, matching iOS.
+
+### Fixed
+
+- Only one tab is highlighted while you drag across the bottom tab bar. The tab you started on no longer stays coloured.
+- Releasing a drag on a disabled tab returns the selection to the current tab.
+- When an app keeps the current tab, or switches to a different tab than the one you tapped or dragged to, the tab bar's selection pill now moves to the tab the app chose. Before, it could stay on the tab you let go on.
+- Turning Reduce Motion on or off while an app is open takes effect on the tab bar right away, without relaunching.
+- In an installed app on iPhone, scrolling a list under the navigation bar or back to the top no longer pauses for a frame or two while the colour behind the status bar updates.
+
+## 0.3.1 - 2026-12-09
 
 ### Changed
 

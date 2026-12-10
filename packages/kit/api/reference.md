@@ -877,7 +877,7 @@ Framework internals for Satin tooling and tests. App code must not import them; 
 | [`TAB_ICON_SVG`](../glass/lens/icons.d.ts) |  |  |  |
 | [`TAB_SELECTION_HEIGHT`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
 | [`TAB_SELECTION_WIDTH`](../../../glass/dist/lens/tabSelectionMaterial.d.ts) |  |  |  |
-| [`TabBar`](../glass/TabBar.d.ts) |  |  |  |
+| [`TabBar`](../glass/TabBar.d.ts) | Controlled glass tab bar. Used on its own, outside `TabView`, with a parent that accepts a selection asynchronously, the lens returns to the old tab when it lands and then moves to the new tab once the parent commits `selected`. |  |  |
 | [`TabBarItem`](../glass/TabBar.d.ts) |  |  |  |
 | [`TabBarProps`](../glass/TabBar.d.ts) | Props for `TabBar`. |  |  |
 | [`tabGlyphStyle`](../../../glass/dist/lens/tabGlyphColours.d.ts) |  |  |  |
@@ -1859,7 +1859,7 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 - `@satinhq/kit:2bd18ae948e1c89a8ded75f5b761af53d87e189f4b326c89f6a86ce6b706a809`
 - `@satinhq/kit/vite:2a5c37d7a4a86a6f4e93516451716df9b5c73b3c81ac98509061536453d43207`
 - `@satinhq/kit/install:e080a0874c9490077cf9cbb117e03d5d58252226e9424d84101be7ee4454a422`
-- `@satinhq/kit/internal:3dd6e419db43f30075c6d8d279359fb7011de8df39b0c42ff6689dce98b8e526`
+- `@satinhq/kit/internal:5cf72214c878a151acef2097f32ba759969e9de1c14f1a36670faca04664f673`
 - `@satinhq/kit/unstable:61f29eb9a126fadb3b5048057316992788967112158b471c7cb9d2ceb7aae490`
 - `@satinhq/kit/server:7d2b996d9541bd82fd0936e0482554f3182ffe004be56928e590ad4c4c8c79bd`
 - `@satinhq/kit/testing:04a86ddf0741e53228777bd599cbd00ff503b9e216a1f86a9791fdbee1bd5e12`
@@ -1868,4 +1868,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: cb7ca4436ca8658cfe2f7a5ae0c05d10f51aed795014074eff859c29469b5571
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 91a7d139c0b45705bfbae78ef4f9bb532c188a73b7dc48a7154d314a72654016

@@ -1,6 +1,86 @@
-/** Scroll distance over which the edge material reaches full strength once
- * content first meets its lower boundary. Unmeasured against native motion. */
+/** Scroll distance over which the search-header edge reaches full strength. */
 export const SCROLL_EDGE_RAMP_PX = 8
+
+/** Measured iOS 27 scroll-edge fade timings (iPhone 16e, light and dark). */
+export const SCROLL_EDGE_FADE_IN_MS = 200
+export const SCROLL_EDGE_FADE_OUT_MS = 180
+export const SCROLL_EDGE_FADE_EASING = 'cubic-bezier(0.20, 0.10, 0.30, 0.85)'
+export const SCROLL_EDGE_LARGE_HYSTERESIS_PX = 2
+
+const CHROME_CHILD_SELECTOR =
+  '[data-satin-scroll-title], [data-satin-list-title], [data-satin-search], [data-satin-search-edge]'
+
+/** The container holding a scroller's flow children (the inner scroll-content wrapper when present). */
+export function scrollFlowContainer(scroller: HTMLElement): HTMLElement {
+  return scroller.querySelector<HTMLElement>(':scope > [data-satin-scroll-content]') ?? scroller
+}
+
+/** First non-chrome flow element inside `scroller` (skipping large titles and search chrome). */
+export function firstContentChild(scroller: HTMLElement): Element | undefined {
+  const container = scrollFlowContainer(scroller)
+  for (const child of container.children) {
+    if (child.matches(CHROME_CHILD_SELECTOR)) continue
+    return child
+  }
+  return undefined
+}
+
+export type FirstContentTrack = {
+  readonly element: Element | null
+  readonly precedingZeroSize: readonly Element[]
+}
+
+/** First non-chrome flow child with non-zero layout bounds, plus any zero-size non-chrome siblings
+ * preceding it (e.g. empty anchors). Matches `measureBaseFirstContentTop`. */
+export function measureFirstSizedContent(
+  scroller: HTMLElement,
+  rect = (element: Element) => element.getBoundingClientRect(),
+): FirstContentTrack {
+  const container = scrollFlowContainer(scroller)
+  const precedingZeroSize: Element[] = []
+  for (const child of container.children) {
+    if (child.matches(CHROME_CHILD_SELECTOR)) continue
+    const box = rect(child)
+    if (box.height > 0 || box.width > 0) return { element: child, precedingZeroSize }
+    precedingZeroSize.push(child)
+  }
+  return { element: null, precedingZeroSize }
+}
+
+/** Whether a childList mutation on `scroller` or its flow container leaves the tracked first sized
+ * content child and its preceding zero-size anchors unchanged, without forcing layout reads. */
+export function firstSizedContentStable(
+  scroller: HTMLElement,
+  tracked: FirstContentTrack,
+): boolean {
+  if (!tracked.element) return false
+  const container = scrollFlowContainer(scroller)
+  let anchorIndex = 0
+  for (const child of container.children) {
+    if (child.matches(CHROME_CHILD_SELECTOR)) continue
+    if (child === tracked.element) return anchorIndex === tracked.precedingZeroSize.length
+    if (tracked.precedingZeroSize[anchorIndex] !== child) return false
+    anchorIndex += 1
+  }
+  return false
+}
+
+/** Update a ResizeObserver's targets between two `FirstContentTrack` snapshots without re-observing
+ * unchanged elements (calling `unobserve` then `observe` on the same element re-fires ResizeObserver
+ * on the next frame in an infinite loop). */
+export function diffFirstContentResizeObserver(
+  observer: ResizeObserver | undefined,
+  previous: FirstContentTrack,
+  next: FirstContentTrack,
+): void {
+  if (!observer) return
+  const prevSet = new Set<Element>(previous.precedingZeroSize)
+  if (previous.element) prevSet.add(previous.element)
+  const nextSet = new Set<Element>(next.precedingZeroSize)
+  if (next.element) nextSet.add(next.element)
+  for (const el of prevSet) if (!nextSet.has(el)) observer.unobserve(el)
+  for (const el of nextSet) if (!prevSet.has(el)) observer.observe(el)
+}
 
 /** 0 while nothing sits under the edge; 1 once content is RAMP px underneath. */
 export function scrollEdgeStrength(edgeBottom: number, contentTop: number | undefined): number {
@@ -16,11 +96,27 @@ export function firstContentTop(
   // Floating iPad tabs overlap the resting title's geometry. That overlap is
   // not scrolling and must not turn on the edge blur at the initial offset.
   if (scrollTop <= 0) return undefined
-  for (const child of scroller.children) {
-    // The pinned drawer and its edge marker are chrome, not scrolling content.
-    if (child.matches('[data-satin-search], [data-satin-search-edge]')) continue
+  const container = scrollFlowContainer(scroller)
+  for (const child of container.children) {
+    // Large titles, search drawers and their edge markers are chrome, not scrolling content.
+    if (child.matches(CHROME_CHILD_SELECTOR)) continue
     const box = rect(child)
     if (box.height > 0 || box.width > 0) return box.top
+  }
+  return undefined
+}
+
+/** Resting first content top (independent of scrollTop) for caching scroll-edge and title thresholds. */
+export function measureBaseFirstContentTop(
+  scroller: HTMLElement,
+  scrollTop: number,
+  rect = (element: Element) => element.getBoundingClientRect(),
+): number | undefined {
+  const container = scrollFlowContainer(scroller)
+  for (const child of container.children) {
+    if (child.matches(CHROME_CHILD_SELECTOR)) continue
+    const box = rect(child)
+    if (box.height > 0 || box.width > 0) return box.top + scrollTop
   }
   return undefined
 }

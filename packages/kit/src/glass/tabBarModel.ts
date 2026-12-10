@@ -4,6 +4,12 @@ import { createContext } from 'react'
 /** A bottom accessory expands native phone tabs to the full dock. */
 export const TabBarAccessoryContext = createContext(false)
 
+/** Internal signal from TabView so the glass runtime knows transitions are managed and
+ * learns immediately if a controlled parent declined a selection transition. */
+export const TabBarSelectionSettleContext = createContext<
+  Readonly<{ managed: boolean; seq: number }>
+>({ managed: false, seq: 0 })
+
 /** iOS 27 intrinsic platters have 8 pt end margins and 8 pt overlapping selections. */
 export function intrinsicTabGeometry(width: number, count: number) {
   const spacing = (width - 16) / count

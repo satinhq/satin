@@ -30,6 +30,8 @@ const isNonFontCustomProperty = (name: string) =>
   NON_FONT_CUSTOM_PROPERTY.test(name) && !/(?:weight|font)/i.test(name)
 const NON_FONT_RUNTIME_ATTRIBUTES = new Set([
   'data-satin-scroll-edge-visible',
+  'data-satin-scroll-edge-fading',
+  'data-satin-large-title-collapsed',
   'data-satin-scroll-edge-yielded',
   'data-satin-scroll-edge-search',
   'data-satin-scroll-edge-hidden',

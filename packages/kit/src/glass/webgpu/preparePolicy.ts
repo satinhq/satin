@@ -47,6 +47,8 @@ export type PrepareReason =
   | 'post-navigation-settle'
   | 'host-resize'
   | 'dom-damage'
+  | 'large-title-collapse'
+  | 'large-title-idle'
   | 'window-grow'
   | 'post-minimize'
   | 'post-pad-search'
@@ -62,6 +64,8 @@ export type PreparePolicy = Readonly<{
   bypassMinimize: boolean
   /** Bypasses scroll-idle / scene-in-motion holds and synchronizes with `whenScrollDrawn`. */
   bypassScrollHold: boolean
+  /** Skips only the scroll-idle debounce while still deferring during `sceneInMotion`. */
+  bypassScrollIdle?: boolean
 }>
 
 /** Single source of truth for every source-preparation caller's urgency and scheduling flags.
@@ -89,6 +93,15 @@ export const PREPARE_POLICY: Readonly<Record<PrepareReason, PreparePolicy>> = {
   'covered-retry': { urgency: 'urgent', bypassMinimize: false, bypassScrollHold: false },
   // DOM damage always repairs atomically so no app CSS or layout shape can leave visible glass stale.
   'dom-damage': { urgency: 'urgent', bypassMinimize: false, bypassScrollHold: false },
+  // Collapsed large title still overlapping the bar row must drop out of bar glass without waiting
+  // for scroll-idle (while still deferring during sceneInMotion). Other collapses and expands wait
+  // for scroll-idle: under the bar as `dom-damage`, clear of it as background `large-title-idle`.
+  'large-title-collapse': {
+    urgency: 'urgent',
+    bypassMinimize: false,
+    bypassScrollHold: false,
+    bypassScrollIdle: true,
+  },
   // Resume can return to stale backdrop pixels after time away; never stretch it across frames.
   'visibility-resume': { urgency: 'urgent', bypassMinimize: false, bypassScrollHold: false },
   // Font swaps affect visible text across the plane without per-node visibility bounds.
@@ -96,6 +109,7 @@ export const PREPARE_POLICY: Readonly<Record<PrepareReason, PreparePolicy>> = {
 
   // Non-damage background callers: eligible for inter-tile yielding when no DOM damage or urgent
   // consumer is pending.
+  'large-title-idle': { urgency: 'background', bypassMinimize: false, bypassScrollHold: false },
   'window-grow': { urgency: 'background', bypassMinimize: false, bypassScrollHold: false },
   'post-minimize': { urgency: 'background', bypassMinimize: true, bypassScrollHold: false },
   'post-pad-search': { urgency: 'background', bypassMinimize: true, bypassScrollHold: false },

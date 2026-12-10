@@ -79,8 +79,8 @@ export function installStatusBand(root: HTMLElement) {
   // The app's own inline background on a consumer is saved on the first direct write and put
   // back when the motion ends (never wiped).
   const saved = new Map<HTMLElement, { value: string; priority: string }>()
-  const writeDirect = (value: string) => {
-    for (const element of consumers()) {
+  const writeDirect = (value: string, elements = consumers()) => {
+    for (const element of elements) {
       if (!saved.has(element))
         saved.set(element, {
           value: element.style.getPropertyValue('background-color'),
@@ -105,10 +105,20 @@ export function installStatusBand(root: HTMLElement) {
     saved.clear()
     observer.takeRecords()
   }
-  const invalidate = () => {
+  // Fill generations: the root custom property is republished only when an input other than a
+  // scroll edge's strength has changed since it was last published.
+  let fillGeneration = 0
+  let publishedGeneration = -1
+  // Whether the motion in progress moved anything but a scroll edge (a screen or a sheet).
+  let fillsMoved = false
+  const refreshFills = () => {
     fills = new WeakMap()
     scrolled = new WeakMap()
     base = undefined
+  }
+  const invalidate = () => {
+    refreshFills()
+    fillGeneration++
   }
   const paint = () => {
     frame = 0
@@ -148,7 +158,7 @@ export function installStatusBand(root: HTMLElement) {
       }
       const rect = motion.getBoundingClientRect()
       if (rect.width <= 0 || rect.bottom <= 0 || rect.top > 1) continue
-      inMotion ||= transition !== 'settled'
+      if (transition !== 'settled') inMotion = fillsMoved = true
       let color = fills.get(motion)
       if (!color) {
         // Only a screen's own top-reaching primary scroller supplies its fill.
@@ -176,11 +186,26 @@ export function installStatusBand(root: HTMLElement) {
       const edge = scrolled.get(motion)
         ? edgeHost?.querySelector<HTMLElement>('[data-satin-scroll-edge]')
         : undefined
-      if (edge?.dataset.satinScrollEdgeVisible === 'true') {
+      if (
+        edge?.dataset.satinScrollEdgeVisible === 'true' ||
+        edge?.dataset.satinScrollEdgeFading === 'true'
+      ) {
         const dark = html.dataset.satinAppearance === 'dark'
         const [er, eg, eb] = edgeMaterialOver(color, SCROLL_EDGE_MATERIAL[dark ? 'dark' : 'light'])
-        const amount = Number(getComputedStyle(edge).opacity)
+        const rawAmount = getComputedStyle(edge).opacity
+        const amount =
+          rawAmount === ''
+            ? edge.dataset.satinScrollEdgeVisible === 'true'
+              ? 1
+              : 0
+            : Number(rawAmount)
+        const animating =
+          typeof edge.getAnimations === 'function' && edge.getAnimations().length > 0
         if (amount > 0 && amount < 1) edgeRamping = true
+        if (animating) {
+          edgeRamping = true
+          inMotion = true
+        }
         color = [
           er * amount + color[0] * (1 - amount),
           eg * amount + color[1] * (1 - amount),
@@ -198,7 +223,7 @@ export function installStatusBand(root: HTMLElement) {
     // system-strip request includes that composited overlay.
     let stripColor = color
     for (const dialog of root.querySelectorAll<HTMLElement>('dialog[open]')) {
-      inMotion ||= dialog.hasAttribute('data-satin-presentation-moving')
+      if (dialog.hasAttribute('data-satin-presentation-moving')) inMotion = fillsMoved = true
       const dimmer = dialog.querySelector<HTMLElement>('[data-satin-presentation-dimmer]')
       if (!dimmer) continue
       const style = getComputedStyle(dimmer)
@@ -212,11 +237,22 @@ export function installStatusBand(root: HTMLElement) {
       ]
     }
     statusColor.setPage(`rgb(${stripColor.map(channel => Math.round(channel)).join(' ')})`)
+    const published = html.style.getPropertyValue('--satin-status-band')
     if (inMotion || (paintedOnce && edgeRamping)) writeDirect(value)
-    else {
+    else if (published && published !== value && publishedGeneration === fillGeneration) {
+      // Only a scroll edge settled (scrolled under the bar, or back to the top). Republishing
+      // the inherited root custom property would restyle the whole document, tens of
+      // milliseconds on a phone, each time a list crosses that edge. Its consumers, including
+      // the seam that shows below a hidden edge, take the colour directly until another input
+      // changes.
+      writeDirect(value, [
+        ...consumers(),
+        ...root.querySelectorAll<HTMLElement>('[data-satin-scroll-edge-seam]'),
+      ])
+    } else {
       // At rest the published custom property is the band (identical resting colours).
-      if (html.style.getPropertyValue('--satin-status-band') !== value)
-        html.style.setProperty('--satin-status-band', value)
+      if (published !== value) html.style.setProperty('--satin-status-band', value)
+      publishedGeneration = fillGeneration
       clearDirect()
     }
     paintedOnce = true
@@ -224,13 +260,39 @@ export function installStatusBand(root: HTMLElement) {
     // Motion ended: refresh every resting fill once (inputs changed during the transition were
     // not re-read per frame).
     else if (moving) {
-      invalidate()
+      // A scroll edge's own fade changes no fill that the published colour depends on.
+      if (fillsMoved) invalidate()
+      else refreshFills()
+      fillsMoved = false
       frame = requestAnimationFrame(paint)
     }
     moving = inMotion
   }
-  const schedule = () => {
-    if (!frame && !disposed) frame = requestAnimationFrame(paint)
+  // A scroll edge switching on its own (a large-title breakpoint switches it in the frame the
+  // title starts its own change) repaints the band and the system strip on the next frame: in
+  // that same frame on iPhone 16e the strip's theme colour and document background dropped it.
+  // `deferring`: the pending frame is still the outer, skipped frame of an edge-only repaint.
+  let deferring = false
+  const schedule = (edgeOnly = false) => {
+    if (disposed) return
+    if (frame) {
+      // Any other change paints on the next frame as before, taking the edge's change with it.
+      // The reverse (an edge switch while an ordinary paint is already queued) rides that paint:
+      // it reads the edge's current state, and holding it back would delay the other change.
+      if (!edgeOnly && deferring) {
+        cancelAnimationFrame(frame)
+        deferring = false
+        frame = requestAnimationFrame(paint)
+      }
+      return
+    }
+    deferring = edgeOnly
+    frame = edgeOnly
+      ? requestAnimationFrame(() => {
+          deferring = false
+          frame = requestAnimationFrame(paint)
+        })
+      : requestAnimationFrame(paint)
   }
   const changed = () => {
     invalidate()
@@ -268,7 +330,7 @@ export function installStatusBand(root: HTMLElement) {
       }
     }
     if (needsInvalidate) changed()
-    else if (needsSchedule) schedule()
+    else if (needsSchedule) schedule(true)
   })
   observer.observe(root, {
     subtree: true,

@@ -301,6 +301,8 @@ it('does not self-retrigger or contaminate translucent fills when the scroll edg
   // those self-written style mutations so no loop schedules another frame and fills stay clean.
   edge.setAttribute('data-satin-scroll-edge-visible', 'true')
   edge.style.opacity = '0.5'
+  // A scroll edge switching on its own repaints the band on the next frame.
+  await flush()
   await flush()
   expect(frames.size).toBe(0)
   expect(document.body.style.getPropertyPriority('background-color')).toBe('important')
@@ -308,7 +310,156 @@ it('does not self-retrigger or contaminate translucent fills when the scroll edg
   // Settling the edge back to hidden clears writeDirect() and restores the exact resting band.
   edge.style.opacity = ''
   edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+  // A scroll edge switching on its own repaints the band on the next frame.
+  await flush()
   await flush()
   expect(frames.size).toBe(0)
   expect(document.documentElement.style.getPropertyValue('--satin-status-band')).toBe(restingBand)
+})
+it('fills its consumers directly, without restyling the document, when a scroll edge settles', async () => {
+  const root = setup()
+  root.style.setProperty('--satin-background', 'rgb(240, 240, 245)')
+  root.innerHTML = `
+    <div data-satin-navigator-host>
+      <div data-satin-screen-container data-satin-pane="stack">
+        <div data-satin-navigation-motion-layer>
+          <div data-satin-scroll data-satin-primary="true" style="background-color: rgb(10, 120, 200)"></div>
+        </div>
+      </div>
+      <div data-satin-navigation-edge-host data-satin-pane="stack">
+        <div data-satin-scroll-edge data-satin-scroll-edge-visible="false"></div>
+        <div data-satin-scroll-edge-cap></div>
+        <div data-satin-scroll-edge-seam></div>
+      </div>
+    </div>`
+  const motion = root.querySelector<HTMLElement>('[data-satin-navigation-motion-layer]')!
+  const list = root.querySelector<HTMLElement>('[data-satin-scroll]')!
+  const edge = root.querySelector<HTMLElement>('[data-satin-scroll-edge]')!
+  const cap = root.querySelector<HTMLElement>('[data-satin-scroll-edge-cap]')!
+  const seam = root.querySelector<HTMLElement>('[data-satin-scroll-edge-seam]')!
+  vi.spyOn(motion, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 956))
+  const html = document.documentElement
+  const writes: string[] = []
+  const setProperty = html.style.setProperty.bind(html.style)
+  vi.spyOn(html.style, 'setProperty').mockImplementation((name, value, priority) => {
+    if (name === '--satin-status-band') writes.push(value ?? '')
+    setProperty(name, value, priority)
+  })
+  restore = installStatusBand(root)
+  await flush()
+  const resting = html.style.getPropertyValue('--satin-status-band')
+  expect(writes).toEqual([resting])
+
+  // The list scrolls under the bar: the edge fades in, settles fully visible and the band
+  // darkens under it.
+  let fading = true
+  edge.getAnimations = () => (fading ? [{} as Animation] : [])
+  edge.setAttribute('data-satin-scroll-edge-visible', 'true')
+  // A scroll edge switching on its own repaints the band on the next frame.
+  await flush()
+  await flush()
+  fading = false
+  await flush()
+  await flush()
+  expect(frames.size).toBe(0)
+  const scrolled = document.body.style.backgroundColor
+  expect(scrolled).not.toBe(resting)
+  expect(writes).toEqual([resting])
+  for (const consumer of [root, cap, seam]) {
+    expect(consumer.style.backgroundColor).toBe(scrolled)
+    expect(consumer.style.getPropertyPriority('background-color')).toBe('important')
+  }
+
+  // Back at the top the published colour is current again and the direct fills are removed.
+  edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+  // A scroll edge switching on its own repaints the band on the next frame.
+  await flush()
+  await flush()
+  expect(writes).toEqual([resting])
+  expect(document.body.style.backgroundColor).toBe(resting)
+  for (const consumer of [root, cap, seam]) expect(consumer.style.backgroundColor).toBe('')
+
+  // Another input (the list's own background) changes while scrolled: the band is published again.
+  edge.setAttribute('data-satin-scroll-edge-visible', 'true')
+  // A scroll edge switching on its own repaints the band on the next frame.
+  await flush()
+  await flush()
+  list.style.backgroundColor = 'rgb(200, 40, 40)'
+  await flush()
+  expect(writes).toHaveLength(2)
+  expect(html.style.getPropertyValue('--satin-status-band')).toBe(document.body.style.backgroundColor)
+  for (const consumer of [root, cap, seam]) expect(consumer.style.backgroundColor).toBe('')
+})
+
+it('repaints the band and the system strip a frame after a scroll edge switches on its own', async () => {
+  const root = setup()
+  root.style.setProperty('--satin-background', 'rgb(240, 240, 245)')
+  root.innerHTML = `
+    <div data-satin-navigator-host>
+      <div data-satin-screen-container data-satin-pane="stack">
+        <div data-satin-navigation-motion-layer>
+          <div data-satin-scroll data-satin-primary="true" style="background-color: rgb(10, 120, 200)"></div>
+        </div>
+      </div>
+      <div data-satin-navigation-edge-host data-satin-pane="stack">
+        <div data-satin-scroll-edge data-satin-scroll-edge-visible="true"></div>
+        <div data-satin-scroll-edge-cap></div>
+      </div>
+    </div>`
+  const motion = root.querySelector<HTMLElement>('[data-satin-navigation-motion-layer]')!
+  const edge = root.querySelector<HTMLElement>('[data-satin-scroll-edge]')!
+  vi.spyOn(motion, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 956))
+  restore = installStatusBand(root)
+  await flush()
+  const scrolled = document.body.style.backgroundColor
+
+  // A large-title breakpoint clears the edge in one frame; the band and strip follow on the next.
+  edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+  await flush()
+  expect(document.body.style.backgroundColor).toBe(scrolled)
+  await flush()
+  expect(document.body.style.backgroundColor).not.toBe(scrolled)
+  expect(frames.size).toBe(0)
+})
+
+it('paints an ordinary change on the next frame even while an edge-only repaint is held back, and lets an edge switch ride a queued paint', async () => {
+  const root = setup()
+  root.style.setProperty('--satin-background', 'rgb(240, 240, 245)')
+  root.innerHTML = `
+    <div data-satin-navigator-host>
+      <div data-satin-screen-container data-satin-pane="stack">
+        <div data-satin-navigation-motion-layer>
+          <div data-satin-scroll data-satin-primary="true" style="background-color: rgb(10, 120, 200)"></div>
+        </div>
+      </div>
+      <div data-satin-navigation-edge-host data-satin-pane="stack">
+        <div data-satin-scroll-edge data-satin-scroll-edge-visible="true"></div>
+        <div data-satin-scroll-edge-cap></div>
+      </div>
+    </div>`
+  const motion = root.querySelector<HTMLElement>('[data-satin-navigation-motion-layer]')!
+  const list = root.querySelector<HTMLElement>('[data-satin-scroll]')!
+  const edge = root.querySelector<HTMLElement>('[data-satin-scroll-edge]')!
+  vi.spyOn(motion, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 440, 956))
+  restore = installStatusBand(root)
+  await flush()
+  const start = document.body.style.backgroundColor
+
+  // Edge switch first (held back a frame), then the list's own colour changes in the same frame:
+  // the band paints on the very next frame with both changes.
+  edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  list.style.backgroundColor = 'rgb(200, 40, 40)'
+  await flush()
+  const both = document.body.style.backgroundColor
+  expect(both).not.toBe(start)
+  expect(frames.size).toBe(0)
+
+  // An ordinary change first, then an edge switch: the edge rides the queued paint.
+  list.style.backgroundColor = 'rgb(10, 120, 200)'
+  await new Promise(resolve => setTimeout(resolve, 0))
+  edge.setAttribute('data-satin-scroll-edge-visible', 'true')
+  await flush()
+  expect(document.body.style.backgroundColor).toBe(start)
+  expect(frames.size).toBe(0)
 })

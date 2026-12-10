@@ -124,6 +124,7 @@ export type GlassRendererReply =
 export type GlassRegionEvent =
   | { type: 'accessory-ink'; regionId: string; epoch: number }
   | { type: 'presentation-gate'; allowed: boolean }
+  | { type: 'tab-lens-lifted'; lifted: boolean }
   | {
       type: 'field-motion'
       regionId: string

@@ -16,7 +16,7 @@ afterEach(() => {
 
 it('enumerates every PrepareReason in one urgency and policy table', () => {
   const reasons = Object.keys(PREPARE_POLICY) as PrepareReason[]
-  expect(reasons.length).toBe(24)
+  expect(reasons.length).toBe(26)
 
   for (const reason of reasons) {
     expect(['urgent', 'background']).toContain(PREPARE_POLICY[reason].urgency)
@@ -27,6 +27,8 @@ it('enumerates every PrepareReason in one urgency and policy table', () => {
   expect(PREPARE_POLICY['post-navigation-settle'].urgency).toBe('urgent')
   expect(PREPARE_POLICY['host-resize'].urgency).toBe('urgent')
   expect(PREPARE_POLICY['dom-damage'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['large-title-collapse'].urgency).toBe('urgent')
+  expect(PREPARE_POLICY['large-title-idle'].urgency).toBe('background')
   expect(PREPARE_POLICY['window-grow'].urgency).toBe('background')
   expect(PREPARE_POLICY['post-minimize'].urgency).toBe('background')
   expect(PREPARE_POLICY['post-pad-search'].urgency).toBe('background')
@@ -45,6 +47,9 @@ it('enumerates every PrepareReason in one urgency and policy table', () => {
   // Only the exact callers that previously passed windowRecentre=true bypass scroll/motion holds.
   const bypassScrollHold = reasons.filter(reason => PREPARE_POLICY[reason].bypassScrollHold).sort()
   expect(bypassScrollHold).toEqual(['coverage-demand', 'scroll-to-top', 'window-recentre'])
+
+  const bypassScrollIdle = reasons.filter(reason => PREPARE_POLICY[reason].bypassScrollIdle).sort()
+  expect(bypassScrollIdle).toEqual(['large-title-collapse'])
 })
 
 it('mergePrepareReason escalates monotonically from background to urgent', () => {

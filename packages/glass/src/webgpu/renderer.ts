@@ -17,10 +17,18 @@ import { prewarmAreaMips } from './areaMips.ts'
 import { realizePipelines, type RealizeOp } from './pipelineWarmup.ts'
 import { FrameGraph, type GraphLease } from './frameGraph.ts'
 import { glassNow, glassTiming } from './profile.ts'
-import { tabHeldGeometry } from './interactionProfiles.ts'
+import {
+  composePressGlowTint,
+  NATIVE_HELD_PHONE_COMPACT,
+  tabHeldGeometry,
+} from './interactionProfiles.ts'
 import { RegionScene } from './regionScene.ts'
 import { glassFailureCode } from './errorCode.ts'
-import { TabMotion, TAB_INTERACTIVE_MOTION } from '../lens/tabMotion.ts'
+import {
+  TabMotion,
+  TAB_COMPACT_PHONE_MOTION,
+  TAB_INTERACTIVE_MOTION,
+} from '../lens/tabMotion.ts'
 import {
   sampleRegion,
   sampleNavigation,
@@ -110,7 +118,16 @@ export function createWebGPURenderer(
   )
   let tab = new TabMotion(),
     sharedTabLift = false,
-    reducedMotion = false
+    reducedMotion = false,
+    tabLensLifted = false,
+    tabDockWidth = 360,
+    dockRestFirst: import('../renderSpecs.ts').CapsuleShape | undefined,
+    dockRestTint: readonly [number, number, number, number] | undefined
+  const publishTabLensLifted = (lifted: boolean) => {
+    if (tabLensLifted === lifted) return
+    tabLensLifted = lifted
+    emit({ glassEvent: { type: 'tab-lens-lifted', lifted } })
+  }
   let tabTiming:
     { sent: number; received: number; handled: number; firstFrame?: number } | undefined
   let navigationTrack: NavigationTrack | undefined,
@@ -137,8 +154,16 @@ export function createWebGPURenderer(
   }
   const sampleRegionMotion = (at: number, now: number) => {
     for (const [id, track] of tracks) {
-      regionById(id)?.updateSpec(sampleRegion(track, at))
-      if (now >= track.epoch + track.duration) tracks.delete(id)
+      const sampled = sampleRegion(track, at)
+      regionById(id)?.updateSpec(sampled)
+      if (now >= track.epoch + track.duration) {
+        tracks.delete(id)
+        if (id === 'chrome') {
+          const settled = track.specs.at(-1) ?? sampled
+          dockRestFirst = settled.shape?.first
+          dockRestTint = settled.tint
+        }
+      }
     }
   }
   const regionById = (id: string) =>
@@ -433,22 +458,65 @@ export function createWebGPURenderer(
   const presentTabSelection = () => {
     if (!raster.spec?.tabSelection) return
     const spec = raster.spec
+    const restMix = sharedTabLift ? 1 - tab.lensMix : 1
+    const capsule = tab.capsule()
+    const { scaleX, scaleY, glow } = tab.barScale()
+    const sx = Math.round(scaleX * 2000) / 2000
+    const sy = Math.round(scaleY * 2000) / 2000
+    const g = Math.round(glow * 500) / 500
+    const minimizeOwned =
+      tracks.has('chrome') ||
+      Boolean(spec.shape?.members?.length) ||
+      Boolean(dockRestFirst && Math.abs(dockRestFirst.halfWidth * 2 - tabDockWidth) > 2)
+    const scaledShape =
+      !minimizeOwned && dockRestFirst && spec.shape?.first
+        ? {
+            ...spec.shape,
+            first:
+              sx === 1 && sy === 1
+                ? dockRestFirst
+                : {
+                    ...dockRestFirst,
+                    halfWidth: dockRestFirst.halfWidth * sx,
+                    halfHeight: dockRestFirst.halfHeight * sy,
+                    radius: dockRestFirst.radius * sy,
+                  },
+          }
+        : spec.shape
+    const appearance = raster.appearance ?? 'light'
+    const glowAlpha = g > 0.002 ? (appearance === 'dark' ? 0.064 : 0.17) * g : 0
+    const tint =
+      !minimizeOwned && spec.shape?.first
+        ? composePressGlowTint(dockRestTint, glowAlpha)
+        : spec.tint
     const current = {
       ...spec,
+      shape: scaledShape,
+      tint,
       tabSelection: {
         ...spec.tabSelection!,
-        capsule: tab.capsule(),
+        // When the shared lift overlay owns the moving lens and the resting pill is
+        // hidden (`restMix === 0`), keep the bar's pill capsule frozen so the bar
+        // result and composed scratch stay cached across drag frames.
+        capsule: sharedTabLift && restMix <= 0 ? spec.tabSelection!.capsule : capsule,
         lensMix: sharedTabLift ? 0 : tab.lensMix,
         // The lift overlay replaces the resting pill as its measured press rises.
-        restMix: sharedTabLift ? 1 - tab.lensMix : 1,
+        restMix,
       },
     }
     raster.updateSpec(current)
     const overlay = layers.get('chrome-lift')
     if (sharedTabLift && overlay?.spec) {
       overlay.updateSpec(current)
-      overlay.setLift({ amount: tab.lensMix, source: 'composed', optics: tab.optics() })
+      overlay.setLift({
+        amount: tab.lensMix,
+        capsule,
+        source: 'composed',
+        profile: 'tabBar',
+        optics: tab.optics(),
+      })
     }
+    publishTabLensLifted(sharedTabLift && tab.lensMix > 0.08)
   }
   const tick = (at: number) => {
     handle = 0
@@ -855,6 +923,7 @@ export function createWebGPURenderer(
             break
           case 'canonical': {
             if (request.request.type === 'appearance') {
+              reducedMotion = !!request.request.reducedMotion
               for (const scene of [
                 ...layers.values(),
                 ...[...regions.values()].flatMap(list => [...list.values()]),
@@ -1045,37 +1114,63 @@ export function createWebGPURenderer(
             value = { navigation: request.key }
             break
           }
-          case 'tab-config':
+          case 'tab-config': {
             reducedMotion = !!request.reducedMotion
             sharedTabLift = !!request.sharedLift
+            tabDockWidth = request.dockWidth
+            const heldGeometry = sharedTabLift
+              ? tabHeldGeometry(
+                  request.width,
+                  request.height,
+                  request.dockWidth,
+                  request.placement,
+                )
+              : undefined
             tab.configure(request.centres, request.width, request.height, request.dockWidth, {
               selected: request.selected,
               centerY: request.centerY,
-              parameters: sharedTabLift ? TAB_INTERACTIVE_MOTION : undefined,
-              heldGeometry: sharedTabLift
-                ? tabHeldGeometry(
-                    request.width,
-                    request.height,
-                    request.dockWidth,
-                    request.placement,
-                  )
+              dockHeight: request.dockHeight,
+              parameters: sharedTabLift
+                ? heldGeometry === NATIVE_HELD_PHONE_COMPACT
+                  ? TAB_COMPACT_PHONE_MOTION
+                  : TAB_INTERACTIVE_MOTION
                 : undefined,
+              heldGeometry,
               widths: request.widths,
             })
+            if (!tab.active) publishTabLensLifted(false)
             break
+          }
           case 'tab-input': {
+            if (request.reducedMotion !== undefined) reducedMotion = request.reducedMotion
             if (request.event === 'down') {
               tabTiming = { sent: request.at, received, handled: epochNow() }
-              tab.down(request.x, request.index, request.at)
-            } else if (request.event === 'move') tab.move(request.x)
-            else if (request.event === 'up') tab.up(request.at, request.cancelled, request.index)
+              tab.down(request.x, request.index, request.at, request.y)
+            } else if (request.event === 'move') tab.move(request.x, request.y)
+            else if (request.event === 'up')
+              tab.up(request.at, request.cancelled, request.index, request.release)
             else if (request.event === 'select') tab.select(request.index, request.at)
-            else if (!tab.active || request.cancelled) {
+            else if (
+              tab.active &&
+              !request.cancelled &&
+              request.follow &&
+              tab.redirect(request.index)
+            ) {
+              // A released lens still travelling heads for the tab the app actually selected.
+            } else if (!tab.active || request.cancelled) {
               tab.reset(request.index)
+              publishTabLensLifted(false)
               if (raster.spec?.tabSelection) {
                 const spec = raster.spec
+                const minimizeOwned =
+                  tracks.has('chrome') ||
+                  Boolean(spec.shape?.members?.length) ||
+                  Boolean(dockRestFirst && Math.abs(dockRestFirst.halfWidth * 2 - tabDockWidth) > 2)
                 raster.updateSpec({
                   ...spec,
+                  ...(dockRestFirst && spec.shape?.first && !minimizeOwned
+                    ? { shape: { ...spec.shape, first: dockRestFirst }, tint: dockRestTint }
+                    : {}),
                   tabSelection: {
                     ...spec.tabSelection!,
                     capsule: tab.capsule(),
@@ -1103,6 +1198,10 @@ export function createWebGPURenderer(
             const region = regionById(request.id)
             if (!region) throw Error('Unknown region')
             tracks.delete(request.id)
+            if (region === raster) {
+              dockRestFirst = request.spec.shape?.first
+              dockRestTint = request.spec.tint
+            }
             region.updateSpec(request.spec)
             render(x)
             break
@@ -1333,6 +1432,8 @@ export function createWebGPURenderer(
             const at = epochNow(),
               start = performance.now()
             const swapped = raster.install(request.setup, front, rear, glyphs, false)
+            dockRestFirst = request.setup.spec?.shape?.first
+            dockRestTint = request.setup.spec?.tint
             if (tab.active) presentTabSelection()
             if (!swapped) unsettledInstalls = true
             if (request.settle === 'deferred') {
@@ -1641,7 +1742,14 @@ export function createWebGPURenderer(
             // A track ends at its target here, as the page's own run does when it hides
             // (production.ts, handleVisibility): dropped at its last sample, the tab bar kept a
             // mid-morph shape (a Search member half out) until the next source install.
-            for (const [id, track] of tracks) regionById(id)?.updateSpec(track.specs.at(-1)!)
+            for (const [id, track] of tracks) {
+              const settled = track.specs.at(-1)!
+              regionById(id)?.updateSpec(settled)
+              if (id === 'chrome') {
+                dockRestFirst = settled.shape?.first
+                dockRestTint = settled.tint
+              }
+            }
             tracks.clear()
             navigationTrack = undefined
             const scenes = [
@@ -1654,6 +1762,7 @@ export function createWebGPURenderer(
               Backdrop.for(owner).suspend()
               await appRegions.request({ type: 'visibility', visible: false })
               tab.reset(tab.selected)
+              publishTabLensLifted(false)
               const lift = layers.get('chrome-lift')
               if (lift?.spec)
                 lift.setLift({ amount: 0, source: 'transmissive', optics: tab.optics() })
@@ -1667,6 +1776,7 @@ export function createWebGPURenderer(
                 // sources again if the page store changes before the first submission.
                 while (receivedHideEpoch === hideEpoch) {
                   const appearance = receivedAppearance!
+                  reducedMotion = appearance.reducedMotion
                   for (const scene of scenes) {
                     scene.setVisible(false)
                     scene.setAppearance(appearance.value)

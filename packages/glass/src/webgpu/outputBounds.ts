@@ -123,6 +123,78 @@ export function barMaterialBounds(
   return intersect(support, within)
 }
 
+/** Where the bar kernel's material can be non-zero, one rectangle per group of shape members that
+ * lie apart (sample space, points), or undefined when one rectangle (`barMaterialBounds`) is all
+ * there is. A minimized tab bar's members sit at both ends of its bar with the accessory between
+ * them: their bounding box shades that whole gap, where the material is transparent.
+ *
+ * Each member's support is its box grown by the kernel's reach and by the field's bulge. The
+ * smooth union is never more than that bulge inside the nearest member's distance. That alone does
+ * not keep the gap empty: the shadow reaches about 14 pt sideways but about 21 pt downward (its
+ * 8 pt offset), and in the gap below the members' centre line the union's normal points straight
+ * down, toward the shadow's long reach. What keeps it empty is that the kernel's field
+ * (morphDistance) divides the union's distance by clamp(|gradient|, 0.25, 1): where the union is
+ * flat between members its distance grows, and the shadow stays at its response floor outside
+ * the parts. Without that rescale, shadow well above its response floor would fall outside them
+ * (passBounds.test.ts checks both). Rectangles that overlap are merged into their bounding box. */
+export function barMaterialParts(
+  spec: Spec,
+  appearance: 'light' | 'dark',
+  resolution: number,
+  within: SampleRect,
+): SampleRect[] | undefined {
+  const members = spec.shape.members
+  if (!barKernelOnly(spec) || !members || members.length < 2) return undefined
+  const reach = barOutputReach(spec, appearance)
+  const bulge = (Math.max(0, spec.shape.blendRadius) * (members.length - 1)) / 4
+  const margin = MARGIN_PX / resolution
+  const parts = members.map(member =>
+    intersect(
+      [
+        member.centerX - member.halfWidth + spec.sampleInsetX - bulge - reach.left - margin,
+        member.centerY - member.halfHeight + spec.sampleInsetY - bulge - reach.top - margin,
+        2 * member.halfWidth + 2 * bulge + reach.left + reach.right + 2 * margin,
+        2 * member.halfHeight + 2 * bulge + reach.top + reach.bottom + 2 * margin,
+      ],
+      within,
+    ),
+  )
+  const merged = disjointRects(parts.filter(part => part[2] > 0 && part[3] > 0))
+  return merged.length > 1 ? (merged as unknown as SampleRect[]) : undefined
+}
+
+/** `rects` ([x, y, width, height]) with every overlapping pair replaced by its bounding box, until
+ * none overlap. */
+export function disjointRects(rects: readonly (readonly number[])[]): number[][] {
+  const out = rects.map(rect => [...rect])
+  for (let merged = true; merged;) {
+    merged = false
+    for (let i = 0; i < out.length && !merged; i++)
+      for (let j = i + 1; j < out.length && !merged; j++) {
+        const a = out[i]!,
+          b = out[j]!
+        if (
+          a[0]! < b[0]! + b[2]! &&
+          b[0]! < a[0]! + a[2]! &&
+          a[1]! < b[1]! + b[3]! &&
+          b[1]! < a[1]! + a[3]!
+        ) {
+          const left = Math.min(a[0]!, b[0]!),
+            top = Math.min(a[1]!, b[1]!)
+          out[i] = [
+            left,
+            top,
+            Math.max(a[0]! + a[2]!, b[0]! + b[2]!) - left,
+            Math.max(a[1]! + a[3]!, b[1]! + b[3]!) - top,
+          ]
+          out.splice(j, 1)
+          merged = true
+        }
+      }
+  }
+  return out
+}
+
 /** The tab selection pill's coverage (sample space, points): its capsule and one antialiased
  * pixel. The pill kernel writes exactly nothing beyond. */
 export function selectionPillBounds(spec: Spec, resolution: number): SampleRect | undefined {

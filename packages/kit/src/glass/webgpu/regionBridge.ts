@@ -761,6 +761,7 @@ export class RegionBridge {
       }, this.fail)
     })
     this.unsubscribeEvents = this.client.onEvent(event => {
+      if (event.type === 'tab-lens-lifted') return
       if (event.type === 'presentation-gate') {
         this.presentationAllowed = event.allowed
         if (event.allowed) this.invalidate('presentation-gate')

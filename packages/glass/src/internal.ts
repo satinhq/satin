@@ -148,7 +148,17 @@ export { nearestSegment } from './lens/scopeSegments.ts'
 
 export { tabGlyphContextStyle } from './lens/tabGlyphColours.ts'
 
-export { TAB_INTERACTIVE_MOTION, nearestTab, TabMotion } from './lens/tabMotion.ts'
+export {
+  TAB_INTERACTIVE_MOTION,
+  TAB_COMPACT_PHONE_MOTION,
+  TAB_BAR_PRESS_SCALE,
+  tabVerticalPull,
+  tabBarScaleForPress,
+  nearestTab,
+  releaseTab,
+  TabMotion,
+} from './lens/tabMotion.ts'
+export { type TabShapeParameters } from './lens/tabShapeResponse.ts'
 
 export {
   tabGlyphStyle as lens_tabSelectionMaterial_tabGlyphStyle,
@@ -321,7 +331,13 @@ export {
   GLASS_PRESS_OPACITY_ANIMATION,
 } from './webgpu/foreground.ts'
 
-export { tabHeldGeometry } from './webgpu/interactionProfiles.ts'
+export {
+  composePressGlowTint,
+  NATIVE_HELD_PHONE_COMPACT,
+  NATIVE_HELD_TAB,
+  NATIVE_HELD_TOP_TAB,
+  tabHeldGeometry,
+} from './webgpu/interactionProfiles.ts'
 export {
   type KeyboardBackdropAnchor,
   type KeyboardBackdrop,

@@ -784,3 +784,61 @@ it('caps resting chrome canvas headroom to 44 pt while preserving full sampleIns
   expect(surfaceViewport(spec, geometry, false)).toEqual([0, 706, 390, 138])
   expect(surfaceViewport(spec, geometry, true)).toEqual([0, 622, 390, 222])
 })
+
+it("a minimized tab bar's direct draw puts one bar kernel draw per part inside its scissor", () => {
+  // The selected tab's and search's circles at both ends of the bar, the accessory between them.
+  const circle = (centerX: number) => ({
+    centerX,
+    centerY: 24,
+    halfWidth: 24,
+    halfHeight: 24,
+    radius: 24,
+  })
+  const { raster } = surface(
+    {
+      ...tabBarSpec,
+      tabSelection: undefined,
+      shape: { first: circle(24), members: [circle(24), circle(312)], blendRadius: 11.5 },
+    },
+    [390, 844],
+    [488, 318],
+  )
+  const scissors: number[][] = []
+  const names: string[] = []
+  const encoder = {
+    beginRenderPass: () => ({
+      setScissorRect: (...rect: number[]) => scissors.push(rect),
+      setPipeline: (pipeline: { name: string }) => names.push(pipeline.name),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }),
+  } as unknown as GPUCommandEncoder
+  Reflect.get(raster, 'encodeResult').call(raster, encoder, 0)
+  const direct = Reflect.get(raster, 'directMaterial') as {
+    scissor: number[]
+    parts?: number[][]
+  }
+  expect(direct.parts).toHaveLength(2)
+  for (const part of direct.parts!) {
+    expect(part[0]).toBeGreaterThanOrEqual(direct.scissor[0])
+    expect(part[1]).toBeGreaterThanOrEqual(direct.scissor[1])
+    expect(part[0] + part[2]).toBeLessThanOrEqual(direct.scissor[0] + direct.scissor[2])
+    expect(part[1] + part[3]).toBeLessThanOrEqual(direct.scissor[1] + direct.scissor[3])
+  }
+  const stats = Reflect.get(raster, 'stats') as {
+    presentAttachmentPixels: number
+    presentPixels: number
+  }
+  const before = { ...stats }
+  WebGPURaster.presentLayer(encoder, [raster])
+  expect(names).toEqual(['bar', 'bar'])
+  // One attachment for the surface, and the pixels both scissors shade.
+  expect(stats.presentAttachmentPixels - before.presentAttachmentPixels).toBe(390 * 3 * 844 * 3)
+  expect(stats.presentPixels - before.presentPixels).toBe(
+    scissors.reduce((sum, rect) => sum + rect[2] * rect[3], 0),
+  )
+  // Two scissors, side by side, neither reaching the other's start.
+  const [a, b] = [...scissors].sort((p, q) => p[0] - q[0])
+  expect(a[0] + a[2]).toBeLessThan(b[0])
+})
