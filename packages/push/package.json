@@ -1,6 +1,6 @@
 {
   "name": "@satinhq/push",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "exports": {
     ".": {

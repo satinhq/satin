@@ -1,12 +1,28 @@
-import { observeNativeScroll, type NativeScrollSnapshot } from '../scroll/nativeScroll.ts'
 import {
+  afterNativeScroll,
+  observeNativeScroll,
+  observeProgrammaticScroll,
+  type NativeScrollSnapshot,
+} from '../scroll/nativeScroll.ts'
+import {
+  SCROLL_EDGE_FADE_EASING,
+  SCROLL_EDGE_FADE_IN_MS,
+  SCROLL_EDGE_FADE_OUT_MS,
+  SCROLL_EDGE_LARGE_HYSTERESIS_PX,
+  diffFirstContentResizeObserver,
   firstContentTop,
+  firstSizedContentStable,
   listPinnedSectionHeaders,
+  measureBaseFirstContentTop,
+  measureFirstSizedContent,
   pinnedSectionHeaderFromList,
-  scrollEdgeStrength,
+  scrollFlowContainer,
   searchHeaderEdge,
+  type FirstContentTrack,
   type PinnedSectionHeaderEntry,
 } from './scrollEdge.ts'
+import { createScrollSettle, createUpwardScrollLead, scrollEventTime } from './largeTitleScroll.ts'
+import { SCROLL_EDGE_MATERIAL, edgeMaterialLayers } from './scrollEdgeMaterial.ts'
 
 /** Observe the material belonging to one page, independent of stack coverage.
  * `statusEdgeOnly`: the page has no bar row of its own (a hidden bar, or a root under floating
@@ -28,6 +44,10 @@ export function observeNavigationEdge(
     edge.parentElement?.toggleAttribute('data-satin-edge-seam', underEdge && !edgeHidden)
   applySeam()
   let applied = -1
+  let barVisible: boolean | undefined
+  let suppressAnimate = false
+  let fadeGeneration = 0
+  let activeFades: Animation[] = []
   let pinnedHeader: HTMLElement | undefined
   let pinnedReach = -1
   let searchMarker: HTMLElement | undefined
@@ -40,6 +60,7 @@ export function observeNavigationEdge(
     | {
         edgeBottom: number
         baseFirstContentTop: number | undefined
+        largeTitleOffset: boolean
         pinnedHeaders: readonly PinnedSectionHeaderEntry[]
       }
     | undefined
@@ -47,6 +68,156 @@ export function observeNavigationEdge(
   const invalidateGeometry = () => {
     geometryDirty = true
     fastGeometry = undefined
+  }
+  const cancelFades = () => {
+    fadeGeneration += 1
+    for (const animation of activeFades) animation.cancel()
+    activeFades = []
+    edge.removeAttribute('data-satin-scroll-edge-fading')
+  }
+  const readOpacity = (element: HTMLElement | null, fallback: number): number => {
+    if (!element) return fallback
+    const view = element.ownerDocument.defaultView
+    if (!view?.getComputedStyle) return fallback
+    const raw = view.getComputedStyle(element).opacity
+    if (raw === '') return fallback
+    const value = Number(raw)
+    return Number.isFinite(value) ? value : fallback
+  }
+  const edgeLayers = () => {
+    const host = edge.parentElement
+    return {
+      wide: host?.querySelector<HTMLElement>("[data-satin-scroll-edge-layer='wide']") ?? null,
+      finish: host?.querySelector<HTMLElement>("[data-satin-scroll-edge-layer='finish']") ?? null,
+      cap: host?.querySelector<HTMLElement>('[data-satin-scroll-edge-cap]') ?? null,
+    }
+  }
+  const prefersReducedMotion = () =>
+    edge.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
+    false
+  const startFade = (
+    element: HTMLElement,
+    keyframes: Keyframe[],
+    options: KeyframeAnimationOptions,
+  ) => {
+    const animation = element.animate(keyframes, options)
+    animation.finished?.catch(() => {})
+    activeFades.push(animation)
+    return animation
+  }
+  const applyBarVisible = (visible: boolean, animate: boolean, largeTitleOffset = false) => {
+    if (barVisible === visible && applied === (visible ? 1 : 0)) return
+    const hadState = barVisible !== undefined
+    barVisible = visible
+    applied = visible ? 1 : 0
+    edge.style.opacity = ''
+    edge.parentElement?.style.removeProperty('--satin-scroll-edge-strength')
+    // Below a large title, iOS 27 removes the edge within one frame as content leaves the bar row.
+    const canAnimate =
+      animate &&
+      hadState &&
+      !(largeTitleOffset && !visible) &&
+      typeof edge.animate === 'function' &&
+      !prefersReducedMotion()
+    if (!canAnimate) {
+      cancelFades()
+      edge.setAttribute('data-satin-scroll-edge-visible', visible ? 'true' : 'false')
+      return
+    }
+    const { wide, finish, cap } = edgeLayers()
+    const dark = edge.ownerDocument.documentElement.dataset.satinAppearance === 'dark'
+    const wideTarget = edgeMaterialLayers(SCROLL_EDGE_MATERIAL[dark ? 'dark' : 'light']).opacity
+    // Only sample live opacities when interrupting an in-flight fade; a hidden edge at rest uses
+    // visibility: hidden (opacity 1), so starting from 0 is required for the fade-in to run.
+    const interrupting = activeFades.some(
+      animation =>
+        animation.playState === undefined ||
+        animation.playState === 'running' ||
+        animation.pending === true,
+    )
+    const startEdge = interrupting ? readOpacity(edge, visible ? 0 : 1) : visible ? 0 : 1
+    const startWide = interrupting
+      ? readOpacity(wide, visible ? 0 : wideTarget)
+      : visible
+        ? 0
+        : wideTarget
+    const startFinish = interrupting ? readOpacity(finish, visible ? 0 : 1) : visible ? 0 : 1
+    const startCap = interrupting ? readOpacity(cap, visible ? 0 : 1) : visible ? 0 : 1
+    cancelFades()
+    const generation = fadeGeneration
+    const duration = visible ? SCROLL_EDGE_FADE_IN_MS : SCROLL_EDGE_FADE_OUT_MS
+    // Hold keyframe 0 during WebKit's pending animation frame (`fill: 'backwards'`) so the newly
+    // visible/hidden underlying CSS state never flashes for one frame before the fade begins.
+    // Fade-out uses `fill: 'both'` and cancels after hiding so the final frame never flashes back.
+    const options: KeyframeAnimationOptions = {
+      duration,
+      easing: SCROLL_EDGE_FADE_EASING,
+      fill: visible ? 'backwards' : 'both',
+    }
+    if (visible) {
+      edge.setAttribute('data-satin-scroll-edge-visible', 'true')
+      const primary = startFade(edge, [{ opacity: startEdge }, { opacity: 1 }], options)
+      if (wide && typeof wide.animate === 'function')
+        startFade(wide, [{ opacity: startWide }, { opacity: wideTarget }], options)
+      if (finish && typeof finish.animate === 'function')
+        startFade(finish, [{ opacity: startFinish }, { opacity: 1 }], options)
+      if (cap && typeof cap.animate === 'function')
+        startFade(cap, [{ opacity: startCap }, { opacity: 1 }], options)
+      primary.onfinish = () => {
+        if (fadeGeneration !== generation) return
+        activeFades = []
+      }
+      return
+    }
+    edge.setAttribute('data-satin-scroll-edge-fading', 'true')
+    edge.setAttribute('data-satin-scroll-edge-visible', 'false')
+    const primary = startFade(edge, [{ opacity: startEdge }, { opacity: 0 }], options)
+    if (wide && typeof wide.animate === 'function')
+      startFade(wide, [{ opacity: startWide }, { opacity: 0 }], options)
+    if (finish && typeof finish.animate === 'function')
+      startFade(finish, [{ opacity: startFinish }, { opacity: 0 }], options)
+    if (cap && typeof cap.animate === 'function')
+      startFade(cap, [{ opacity: startCap }, { opacity: 0 }], options)
+    let settled = false
+    const settleFadeOut = () => {
+      if (settled || fadeGeneration !== generation) return
+      settled = true
+      edge.removeAttribute('data-satin-scroll-edge-fading')
+      for (const animation of activeFades) animation.cancel()
+      activeFades = []
+    }
+    primary.onfinish = settleFadeOut
+    primary.oncancel = settleFadeOut
+    primary.finished?.then(settleFadeOut, settleFadeOut)
+  }
+  const upwardLead = createUpwardScrollLead()
+  // The overlap an edge cleared at early (inside its lead) while scrolling.
+  let clearedAt: number | undefined
+  const barShouldBeVisible = (
+    edgeBottom: number,
+    contentTop: number | undefined,
+    largeTitleOffset: boolean,
+    upwardLeadPx: number,
+    scrolling: boolean,
+  ) => {
+    if (contentTop === undefined) {
+      clearedAt = undefined
+      return false
+    }
+    const overlap = edgeBottom - contentTop
+    if (!largeTitleOffset) return overlap > 0
+    if (barVisible) {
+      const visible = overlap > upwardLeadPx
+      if (!visible) clearedAt = scrolling && overlap > 0 ? overlap : undefined
+      return visible
+    }
+    // While content moves up (lead above 0) a cleared edge does not return; after an early clear
+    // it returns only once the content has travelled the hysteresis band back down from there, so
+    // a fraction-of-a-point wobble cannot flip it. Once scrolling stops the plain band applies.
+    const from = scrolling && clearedAt !== undefined ? Math.max(0, clearedAt) : 0
+    const visible = upwardLeadPx <= 0 && overlap >= from + SCROLL_EDGE_LARGE_HYSTERESIS_PX
+    if (visible || !scrolling) clearedAt = undefined
+    return visible
   }
   const releaseSearch = () => {
     searchMarker?.removeAttribute('data-satin-search-edge-covered')
@@ -77,7 +248,9 @@ export function observeNavigationEdge(
   }
   const applyStrength = (strength: number) => {
     if (strength === applied) return
+    cancelFades()
     applied = strength
+    barVisible = strength > 0
     const partial = strength > 0 && strength < 1 ? String(strength) : ''
     edge.style.opacity = partial
     // The material's upper layers are the edge's siblings and follow it through the host.
@@ -85,7 +258,27 @@ export function observeNavigationEdge(
     else edge.parentElement?.style.removeProperty('--satin-scroll-edge-strength')
     edge.setAttribute('data-satin-scroll-edge-visible', strength > 0 ? 'true' : 'false')
   }
-  const update = (snapshot?: NativeScrollSnapshot) => {
+  let deferredBarWrite: (() => void) | undefined
+  const flushBarWrite = () => {
+    const write = deferredBarWrite
+    deferredBarWrite = undefined
+    write?.()
+  }
+  // A lead (or an early clear) assumes the motion continues. If scrolling stops, settle without.
+  const leadSettle = scroller
+    ? createScrollSettle(scroller, () => update(undefined, true))
+    : undefined
+  const armSettle = (snapshot: NativeScrollSnapshot | undefined, upwardLeadPx: number) => {
+    if (!snapshot) return
+    if (upwardLeadPx > 0 || clearedAt !== undefined) leadSettle?.arm(snapshot.top)
+    else leadSettle?.cancel()
+  }
+  /** `settled`: scrolling stopped inside a lead; re-check as a scroll update without one. */
+  const update = (snapshot?: NativeScrollSnapshot, settled = false) => {
+    const animate = (Boolean(snapshot) || settled) && !suppressAnimate
+    if (snapshot) suppressAnimate = false
+    const lead = snapshot ? upwardLead(snapshot.top, scrollEventTime(snapshot.event)) : 0
+    const upwardLeadPx = animate ? lead : 0
     const live = Boolean(scroller) && !edgeHidden && !underEdge
     if (snapshot && live && scroller && fastGeometry && !geometryDirty) {
       const pinned = fastGeometry.pinnedHeaders.length
@@ -99,9 +292,25 @@ export function observeNavigationEdge(
         top <= 0 || pinned || fastGeometry.baseFirstContentTop === undefined
           ? undefined
           : fastGeometry.baseFirstContentTop - top
-      applyStrength(pinned ? 0 : scrollEdgeStrength(fastGeometry.edgeBottom, contentTop))
+      const visible =
+        !pinned &&
+        barShouldBeVisible(
+          fastGeometry.edgeBottom,
+          contentTop,
+          fastGeometry.largeTitleOffset,
+          upwardLeadPx,
+          true,
+        )
+      const largeTitleOffset = fastGeometry.largeTitleOffset
+      armSettle(snapshot, upwardLeadPx)
+      // Write after the scroll event's other readers (`afterNativeScroll`), so a visibility change
+      // never forces their geometry reads into a style and layout pass.
+      deferredBarWrite = pinned
+        ? () => applyBarVisible(false, false)
+        : () => applyBarVisible(visible, animate, largeTitleOffset)
       return
     }
+    flushBarWrite()
     const rect = (element: Element) => snapshot?.rect(element) ?? element.getBoundingClientRect()
     const searchDrawer =
       live && scroller ? scroller.querySelector<HTMLElement>(':scope > [data-satin-search]') : null
@@ -136,22 +345,18 @@ export function observeNavigationEdge(
       live && scroller && !pinned && !search
         ? firstContentTop(scroller, scrollTop, rect)
         : undefined
+    const baseFirstContentTop =
+      live && scroller && !hasSearch
+        ? contentTop !== undefined
+          ? contentTop + scrollTop
+          : measureBaseFirstContentTop(scroller, scrollTop, rect)
+        : undefined
+    const largeTitleOffset =
+      baseFirstContentTop !== undefined && baseFirstContentTop - edgeBottom > 8
     // Populate the fast cache when the scroller has no search drawer; ResizeObserver and
     // MutationObserver invalidate it on layout or structural changes.
     if (live && scroller && geometryDirty && !hasSearch) {
-      let baseFirstContentTop: number | undefined
-      if (contentTop !== undefined) baseFirstContentTop = contentTop + scrollTop
-      else {
-        for (const child of scroller.children) {
-          if (child.matches('[data-satin-search], [data-satin-search-edge]')) continue
-          const box = rect(child)
-          if (box.height > 0 || box.width > 0) {
-            baseFirstContentTop = box.top + scrollTop
-            break
-          }
-        }
-      }
-      fastGeometry = { edgeBottom, baseFirstContentTop, pinnedHeaders }
+      fastGeometry = { edgeBottom, baseFirstContentTop, largeTitleOffset, pinnedHeaders }
       geometryDirty = false
     }
     if (searchMarker !== search?.marker) {
@@ -165,23 +370,61 @@ export function observeNavigationEdge(
       edge.setAttribute('data-satin-scroll-edge-search', '')
     }
     applyPinned(pinned)
-    const strength =
-      !live || !scroller || pinned
-        ? 0
-        : (search?.strength ?? scrollEdgeStrength(edgeBottom, contentTop))
-    applyStrength(strength)
+    if (!live || !scroller || pinned) {
+      applyBarVisible(false, false)
+    } else if (search) {
+      applyStrength(search.strength)
+    } else {
+      applyBarVisible(
+        barShouldBeVisible(
+          edgeBottom,
+          contentTop,
+          largeTitleOffset,
+          upwardLeadPx,
+          Boolean(snapshot),
+        ),
+        animate,
+        largeTitleOffset,
+      )
+      armSettle(snapshot, upwardLeadPx)
+    }
   }
   update()
   if (!scroller) return releasePinnedHeader
+  const releaseProgrammatic = observeProgrammaticScroll(scroller, () => {
+    suppressAnimate = true
+  })
+  const clearProgrammatic = () => {
+    suppressAnimate = false
+  }
+  scroller.addEventListener('touchstart', clearProgrammatic, { passive: true })
   const releaseScroll = observeNativeScroll(scroller, update)
+  const releaseBarWrite = afterNativeScroll(scroller, flushBarWrite)
   const resize = new ResizeObserver(() => {
+    syncFirstChildTrack()
     invalidateGeometry()
     update()
   })
   resize.observe(scroller)
   resize.observe(edge)
-  let observedFirstChild = scroller.firstElementChild
-  if (observedFirstChild) resize.observe(observedFirstChild)
+  const queryLargeTitle = () =>
+    scroller.querySelector<HTMLElement>('[data-satin-scroll-title], [data-satin-list-title]')
+  const querySearchDrawer = () =>
+    scroller.querySelector<HTMLElement>(':scope > [data-satin-search]')
+  let observedFirstChild: FirstContentTrack = measureFirstSizedContent(scroller)
+  let observedLargeTitle = queryLargeTitle()
+  let observedSearchDrawer = querySearchDrawer()
+  const syncFirstChildTrack = () => {
+    const nextTrack = measureFirstSizedContent(scroller)
+    diffFirstContentResizeObserver(resize, observedFirstChild, nextTrack)
+    observedFirstChild = nextTrack
+  }
+  diffFirstContentResizeObserver(
+    resize,
+    { element: null, precedingZeroSize: [] },
+    observedFirstChild,
+  )
+  const flowContainer = scrollFlowContainer(scroller)
   // Policy and structure changes are rare; keep their reads and seam writes off the scroll path.
   // Plain lists can mount pinned section headers inside deeper descendants, so observe subtree
   // childList only when the scroller is a plain list (re-observing if `data-satin-list` changes),
@@ -210,41 +453,57 @@ export function observeNavigationEdge(
     return false
   }
   const policy = new MutationObserver(records => {
-    let relevant = false
+    let policyOrHeaderChanged = false
+    let directChildMutated = false
     for (const record of records) {
-      if (
-        (record.type === 'attributes' && record.target === scroller) ||
-        (record.type === 'childList' && record.target === scroller)
-      ) {
-        relevant = true
+      if (record.type === 'attributes' && record.target === scroller) {
+        policyOrHeaderChanged = true
         break
       }
       if (touchesSectionHeader(record.addedNodes) || touchesSectionHeader(record.removedNodes)) {
-        relevant = true
+        policyOrHeaderChanged = true
         break
       }
+      if (
+        record.type === 'childList' &&
+        (record.target === scroller || record.target === flowContainer)
+      ) {
+        directChildMutated = true
+      }
     }
-    if (!relevant) return
+    if (!policyOrHeaderChanged && !directChildMutated) return
+    const nextLargeTitle = queryLargeTitle()
+    const nextSearchDrawer = querySearchDrawer()
+    const firstChildChanged = !firstSizedContentStable(scroller, observedFirstChild)
+    const titleChanged = nextLargeTitle !== observedLargeTitle
+    const searchChanged = nextSearchDrawer !== observedSearchDrawer
+    if (!policyOrHeaderChanged && !firstChildChanged && !titleChanged && !searchChanged) return
     const needsSubtree = scroller.matches("[data-satin-list='plain']")
     if (needsSubtree !== observingSubtree) {
       observingSubtree = needsSubtree
       policy.disconnect()
       policy.observe(scroller, policyOptions(observingSubtree))
+      if (flowContainer !== scroller) policy.observe(flowContainer, { childList: true })
     }
     const hidden = scroller.dataset.satinScrollEdgeHidden === 'true'
     edgeHidden = hidden
-    if (scroller.firstElementChild !== observedFirstChild) {
-      if (observedFirstChild) resize.unobserve(observedFirstChild)
-      observedFirstChild = scroller.firstElementChild
-      if (observedFirstChild) resize.observe(observedFirstChild)
-    }
+    if (firstChildChanged) syncFirstChildTrack()
+    observedLargeTitle = nextLargeTitle
+    observedSearchDrawer = nextSearchDrawer
     invalidateGeometry()
     applySeam()
     update()
   })
   policy.observe(scroller, policyOptions(observingSubtree))
+  if (flowContainer !== scroller) policy.observe(flowContainer, { childList: true })
   return () => {
+    cancelFades()
+    releaseProgrammatic()
+    scroller.removeEventListener('touchstart', clearProgrammatic)
     releaseScroll()
+    releaseBarWrite()
+    deferredBarWrite = undefined
+    leadSettle?.cancel()
     resize.disconnect()
     policy.disconnect()
     releasePinnedHeader()

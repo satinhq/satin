@@ -248,7 +248,7 @@ it('reads only visible edges, with their bar-relative mask and scroll-driven str
       strength: 0.5,
     },
   ])
-  // A fitted bar's edge reaches up through the status inset; it stays solid to the bar row's bottom.
+  // A fitted bar's edge reaches up through the status inset; its solid region stops 2 pt above the bar bottom.
   box('host', 0, 62, 440, 44)
   box('edge', 0, 0, 440, 116)
   const fitted = readScrollEdges(document, false)[0]!

@@ -1,6 +1,15 @@
 import { expect, it, vi } from 'vitest'
-import { barOutputReach } from '../../../../glass/dist/webgpu/outputBounds.js'
+import {
+  barMaterialBounds,
+  barMaterialParts,
+  barOutputReach,
+  disjointRects,
+} from '../../../../glass/dist/webgpu/outputBounds.js'
 import { WebGPURaster } from '../../../../glass/dist/webgpu/raster.js'
+import { controlRimUniform } from '../../../../glass/dist/webgpu/controlRim.js'
+import { shaders } from '../../../../glass/dist/webgpu/shaders.js'
+import { glassFieldDistance, type GlassFieldMember } from '../../../../glass/dist/fieldGeometry.js'
+import { materialUniformValues } from '../../../../glass/dist/lens/materialUniforms.js'
 import { encodeMaterial, encodeTabSelection } from '../../../../glass/dist/webgpu/rasterMaterial.js'
 import { withHighlight } from '../../../../glass/dist/lens/interactivePress.js'
 import type { FrameGraph } from '../../../../glass/dist/webgpu/frameGraph.js'
@@ -304,4 +313,192 @@ it('a surface asked to draw an unchanged result again leaves its canvas alone', 
   raster.setCanvasViewport(undefined)
   raster.draw(0)
   expect(acquire).toHaveBeenCalledTimes(3)
+})
+
+/** A minimized tab bar: the selected tab's and search's circles at both ends of its bar, the
+ * accessory between them on its own canvas. */
+function minimizedDockSpec(gap: number) {
+  const circle = (centerX: number) => ({
+    centerX,
+    centerY: 24,
+    halfWidth: 24,
+    halfHeight: 24,
+    radius: 24,
+  })
+  return {
+    id: 'dock',
+    materialProfile: 'chrome',
+    sampleInsetX: 64,
+    sampleInsetY: 128,
+    shape: {
+      first: circle(24),
+      members: [circle(24), circle(72 + gap)],
+      blendRadius: 12,
+    },
+  } as unknown as ResultLayout['spec']
+}
+
+it("a minimized tab bar's bar kernel shades each end's circle, not the gap between them", () => {
+  const spec = minimizedDockSpec(240)
+  const within = [0, 0, 488, 318] as const
+  const whole = barMaterialBounds(spec, 'dark', RESOLUTION, within)!
+  const parts = barMaterialParts(spec, 'dark', RESOLUTION, within)!
+  expect(parts).toHaveLength(2)
+  const [left, right] = [...parts].sort((a, b) => a[0] - b[0])
+  // Together they span what the single rectangle did, top to bottom and end to end...
+  expect(left[0]).toBeCloseTo(whole[0], 6)
+  expect(right[0] + right[2]).toBeCloseTo(whole[0] + whole[2], 6)
+  for (const part of parts) {
+    expect(part[1]).toBeCloseTo(whole[1], 6)
+    expect(part[3]).toBeCloseTo(whole[3], 6)
+  }
+  // ...each reaching past its circle by the kernel's rim and shadow reach...
+  const reach = barOutputReach(spec, 'dark')
+  expect(left[0] + left[2]).toBeGreaterThan(64 + 48 + reach.right)
+  expect(right[0]).toBeLessThan(64 + 72 + 240 - reach.left)
+  // ...and leave out the gap between them.
+  const shaded = parts.reduce((sum, part) => sum + part[2] * part[3], 0)
+  expect(shaded).toBeLessThan(0.6 * whole[2] * whole[3])
+})
+
+it('members whose supports meet keep one rectangle, and parts never overlap', () => {
+  const within = [0, 0, 488, 318] as const
+  // An expanded bar's search circle sits a few points from the tab capsule: one rectangle.
+  expect(barMaterialParts(minimizedDockSpec(8), 'light', RESOLUTION, within)).toBeUndefined()
+  // A single shape has nothing to split.
+  const single = { ...minimizedDockSpec(240), shape: { first: minimizedDockSpec(0).shape.first } }
+  expect(
+    barMaterialParts(single as unknown as ResultLayout['spec'], 'light', RESOLUTION, within),
+  ).toBeUndefined()
+  // Rectangles that overlap after rounding to pixels are merged.
+  expect(
+    disjointRects([
+      [0, 0, 10, 10],
+      [9, 0, 10, 10],
+      [30, 0, 5, 5],
+    ]),
+  ).toEqual([
+    [0, 0, 19, 10],
+    [30, 0, 5, 5],
+  ])
+})
+
+/** The bar kernel's field as it shades (shaders.ts, morphDistance and morphNormal): the smooth
+ * union, its distance divided by clamp(|gradient|, 0.25, 1) away from the deep interior, and the
+ * normal of its gradient. */
+function kernelField(
+  x: number,
+  y: number,
+  members: readonly GlassFieldMember[],
+  blendRadius: number,
+  rescale = true,
+) {
+  const raw = (px: number, py: number) => glassFieldDistance(px, py, members, blendRadius)
+  const d = raw(x, y)
+  const e = 0.1
+  const gx = (raw(x + e, y) - raw(x - e, y)) / (2 * e)
+  const gy = (raw(x, y + e) - raw(x, y - e)) / (2 * e)
+  const length = Math.hypot(gx + 1e-8, gy + 1e-8)
+  const normal = [(gx + 1e-8) / length, (gy + 1e-8) / length] as const
+  if (!rescale || members.length < 2 || blendRadius <= 0) return { distance: d, normal }
+  const scale = 1 / Math.min(1, Math.max(0.25, Math.hypot(gx, gy)))
+  const t = Math.min(1, Math.max(0, (-d - 16) / 12))
+  const inner = t * t * (3 - 2 * t)
+  return { distance: d * (scale + (1 - scale) * inner), normal }
+}
+
+/** The largest shadow (8-bit levels) and the smallest distance the kernel shades outside `parts`,
+ * over a 0.5 pt grid across the members' union and its reach. */
+function outsideParts(spec: ResultLayout['spec'], appearance: 'light' | 'dark', rescale = true) {
+  const parts = barMaterialParts(spec, appearance, RESOLUTION, [0, 0, 488, 318])!
+  const members = spec.shape.members!
+  const recipe = materialUniformValues('bar', appearance) as Record<string, readonly number[]>
+  const [unitsScale, , unitsBias] = recipe.uMaterialUnits
+  const [width, strength] = recipe.uMaterialShadowResponse
+  const [offsetX, offsetY] = recipe.uMaterialShadowOffset
+  // The control size's shadow scale (evalControlSize) grows with the short side up to 80 pt: the
+  // largest member's.
+  const side = Math.max(...members.map(member => 2 * Math.min(member.halfWidth, member.halfHeight)))
+  const growth = Math.min(16, Math.max(0, side - 64)) / 16
+  const shadowScale =
+    (3.14116032 + (appearance === 'dark' ? 6.94374306 : 4.42720708) * growth) / 10.2
+  const inset = [spec.sampleInsetX, spec.sampleInsetY]
+  let shadow = 0,
+    nearest = Infinity
+  const left = Math.min(...parts.map(part => part[0])) - inset[0]
+  const right = Math.max(...parts.map(part => part[0] + part[2])) - inset[0]
+  const top = Math.min(...parts.map(part => part[1])) - inset[1]
+  const bottom = Math.max(...parts.map(part => part[1] + part[3])) - inset[1]
+  for (let x = left - 8; x <= right + 8; x += 0.5)
+    for (let y = top - 8; y <= bottom + 8; y += 0.5) {
+      const sx = x + inset[0],
+        sy = y + inset[1]
+      if (parts.some(p => sx >= p[0] && sx <= p[0] + p[2] && sy >= p[1] && sy <= p[1] + p[3]))
+        continue
+      const field = kernelField(x, y, members, spec.shape.blendRadius, rescale)
+      nearest = Math.min(nearest, field.distance)
+      const s =
+        field.distance * unitsScale +
+        unitsBias -
+        (field.normal[0] * offsetX + field.normal[1] * offsetY)
+      const q = 4 * Math.min(1, Math.max(0, 0.5 + (0.25 * s) / width)) - 2
+      const q2 = q * q
+      const response = Math.min(
+        1,
+        Math.max(
+          0,
+          (((0.002954483 * q2 - 0.034454346) * q2 + 0.16821289) * q2 - 0.5605469) * q + 0.5,
+        ),
+      )
+      shadow = Math.max(shadow, response * strength * shadowScale * 255)
+    }
+  return { shadow, nearest }
+}
+
+it('outside the parts the kernel draws neither rim nor shadow, for unequal members and three', () => {
+  const capsule = (centerX: number, halfWidth: number, halfHeight: number) => ({
+    centerX,
+    centerY: 24,
+    halfWidth,
+    halfHeight,
+    radius: halfHeight,
+  })
+  const unequal = {
+    ...minimizedDockSpec(0),
+    shape: {
+      first: capsule(24, 24, 24),
+      members: [capsule(24, 24, 24), capsule(250, 80, 20)],
+      blendRadius: 11.5,
+    },
+  } as unknown as ResultLayout['spec']
+  const three = {
+    ...minimizedDockSpec(0),
+    shape: {
+      first: capsule(24, 24, 24),
+      members: [capsule(24, 24, 24), capsule(195, 70, 24), capsule(366, 24, 24)],
+      blendRadius: 11.5,
+    },
+  } as unknown as ResultLayout['spec']
+  const rim = (appearance: 'light' | 'dark') => controlRimUniform(appearance)[0]
+  const gaps = [40, 60, 120]
+  for (const spec of [...gaps.map(minimizedDockSpec), unequal, three])
+    for (const appearance of ['light', 'dark'] as const) {
+      expect(
+        barMaterialParts(spec, appearance, RESOLUTION, [0, 0, 488, 318])!.length,
+      ).toBeGreaterThan(1)
+      const { shadow, nearest } = outsideParts(spec, appearance)
+      // The rim's coverage is zero beyond its exterior support.
+      expect(nearest).toBeGreaterThan(rim(appearance))
+      // At the shadow response's floor, far under half an 8-bit step: the gap stays transparent.
+      expect(shadow).toBeLessThan(0.01)
+    }
+  // The rescale is what keeps it so: without it, shadow reaches into the gap below the members
+  // (still under a step here, but some 80 times the floor).
+  const unscaled = Math.max(
+    ...gaps.flatMap(gap =>
+      (['light', 'dark'] as const).map(a => outsideParts(minimizedDockSpec(gap), a, false).shadow),
+    ),
+  )
+  expect(unscaled).toBeGreaterThan(0.05)
+  expect(shaders.bar.wgsl).toMatch(/1f \/ clamp\(length\(_e\d+\), 0\.25f, 1f\)/)
 })

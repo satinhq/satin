@@ -31,7 +31,11 @@ import {
 import { createPortal } from 'react-dom'
 import { Pressable } from '../press/Pressable.tsx'
 import { useGlassMaterialContext } from './context.ts'
-import { resolveTabBarModel, TabBarAccessoryContext } from './tabBarModel.ts'
+import {
+  resolveTabBarModel,
+  TabBarAccessoryContext,
+  TabBarSelectionSettleContext,
+} from './tabBarModel.ts'
 import { type GlassVariant } from './tokens.ts'
 import type { TabBarMinimizeBehavior } from '../tabs/tabMinimization.ts'
 
@@ -71,6 +75,11 @@ type TabBarStyle = CSSProperties & {
   '--satin-tab-selected-index': number
 }
 
+/**
+ * Controlled glass tab bar. Used on its own, outside `TabView`, with a parent that accepts a
+ * selection asynchronously, the lens returns to the old tab when it lands and then moves to the
+ * new tab once the parent commits `selected`.
+ */
 export function TabBar({
   className,
   adaptive = true,
@@ -118,6 +127,7 @@ export function TabBar({
   }, [sidebar, liquidTop, searchProgress])
   useLayoutEffect(() => () => padBarMotion.current?.dispose(), [])
   const hasAccessory = useContext(TabBarAccessoryContext)
+  const selectionSettle = useContext(TabBarSelectionSettleContext)
   const compact =
     readDeviceIdiom() === 'phone' && metrics.layoutViewport.width > metrics.layoutViewport.height
   // A phone bar hugs its items only when no accessory shares its chrome. Native iOS 27.2 keeps
@@ -205,6 +215,8 @@ export function TabBar({
       searchProgress,
       itemFrames,
       minimizeBehavior,
+      managedTransitions: selectionSettle.managed,
+      selectionSettleSeq: selectionSettle.seq,
     })
     return () => liquid?.registerTabs(regionId, undefined)
   }, [
@@ -220,6 +232,8 @@ export function TabBar({
     itemFrames,
     searchProgress,
     minimizeBehavior,
+    selectionSettle.managed,
+    selectionSettle.seq,
   ])
 
   useLayoutEffect(() => {
@@ -234,6 +248,8 @@ export function TabBar({
       insetHost: elementRef.current ?? undefined,
       intrinsicWidth,
       minimizeBehavior,
+      managedTransitions: selectionSettle.managed,
+      selectionSettleSeq: selectionSettle.seq,
     })
     return () => liquid?.registerTabs(regionId, undefined)
   }, [
@@ -248,6 +264,8 @@ export function TabBar({
     sidebar,
     intrinsicWidth,
     minimizeBehavior,
+    selectionSettle.managed,
+    selectionSettle.seq,
   ])
   if (!sidebar)
     return (

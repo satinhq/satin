@@ -231,17 +231,17 @@ export class FallbackGlassRuntime {
     this.commitTab(index)
     this.scheduleTab()
   }
-  tabPointerDown(x: number, index: number) {
+  tabPointerDown(x: number, index: number, y?: number) {
     if (this.tabPressed) return false
     this.sampleTab()
-    this.tabPressed = this.tab.down(x, index, performance.now())
+    this.tabPressed = this.tab.down(x, index, performance.now(), y)
     this.scheduleTab()
     return this.tabPressed
   }
-  tabPointerMove(x: number) {
+  tabPointerMove(x: number, y?: number) {
     if (!this.tabPressed) return
     this.sampleTab()
-    this.tab.move(x)
+    this.tab.move(x, y)
     this.scheduleTab()
   }
   tabPointerUp(cancelled = false) {

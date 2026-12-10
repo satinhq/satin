@@ -78,7 +78,9 @@ export function readScrollEdges(
     if (!host || !edge.getClientRects().length) continue
     // A sheet's bars are read in the sheet's resting frame, like its glass (presentationFrame.ts).
     const travel = presentationTravel(edge)
-    if (edge.getAttribute('data-satin-scroll-edge-visible') !== 'true') {
+    const edgeVisible = edge.getAttribute('data-satin-scroll-edge-visible') === 'true'
+    const edgeFading = edge.getAttribute('data-satin-scroll-edge-fading') === 'true'
+    if (!edgeVisible && !edgeFading) {
       const cap = edge.hasAttribute('data-satin-scroll-edge-yielded') && readCap(host, travel)
       // Cap only: no material (strength 0), then the cap's fill over the pinned header's material.
       if (cap && !routes.length)
@@ -93,7 +95,10 @@ export function readScrollEdges(
       continue
     }
     const box = zoomRestRect(edge) ?? atRest(edge.getBoundingClientRect(), travel)
-    const strength = edge.style.opacity === '' ? 1 : Number(edge.style.opacity)
+    const rawOpacity =
+      edge.style.opacity !== '' ? edge.style.opacity : getComputedStyle(edge).opacity
+    const computedOpacity = rawOpacity !== '' ? Number(rawOpacity) : Number.NaN
+    const strength = Number.isFinite(computedOpacity) ? computedOpacity : edgeVisible ? 1 : 0
     if (!(strength > 0) || box.width <= 0 || box.height <= 0) continue
     const topFill = readCap(host, travel)?.fill
     const screen = host.hasAttribute('data-satin-transition-edge')

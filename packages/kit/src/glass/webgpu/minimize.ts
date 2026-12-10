@@ -29,6 +29,7 @@ import {
 import { glassBlendRadius } from '../fieldGeometry.ts'
 import type { CapsuleShape, RuntimeOptions, SurfaceRenderSpec } from '../renderSpecs.ts'
 import { AccessoryMorph, accessoryMorphReadout } from './accessoryMorph.ts'
+import { composePressGlowTint } from '@satinhq/glass/internal'
 import {
   simplifySampledTracks,
   timelineOffset,
@@ -88,6 +89,9 @@ export class WorkerMinimize {
   /** The bottom accessory moves between its rows on this transaction's clock. */
   private accessory: AccessoryMorph
   private unregisterCompactBar?: () => void
+  private compactBaseSpec?: SurfaceRenderSpec
+  private compactPressed: 'leading' | 'trailing' | null = null
+  private unbindCompactSearch?: () => void
   constructor(
     options: RuntimeOptions,
     restore: (path: RestorePath) => void,
@@ -98,7 +102,26 @@ export class WorkerMinimize {
     this.retargetTrack = retargetTrack
     this.accessory = new AccessoryMorph(options.elements.chrome.dock)
     const chrome = tabBottomChrome(options.elements.chrome.dock)
-    if (chrome) this.unregisterCompactBar = registerCompactTabBar(chrome, () => restore('tap'))
+    if (chrome) {
+      this.unregisterCompactBar = registerCompactTabBar(chrome, () => restore('tap'))
+      const onSearchDown = (e: PointerEvent) => {
+        if (!e.isPrimary || e.button !== 0 || this.button.hidden) return
+        const target = (e.target as Element | null)?.closest('[data-satin-tab-compact-search]')
+        if (!target) return
+        this.setCompactPress('trailing')
+      }
+      const onSearchEnd = () => {
+        if (this.compactPressed === 'trailing') this.setCompactPress(null)
+      }
+      chrome.addEventListener('pointerdown', onSearchDown, { capture: true, passive: true })
+      chrome.addEventListener('pointerup', onSearchEnd, { capture: true, passive: true })
+      chrome.addEventListener('pointercancel', onSearchEnd, { capture: true, passive: true })
+      this.unbindCompactSearch = () => {
+        chrome.removeEventListener('pointerdown', onSearchDown, { capture: true })
+        chrome.removeEventListener('pointerup', onSearchEnd, { capture: true })
+        chrome.removeEventListener('pointercancel', onSearchEnd, { capture: true })
+      }
+    }
     const b = this.button
     b.className = 'satin-lens-tab-minimize-restore'
     b.setAttribute('aria-label', 'Show tab bar')
@@ -119,11 +142,13 @@ export class WorkerMinimize {
       if (this.gesture.down(e.pointerId, e.clientX - this.options.geometry.dockX)) {
         e.preventDefault()
         b.setPointerCapture(e.pointerId)
+        this.setCompactPress('leading')
       }
     }
     b.onpointermove = e => this.gesture.move(e.pointerId, e.clientX - this.options.geometry.dockX)
     b.onpointerup = e => {
       ownPhysicalContact(document, b, PRESS_CONTACT_CLICK_WINDOW_MS, { pointerId: e.pointerId })
+      if (this.compactPressed === 'leading') this.setCompactPress(null)
       if (this.gesture.up(e.pointerId, e.clientX - this.options.geometry.dockX)) {
         e.preventDefault()
         if (b.hasPointerCapture(e.pointerId)) b.releasePointerCapture(e.pointerId)
@@ -131,6 +156,7 @@ export class WorkerMinimize {
       }
     }
     b.onpointercancel = b.onlostpointercapture = () => {
+      if (this.compactPressed === 'leading') this.setCompactPress(null)
       this.gesture.cancel()
       this.showCompactLayout(this.run?.direction !== 'restore')
     }
@@ -141,6 +167,8 @@ export class WorkerMinimize {
     options.elements.chrome.dock.after(b)
   }
   start(direction: 'collapse' | 'restore', spec: SurfaceRenderSpec, path: RestorePath = 'tap') {
+    this.compactPressed = null
+    this.compactBaseSpec = direction === 'collapse' ? spec : undefined
     this.stopProbe?.()
     this.stopProbe = beginMotionProbe(
       direction === 'collapse' ? 'minimize' : 'restore',
@@ -619,7 +647,63 @@ export class WorkerMinimize {
     }
   }
 
+  /** Apply tactile press expansion and highlight to a minimized circle while held. */
+  private setCompactPress(member: 'leading' | 'trailing' | null) {
+    if (this.compactPressed === member) return
+    const previous = this.compactPressed
+    this.compactPressed = member
+    if (!this.retargetTrack || !this.compactBaseSpec || this.run?.direction !== 'collapse') return
+    const reduced =
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reduced) return
+    const now = performance.now()
+    const base = this.apply(this.compactBaseSpec, this.sample(now))
+    const activeMember = member ?? previous
+    if (!activeMember) return
+    const entering = member !== null
+    const targetScale = activeMember === 'leading' ? 1.26 : 1.2
+    const targetHighlight = 0.18
+    const duration = entering ? 110 : 140
+    const steps = 12
+    const specs: SurfaceRenderSpec[] = []
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps
+      const ease = 1 - (1 - u) * (1 - u) * (1 - u)
+      const p = entering ? ease : 1 - ease
+      const scale = 1 + (targetScale - 1) * p
+      const highlight = targetHighlight * p
+      const scaleCircle = (c: CapsuleShape): CapsuleShape => ({
+        ...c,
+        halfWidth: c.halfWidth * scale,
+        halfHeight: c.halfHeight * scale,
+        radius: c.radius * scale,
+      })
+      const members = base.shape.members
+      if (members && members.length >= 2) {
+        const idx = activeMember === 'leading' ? 0 : 1
+        const nextMembers = members.map((m, mi) => (mi === idx ? scaleCircle(m) : m))
+        specs.push({
+          ...base,
+          shape: {
+            ...base.shape,
+            first: idx === 0 ? nextMembers[0]! : base.shape.first,
+            members: nextMembers,
+          },
+          memberHighlight: highlight > 0.002 ? { member: idx, amount: highlight } : undefined,
+        })
+      } else {
+        specs.push({
+          ...base,
+          shape: { ...base.shape, first: scaleCircle(base.shape.first) },
+          tint: composePressGlowTint(base.tint, highlight > 0.002 ? highlight * 0.65 : 0),
+        })
+      }
+    }
+    this.retargetTrack({ at: now, duration, specs })
+  }
+
   dispose() {
+    this.unbindCompactSearch?.()
     this.unregisterCompactBar?.()
     this.stopProbe?.()
     this.stopProbe = undefined

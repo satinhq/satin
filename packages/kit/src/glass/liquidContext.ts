@@ -11,6 +11,10 @@ export type RegisteredTabBar = TabBarProps &
     itemFrames?: readonly TabItemFrame[]
     /** iPad search handoff; applied to material, foreground and controls together. */
     searchProgress?: number
+    /** True when TabView wraps tab selection in startTransition. */
+    managedTransitions?: boolean
+    /** Increments when TabView's selection transition settles without changing `selected`. */
+    selectionSettleSeq?: number
   }>
 
 export type MaterialEffectRegistration = Readonly<{

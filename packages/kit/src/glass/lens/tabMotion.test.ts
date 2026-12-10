@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   TabMotion,
+  TAB_COMPACT_PHONE_MOTION,
   TAB_INTERACTIVE_MOTION,
   TAB_MOTION,
   nearestTab,
+  tabVerticalPull,
 } from '../../../../glass/dist/lens/tabMotion.js'
-import { NATIVE_HELD_TOP_TAB } from '../../../../glass/dist/webgpu/interactionProfiles.js'
+import {
+  NATIVE_HELD_PHONE_COMPACT,
+  NATIVE_HELD_TOP_TAB,
+} from '../../../../glass/dist/webgpu/interactionProfiles.js'
 
 describe('tab interaction lifecycle', () => {
   it('starts an unselected-tab press on down and preserves its trajectory on up', () => {
@@ -467,4 +472,361 @@ it('bounds the presented selection when a second tab switch interrupts the first
     }
     expect(motion.selected).toBe(1)
   }
+})
+
+it('pops the clear lens and pulses the bar when tapping the already-selected tab, and stays idle under Reduced Motion', () => {
+  const motion = new TabMotion(TAB_INTERACTIVE_MOTION)
+  motion.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  motion.down(49.5, 0, 100)
+  motion.sample(133, false)
+  motion.up(133)
+  let peakLens = 0
+  let peakHeight = 54
+  let peakBarScale = 1
+  let peakGlow = 0
+  for (let at = 150; at <= 500; at += 16) {
+    motion.sample(at, false)
+    peakLens = Math.max(peakLens, motion.lensMix)
+    peakHeight = Math.max(peakHeight, motion.frame.height)
+    peakBarScale = Math.max(peakBarScale, motion.barScale().scaleX)
+    peakGlow = Math.max(peakGlow, motion.barScale().glow)
+  }
+  expect(peakLens).toBeGreaterThan(0.5)
+  expect(peakHeight).toBeGreaterThan(64)
+  expect(peakBarScale).toBeGreaterThan(1.005)
+  // Native (3 runs): the bar away from the lens does not brighten on this pop.
+  expect(peakGlow).toBeLessThan(0.1)
+  motion.sample(1100, false)
+  expect(motion.active).toBe(false)
+  expect(motion.barScale()).toEqual({ scaleX: 1, scaleY: 1, glow: 0 })
+
+  // Reduced Motion skips lens pop and bar scale.
+  motion.down(49.5, 0, 1200)
+  motion.sample(1233, true)
+  motion.up(1233)
+  motion.sample(1300, true)
+  expect(motion.lensMix).toBe(0)
+  expect(motion.barScale()).toEqual({ scaleX: 1, scaleY: 1, glow: 0 })
+})
+
+it('tracks horizontal position with vertical rubber-band pull when leaving the bar vertically and commits on lift', () => {
+  const motion = new TabMotion(TAB_INTERACTIVE_MOTION)
+  motion.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  motion.down(49.5, 0, 100, 31)
+  motion.move(215.5, 31)
+  for (let at = 116; at <= 900; at += 16) motion.sample(at, false)
+  const insideBar = motion.barScale()
+  const insideCapsule = motion.capsule()
+  expect(insideBar.scaleX).toBeGreaterThan(1.035)
+  expect(insideCapsule.centerY).toBeCloseTo(31, 2)
+
+  // Drag well above the bar (y = -140 local -> 171 pt above centerY): x stays tracked,
+  // lens shifts slightly upward and stretches vertically while bar narrows horizontally.
+  motion.move(215.5, -140)
+  for (let at = 916; at <= 1300; at += 16) motion.sample(at, false)
+  const outsideBar = motion.barScale()
+  const outsideCapsule = motion.capsule()
+  expect(outsideCapsule.centerY).toBeLessThan(insideCapsule.centerY - 0.5)
+  expect(outsideCapsule.halfHeight).toBeGreaterThan(insideCapsule.halfHeight + 1)
+  expect(outsideBar.scaleX).toBeLessThan(insideBar.scaleX - 0.01)
+  expect(outsideBar.scaleY).toBeGreaterThan(insideBar.scaleY + 0.005)
+
+  // Lifting while outside commits the tab at the finger's x and restores bar scale to 1.
+  expect(motion.up(1300)).toBe(2)
+  motion.sample(2100, false)
+  expect(motion.selected).toBe(2)
+  expect(motion.active).toBe(false)
+  expect(motion.barScale()).toEqual({ scaleX: 1, scaleY: 1, glow: 0 })
+})
+
+it('computes vertical pull threshold from dockHeight / 2 rather than assuming a 62 pt bar', () => {
+  // Inside a 44 pt bar (halfHeight = 22): y = 0 (22 pt above centerY=22) has zero pull,
+  // while y = -8 (30 pt above centerY) already pulls even though 30 < 31.
+  expect(tabVerticalPull(0, 22, 22)).toBe(0)
+  expect(tabVerticalPull(-8, 22, 22)).toBeLessThan(0)
+  expect(tabVerticalPull(1, 31, 31)).toBe(0)
+
+  const compact = new TabMotion(TAB_INTERACTIVE_MOTION)
+  compact.configure([49.5, 132.5, 215.5, 298.5], 80, 36, 348, {
+    selected: 0,
+    centerY: 22,
+    dockHeight: 44,
+  })
+  compact.down(49.5, 0, 0, 22)
+  compact.move(49.5, -8)
+  for (let at = 16; at <= 400; at += 16) compact.sample(at, false)
+  expect(compact.capsule().centerY).toBeLessThan(21.95)
+})
+
+describe('released drag near a tab boundary on the 390 pt phone bar', () => {
+  const centres = [49.5, 132.5, 215.5, 298.5]
+  const phoneBar = (selected: number) => {
+    const motion = new TabMotion(TAB_COMPACT_PHONE_MOTION, NATIVE_HELD_PHONE_COMPACT)
+    motion.configure(centres, 91.7, 54, 348, {
+      selected,
+      parameters: TAB_COMPACT_PHONE_MOTION,
+      heldGeometry: NATIVE_HELD_PHONE_COMPACT,
+    })
+    return motion
+  }
+  const release = (motion: TabMotion, start: number, startTab: number, path: number[]) => {
+    motion.down(start, startTab, 0, 31)
+    let at = 0
+    for (const x of path) {
+      motion.move(x, 31)
+      for (const end = at + 300; at < end; at += 16) motion.sample(at, false)
+    }
+    return motion.up(at)
+  }
+
+  it('stays with the selected tab until the finger is clearly past the midpoint', () => {
+    expect(release(phoneBar(0), 49.5, 0, [93])).toBe(0)
+    expect(release(phoneBar(0), 49.5, 0, [99])).toBe(1)
+    // Leaving the selected tab to the left works the same way.
+    expect(release(phoneBar(1), 132.5, 1, [89])).toBe(1)
+    expect(release(phoneBar(1), 132.5, 1, [83])).toBe(0)
+  })
+
+  it('favours the selected tab, not the tab the drag started on or last crossed', () => {
+    // Pressed on the unselected neighbour and released just on its side of the midpoint.
+    expect(release(phoneBar(0), 132.5, 1, [93])).toBe(0)
+    // Hovered tab 1 first, then came back to just short of its midpoint with tab 0.
+    expect(release(phoneBar(0), 49.5, 0, [132.5, 93])).toBe(0)
+    // A boundary between two unselected tabs also moves away from the selected tab.
+    expect(release(phoneBar(0), 49.5, 0, [215.5, 176])).toBe(1)
+    expect(release(phoneBar(0), 49.5, 0, [215.5, 181])).toBe(2)
+  })
+
+  it('switches exactly at the midpoint on bars without a native measurement', () => {
+    const motion = new TabMotion(TAB_INTERACTIVE_MOTION)
+    motion.configure(centres, 80, 36, 348, { selected: 0, centerY: 22, dockHeight: 44 })
+    expect(release(motion, 49.5, 0, [93])).toBe(1)
+  })
+})
+
+describe('app refuses or redirects a released tab switch', () => {
+  const centres = [49.5, 132.5, 215.5, 298.5]
+  for (const [label, committed] of [
+    ['refused', 0],
+    ['redirected to a third tab', 3],
+  ] as const) {
+    it(`settles the pill on the tab the app selected when the switch is ${label}`, () => {
+      const motion = new TabMotion(TAB_COMPACT_PHONE_MOTION, NATIVE_HELD_PHONE_COMPACT)
+      motion.configure(centres, 91.7, 54, 348, {
+        selected: 0,
+        parameters: TAB_COMPACT_PHONE_MOTION,
+        heldGeometry: NATIVE_HELD_PHONE_COMPACT,
+      })
+      motion.down(49.5, 0, 0, 31)
+      let at = 0
+      motion.move(132.5, 31)
+      for (; at < 400; at += 16) motion.sample(at, false)
+      expect(motion.up(at)).toBe(1)
+      for (const end = at + 80; at < end; at += 16) motion.sample(at, false)
+      const before = motion.frame.centre
+      motion.redirect(committed)
+      motion.sample(at, false)
+      // No jump on the frame the redirect arrives.
+      expect(Math.abs(motion.frame.centre - before)).toBeLessThan(12)
+      for (const end = at + 2000; at < end; at += 16) motion.sample(at, false)
+      expect(motion.active).toBe(false)
+      expect(motion.selected).toBe(committed)
+      expect(motion.frame.centre).toBeCloseTo(centres[committed], 3)
+    })
+  }
+})
+
+const phoneCentres = [49.5, 132.5, 215.5, 298.5]
+function phoneBar(selected = 0) {
+  const motion = new TabMotion(TAB_COMPACT_PHONE_MOTION, NATIVE_HELD_PHONE_COMPACT)
+  motion.configure(phoneCentres, 91.7, 54, 348, {
+    selected,
+    parameters: TAB_COMPACT_PHONE_MOTION,
+    heldGeometry: NATIVE_HELD_PHONE_COMPACT,
+  })
+  return motion
+}
+
+it('a quick tap on another tab on the 390 pt phone bar lifts a lower lens without the held outline and shadow, gone once the pill arrives', () => {
+  const held = phoneBar()
+  held.down(49.5, 0, 0, 31)
+  for (let at = 0; at <= 800; at += 16) held.sample(at, false)
+  expect(held.optics().heldMix).toBeGreaterThan(0.9)
+  const motion = phoneBar()
+  motion.down(132.5, 1, 0, 31)
+  motion.sample(0, false)
+  motion.sample(32, false)
+  motion.up(40)
+  let peak = 0
+  let shadow = 0
+  let peakMix = 0
+  let liftedAfterArrival = false
+  for (let at = 48; at <= 900; at += 16) {
+    motion.sample(at, false)
+    peak = Math.max(peak, motion.frame.height)
+    peakMix = Math.max(peakMix, motion.lensMix)
+    shadow = Math.max(shadow, motion.optics().heldMix ?? 0)
+    if (Math.abs(motion.frame.centre - phoneCentres[1]) < 1 && at > 350 && motion.lensMix > 0.01)
+      liftedAfterArrival = true
+  }
+  expect(peakMix).toBeGreaterThan(0.9)
+  expect(peak).toBeLessThan(held.frame.height)
+  expect(peak).toBeGreaterThan(62)
+  expect(shadow).toBeLessThan(0.2)
+  expect(liftedAfterArrival).toBe(false)
+})
+
+it('keyboard and code-driven switches keep their own lens timing on the phone bar', () => {
+  const pressed = phoneBar()
+  pressed.down(132.5, 1, 0, 31)
+  pressed.up(40)
+  const coded = phoneBar()
+  coded.select(1, 0)
+  let pressedEnd = 0
+  let codedEnd = 0
+  for (let at = 16; at <= 1000; at += 16) {
+    pressed.sample(at, false)
+    coded.sample(at, false)
+    if (pressed.lensMix > 0.01) pressedEnd = at
+    if (coded.lensMix > 0.01) codedEnd = at
+  }
+  expect(codedEnd).toBeGreaterThan(pressedEnd + 100)
+})
+
+it('a held lens that travelled settles taller than one that never moved', () => {
+  const still = phoneBar()
+  still.down(49.5, 0, 0, 31)
+  const travelled = phoneBar()
+  travelled.down(215.5, 2, 0, 31)
+  for (let at = 0; at <= 900; at += 16) {
+    still.sample(at, false)
+    travelled.sample(at, false)
+  }
+  expect(travelled.frame.height).toBeGreaterThan(still.frame.height + 5)
+  // While a drag is moving the lens is not raised; it rises once the finger rests.
+  const dragged = phoneBar()
+  dragged.down(49.5, 0, 0, 31)
+  let at = 0
+  for (; at <= 300; at += 16) dragged.sample(at, false)
+  let moving = Infinity
+  for (let x = 49.5; x <= 290; x += 5, at += 16) {
+    dragged.move(x, 31)
+    dragged.sample(at, false)
+    moving = Math.min(moving, dragged.frame.height)
+  }
+  for (const end = at + 600; at < end; at += 16) dragged.sample(at, false)
+  expect(moving).toBeLessThan(still.frame.height)
+  expect(dragged.frame.height).toBeGreaterThan(still.frame.height + 5)
+})
+
+it('a second drag during an unfinished switch measures the boundary from the tab being switched to', () => {
+  for (const appRelease of [undefined, 1]) {
+    const motion = phoneBar()
+    motion.down(49.5, 0, 0, 31)
+    let at = 0
+    motion.move(132.5, 31)
+    for (; at < 400; at += 16) motion.sample(at, false)
+    expect(motion.up(at)).toBe(1)
+    for (const end = at + 150; at < end; at += 16) motion.sample(at, false)
+    // Still settling on tab 1; press it again and drag 2 pt past the first midpoint (91 pt).
+    motion.down(132.5, 1, at, 31)
+    motion.move(89, 31)
+    for (const end = at + 300; at < end; at += 16) motion.sample(at, false)
+    expect(motion.up(at, false, 1, appRelease)).toBe(1)
+    for (const end = at + 2000; at < end; at += 16) motion.sample(at, false)
+    expect(motion.selected).toBe(1)
+    expect(motion.frame.centre).toBeCloseTo(phoneCentres[1], 3)
+  }
+})
+
+it('a tap 1 pt inside the next tab keeps the selected tab on the 390 pt phone bar', () => {
+  const near = phoneBar()
+  near.down(92, 1, 0, 31)
+  for (let at = 0; at <= 260; at += 16) near.sample(at, false)
+  expect(near.up(260)).toBe(0)
+  const inside = phoneBar()
+  inside.down(132.5, 1, 0, 31)
+  inside.sample(16, false)
+  expect(inside.up(40)).toBe(1)
+})
+
+it('flashes the bar glow brighter on a tap than on a hold and fades it after the bar shrinks back', () => {
+  // iPhone 16e, dark bar away from the lens (3 runs each): a tap on another tab peaks at +15
+  // ~130 ms after touch and fades over ~0.4 s; a hold rises to +12 and stays while held.
+  const tapped = new TabMotion(TAB_INTERACTIVE_MOTION)
+  tapped.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  tapped.down(132.5, 1, 100)
+  tapped.sample(116, false)
+  tapped.up(180)
+  let tapPeak = 0
+  for (let at = 196; at <= 600; at += 16) {
+    tapped.sample(at, false)
+    tapPeak = Math.max(tapPeak, tapped.barScale().glow)
+  }
+
+  const held = new TabMotion(TAB_INTERACTIVE_MOTION)
+  held.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  held.down(49.5, 0, 100)
+  for (let at = 116; at <= 900; at += 16) held.sample(at, false)
+  const heldGlow = held.barScale().glow
+  expect(heldGlow).toBeGreaterThan(0.9)
+  expect(tapPeak).toBeGreaterThan(heldGlow * 1.1)
+
+  held.up(900)
+  let glowWhenShrunk = 0
+  for (let at = 916; at <= 1400; at += 16) {
+    held.sample(at, false)
+    const bar = held.barScale()
+    if (bar.scaleX < 1.002 && !glowWhenShrunk) glowWhenShrunk = bar.glow
+  }
+  expect(glowWhenShrunk).toBeGreaterThan(0.1)
+  held.sample(2000, false)
+  expect(held.barScale().glow).toBe(0)
+})
+
+it('keeps the bar glow within its tap flash, fades it out by the settle, and never flashes on a keyboard selection', () => {
+  // Native (iPhone 16e, 3 runs each): a 100-220 ms press on the selected tab brightens the bar
+  // like a short hold and fades it after release; a 40 ms tap does not reach it.
+  const tapped = new TabMotion(TAB_INTERACTIVE_MOTION)
+  tapped.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  tapped.down(49.5, 0, 100)
+  let peak = 0
+  for (let at = 116; at <= 200; at += 16) {
+    tapped.sample(at, false)
+    peak = Math.max(peak, tapped.barScale().glow)
+  }
+  tapped.up(200)
+  let lastBeforeSettle = 1
+  for (let at = 216; at <= 1200; at += 16) {
+    tapped.sample(at, false)
+    const glow = tapped.barScale().glow
+    peak = Math.max(peak, glow)
+    if (tapped.active) lastBeforeSettle = glow
+  }
+  expect(peak).toBeGreaterThan(0.3)
+  expect(peak).toBeLessThanOrEqual(1.3)
+  expect(lastBeforeSettle).toBeLessThan(0.01)
+
+  // Arrow keys, Home/End and assistive activation select without a press: no flash.
+  const keyed = new TabMotion(TAB_INTERACTIVE_MOTION)
+  keyed.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  keyed.select(2, 100)
+  let keyedPeak = 0
+  for (let at = 116; at <= 1200; at += 16) {
+    keyed.sample(at, false)
+    keyedPeak = Math.max(keyedPeak, keyed.barScale().glow)
+  }
+  expect(keyedPeak).toBe(0)
+
+  // A long frame gap still fades smoothly instead of jumping to the target.
+  const gapped = new TabMotion(TAB_INTERACTIVE_MOTION)
+  gapped.configure([49.5, 132.5, 215.5, 298.5], 91.7, 54, 348, { selected: 0 })
+  gapped.down(132.5, 1, 100)
+  gapped.sample(116, false)
+  gapped.up(180)
+  gapped.sample(196, false)
+  gapped.sample(330, false)
+  const afterGap = gapped.barScale().glow
+  expect(afterGap).toBeGreaterThan(0)
+  expect(afterGap).toBeLessThanOrEqual(1.3)
 })

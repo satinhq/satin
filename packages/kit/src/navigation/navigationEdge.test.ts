@@ -1,11 +1,21 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
 import { observeNavigationEdge } from './navigationEdge.ts'
+import { setProgrammaticScrollTop } from '../scroll/nativeScroll.ts'
 
 afterEach(() => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
+
+/** Dispatch a scroll event carrying its own frame time, as WebKit's scroll events do. */
+function scrollEventAt(scroller: HTMLElement, top: number, at: number) {
+  scroller.scrollTop = top
+  const event = new Event('scroll')
+  Object.defineProperty(event, 'timeStamp', { value: at })
+  scroller.dispatchEvent(event)
+}
 
 // Owner, Oct 17 (Music Library, light): once "Recently Added" pinned, the top of the screen
 // changed from the bar's faded edge to a strongly coloured blur that ran straight into the status
@@ -514,5 +524,294 @@ it('keeps exact handoff parity deep inside a scaled medium-detent sheet', () => 
   scrollTo(2020)
   expect(sections[3]!.header.hasAttribute('data-satin-section-header-pinned')).toBe(false)
   expect(sections[4]!.header.getAttribute('data-satin-section-header-pinned')).toBe('true')
+  release()
+})
+
+it('fades in at the large-title threshold even when resting hidden opacity is 1, clears at once on the way back, and respects reduced motion', () => {
+  document.body.innerHTML = `
+    <div id="host">
+      <div id="wide" data-satin-scroll-edge-layer="wide"></div>
+      <div id="finish" data-satin-scroll-edge-layer="finish"></div>
+      <div id="edge" data-satin-scroll-edge="true"></div>
+      <div id="cap" data-satin-scroll-edge-cap="true"></div>
+    </div>
+    <div id="scroller">
+      <div id="content" data-satin-scroll-content="true">
+        <h1 data-satin-scroll-title="true">Edge</h1>
+        <div id="body">Body</div>
+      </div>
+    </div>`
+  const edge = document.getElementById('edge')!
+  const scroller = document.getElementById('scroller')!
+  const body = document.getElementById('body')!
+  // Resting hidden edge has computed opacity 1 (hidden via visibility: hidden).
+  edge.style.opacity = '1'
+  vi.spyOn(edge, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+  vi.spyOn(edge, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 101))
+  vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844))
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, 153 - scroller.scrollTop, 390, 1200),
+  )
+
+  const edgeAnims: Array<{
+    frames: Keyframe[]
+    options: KeyframeAnimationOptions
+    anim: { cancel: ReturnType<typeof vi.fn>; onfinish?: () => void }
+  }> = []
+  edge.animate = vi.fn(
+    (frames: Keyframe[] | PropertyIndexedKeyframes | null, options?: number | KeyframeAnimationOptions) => {
+      const anim: { cancel: ReturnType<typeof vi.fn>; onfinish?: () => void } = { cancel: vi.fn() }
+      edgeAnims.push({
+        frames: Array.isArray(frames) ? frames : [],
+        options: typeof options === 'object' && options ? options : {},
+        anim,
+      })
+      return anim as unknown as Animation
+    },
+  )
+
+  const release = observeNavigationEdge(edge, scroller, false)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  expect(edgeAnims).toHaveLength(0)
+
+  // Before the 52 + 2 = 54 pt downward threshold, edge stays off.
+  // Every event lands in one frame, so no upward speed (and no lead) is inferred.
+  scrollEventAt(scroller, 53, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  expect(edgeAnims).toHaveLength(0)
+
+  // Crossing 54 pt triggers fade-in from opacity 0 -> 1 with backwards fill (no 1-frame flash).
+  scrollEventAt(scroller, 54, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  expect(edgeAnims).toHaveLength(1)
+  expect(edgeAnims[0]!.frames[0]?.opacity).toBe(0)
+  expect(edgeAnims[0]!.frames.at(-1)?.opacity).toBe(1)
+  expect(edgeAnims[0]!.options.fill).toBe('backwards')
+  edgeAnims[0]!.anim.onfinish?.()
+
+  // Inside the 2 pt hysteresis band (scrollTop = 53), edge remains visible.
+  // Every event lands in one frame, so no upward speed (and no lead) is inferred.
+  scrollEventAt(scroller, 53, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  expect(edgeAnims).toHaveLength(1)
+
+  // Returning to 52 pt hides the edge in the same update, without a fade.
+  scrollEventAt(scroller, 52, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  expect(edge.hasAttribute('data-satin-scroll-edge-fading')).toBe(false)
+  expect(edgeAnims).toHaveLength(1)
+
+  // Reduced motion toggles visibility immediately without WAAPI animations.
+  vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+  scrollEventAt(scroller, 60, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  expect(edgeAnims).toHaveLength(1)
+
+  // Programmatic scroll restoration lands collapsed/visible immediately without animating.
+  vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+  setProgrammaticScrollTop(scroller, 0)
+  scroller.dispatchEvent(new Event('scroll'))
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  expect(edgeAnims).toHaveLength(1)
+  setProgrammaticScrollTop(scroller, 200)
+  scroller.dispatchEvent(new Event('scroll'))
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  expect(edgeAnims).toHaveLength(1)
+  release()
+})
+
+it('clears the large-title edge early while scrolling up, by the distance two frames of motion cover', () => {
+  document.body.innerHTML = `
+    <div id="host"><div id="edge" data-satin-scroll-edge="true"></div></div>
+    <div id="scroller">
+      <div id="content" data-satin-scroll-content="true">
+        <h1 data-satin-scroll-title="true">Edge</h1>
+        <div id="body">Body</div>
+      </div>
+    </div>`
+  const edge = document.getElementById('edge')!
+  const scroller = document.getElementById('scroller')!
+  const body = document.getElementById('body')!
+  vi.spyOn(edge, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+  vi.spyOn(edge, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 101))
+  vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844))
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, 153 - scroller.scrollTop, 390, 1200),
+  )
+  edge.animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation)
+  vi.useFakeTimers()
+  const scrollAt = (top: number, at: number) => scrollEventAt(scroller, top, at)
+  const visible = () => edge.getAttribute('data-satin-scroll-edge-visible')
+  const release = observeNavigationEdge(edge, scroller, false)
+  scrollAt(90, 1000)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+  // Slow upward drag (about 0.06 pt/ms): the lead stays near 2 pt, so 56 keeps the edge.
+  scrollAt(58, 1500)
+  scrollAt(57, 1516)
+  scrollAt(56, 1532)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+  // 130 pt/s upward: about 2.2 pt of lead clears the edge at 54 pt, before it reaches 52.
+  scrollAt(90, 2000)
+  scrollAt(58.4, 2484)
+  scrollAt(56.2, 2501)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  scrollAt(54.0, 2518)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  // Stopping there settles without the lead: 54 pt is past the line, so the edge returns.
+  vi.advanceTimersByTime(150)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+  // Scrolling down never borrows a lead: the edge returns only at the 54 pt hysteresis line.
+  scrollAt(50, 3000)
+  scrollAt(53.9, 3016)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  scrollAt(54, 3032)
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+  // 300 pt/s upward (5 pt a frame): the edge clears once and does not come back on the way up,
+  // even while the offset is still past the 54 pt line.
+  scrollAt(90, 4000)
+  const changes: string[] = []
+  let last = visible()
+  for (let frame = 1, top = 76; top >= 36; frame += 1, top -= 5) {
+    scrollAt(top, 4500 + frame * 16.67)
+    if (visible() !== last) changes.push(`${top}:${visible()}`)
+    last = visible()
+  }
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toMatch(/:false$/)
+
+  // A fling caught at 65 pt inside its lead: the edge clears, then comes back once scrolling stops.
+  scrollAt(120, 6000)
+  scrollAt(100, 6400)
+  scrollAt(85, 6416.7)
+  scrollAt(65, 6433.3)
+  expect(visible()).toBe('false')
+  vi.advanceTimersByTime(150)
+  expect(visible()).toBe('true')
+
+  // 400 pt/s upward, the edge clears early; a 0.5 pt wobble back (no lead) does not bring it back.
+  scrollAt(120, 8000)
+  scrollAt(72, 8500)
+  scrollAt(65.3, 8516.7)
+  scrollAt(58.6, 8533.3)
+  expect(visible()).toBe('false')
+  scrollAt(59.1, 8550)
+  expect(visible()).toBe('false')
+  scrollAt(52.4, 8566.7)
+  expect(visible()).toBe('false')
+
+  // Torn down with a settle pending: nothing changes afterwards.
+  scrollAt(120, 9000)
+  scrollAt(100, 9400)
+  scrollAt(85, 9416.7)
+  scrollAt(65, 9433.3)
+  expect(visible()).toBe('false')
+  release()
+  vi.advanceTimersByTime(300)
+  expect(visible()).toBe('false')
+})
+
+it('clears data-satin-scroll-edge-fading when the fade-out animation is cancelled externally', () => {
+  // Inline-title geometry (content starts 4 pt below the edge), where the edge fades out.
+  document.body.innerHTML = `
+    <div id="host">
+      <div id="edge" data-satin-scroll-edge="true"></div>
+    </div>
+    <div id="scroller">
+      <div id="content" data-satin-scroll-content="true">
+        <h1 data-satin-scroll-title="true">Edge</h1>
+        <div id="body">Body</div>
+      </div>
+    </div>`
+  const edge = document.getElementById('edge')!
+  const scroller = document.getElementById('scroller')!
+  const body = document.getElementById('body')!
+  vi.spyOn(edge, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+  vi.spyOn(edge, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 101))
+  vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844))
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, 105 - scroller.scrollTop, 390, 1200),
+  )
+
+  const anims: Array<{
+    cancel: ReturnType<typeof vi.fn>
+    onfinish?: () => void
+    oncancel?: () => void
+  }> = []
+  edge.animate = vi.fn(() => {
+    const anim: {
+      cancel: ReturnType<typeof vi.fn>
+      onfinish?: () => void
+      oncancel?: () => void
+    } = { cancel: vi.fn() }
+    anims.push(anim)
+    return anim as unknown as Animation
+  })
+
+  const release = observeNavigationEdge(edge, scroller, false)
+  scroller.scrollTop = 80
+  scroller.dispatchEvent(new Event('scroll'))
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+  anims[0]!.onfinish?.()
+
+  scroller.scrollTop = 0
+  scroller.dispatchEvent(new Event('scroll'))
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('false')
+  expect(edge.getAttribute('data-satin-scroll-edge-fading')).toBe('true')
+
+  // External cancellation fires oncancel without onfinish; fading must not stick.
+  anims[1]!.oncancel?.()
+  expect(edge.hasAttribute('data-satin-scroll-edge-fading')).toBe(false)
+  release()
+})
+
+it('does not discard cached geometry or re-measure when non-first direct rows swap during scroll', async () => {
+  document.body.innerHTML = `
+    <div id="host">
+      <div id="edge" data-satin-scroll-edge="true"></div>
+    </div>
+    <div id="scroller">
+      <div id="content" data-satin-scroll-content="true">
+        <h1 data-satin-scroll-title="true">List</h1>
+        <div id="row-0">Row 0</div>
+        <div id="row-1">Row 1</div>
+      </div>
+    </div>`
+  const edge = document.getElementById('edge')!
+  const scroller = document.getElementById('scroller')!
+  const content = document.getElementById('content')!
+  const row0 = document.getElementById('row-0')!
+  const row1 = document.getElementById('row-1')!
+  vi.spyOn(edge, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+  const edgeRectSpy = vi
+    .spyOn(edge, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 390, 101))
+  const row0RectSpy = vi
+    .spyOn(row0, 'getBoundingClientRect')
+    .mockImplementation(() => new DOMRect(0, 153 - scroller.scrollTop, 390, 44))
+
+  const release = observeNavigationEdge(edge, scroller, false)
+  scroller.scrollTop = 80
+  scroller.dispatchEvent(new Event('scroll'))
+  expect(edge.getAttribute('data-satin-scroll-edge-visible')).toBe('true')
+
+  edgeRectSpy.mockClear()
+  row0RectSpy.mockClear()
+
+  // Swap non-first rows directly inside [data-satin-scroll-content] while scrolling.
+  row1.remove()
+  const row2 = document.createElement('div')
+  row2.textContent = 'Row 2'
+  content.append(row2)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  scroller.scrollTop = 120
+  scroller.dispatchEvent(new Event('scroll'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  expect(edgeRectSpy).toHaveBeenCalledTimes(0)
+  expect(row0RectSpy).toHaveBeenCalledTimes(0)
   release()
 })

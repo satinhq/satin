@@ -2,7 +2,7 @@ import geometryAttack from './tabGeometryAttack.json'
 import { TAB_MOTION_FIT, type TabMotionOptics } from './tabMotionFit.ts'
 import { TAB_BAR_LOCAL_CENTRES, tabSelectionCapsule } from './tabSelectionMaterial.ts'
 import { springStep } from './liquidMotion.ts'
-import { TabShapeResponse } from './tabShapeResponse.ts'
+import { TabShapeResponse, type TabShapeParameters } from './tabShapeResponse.ts'
 import { LensPress } from './lensPress.ts'
 import { releaseValue } from './tabRelease.ts'
 
@@ -22,6 +22,38 @@ export const TAB_INTERACTIVE_MOTION = Object.freeze({
   damping: 25.13,
   followSeconds: 0.08956192678895082,
 })
+// Calibrated 390 pt portrait phone four-tab bar (348 pt dock, 62 pt height).
+export const TAB_COMPACT_PHONE_MOTION = Object.freeze({
+  ...TAB_MOTION,
+  stiffness: 310,
+  damping: 30.5,
+  followSeconds: 0.056,
+})
+export const TAB_BAR_PRESS_SCALE = Object.freeze({
+  scaleX: 0.04,
+  scaleY: 0.042,
+  pullScaleX: 0.024,
+  pullScaleY: 0.012,
+  pullRangePt: 140,
+})
+/** The bar's press glow (iPhone 16e, 3 runs per case): a tap flashes it brighter than a hold
+ * (dark: +15 vs +12 at peak), peaking ~130 ms after touch, and it fades over ~0.4 s after a tap or
+ * a hold's release, slower than the bar shrinks back. Tapping the selected tab does not brighten it. */
+export const TAB_BAR_GLOW = Object.freeze({ tapGain: 1.3, riseSeconds: 0.05, fallSeconds: 0.2 })
+export function tabVerticalPull(y: number, centerY: number, halfHeight: number) {
+  const dy = y - centerY
+  const excess = Math.max(0, Math.abs(dy) - halfHeight)
+  return excess > 0 ? Math.sign(dy) * Math.tanh(excess / TAB_BAR_PRESS_SCALE.pullRangePt) : 0
+}
+export function tabBarScaleForPress(press: number, pullY: number) {
+  const p = clamp(press, 0, 1)
+  const pull = Math.abs(pullY)
+  return {
+    scaleX: 1 + (TAB_BAR_PRESS_SCALE.scaleX - TAB_BAR_PRESS_SCALE.pullScaleX * pull) * p,
+    scaleY: 1 + (TAB_BAR_PRESS_SCALE.scaleY + TAB_BAR_PRESS_SCALE.pullScaleY * pull) * p,
+    glow: p,
+  }
+}
 export type TabHeldGeometry = Readonly<{
   widthDelta: number
   height: number
@@ -29,6 +61,17 @@ export type TabHeldGeometry = Readonly<{
   edgeOverflow?: number
   /** Smallest presented pill height. The phone bars keep 44 pt; the iPad top bar rests at 36 pt. */
   minHeight?: number
+  /** Optional travel/brake shape response scoped to this measured bar geometry. */
+  shape?: TabShapeParameters
+  /** How far (pt) a released drag must pass the midpoint between two tabs before the tab
+   * farther from the selected one wins. Every boundary shifts away from the selected tab. */
+  releaseHysteresisPt?: number
+  /** A quick tap on another tab: how far the travelling lens rises (pt) and how long it stays
+   * up before fading (s). */
+  tap?: Readonly<{ lift: number; holdSeconds: number; fadeSeconds: number }>
+  /** Height (pt) a held lens settles to once it has travelled and come to rest under the finger
+   * (a press on another tab, or the end of a drag). A lens that never moved keeps `height`. */
+  travelledHeight?: number
 }>
 export type TabFrame = { centre: number; width: number; height: number }
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x))
@@ -80,6 +123,20 @@ export function nearestTab(x: number, centres: readonly number[] = TAB_BAR_LOCAL
   )
 }
 
+/** The tab a released drag at `x` selects. With hysteresis, the finger must travel
+ * `hysteresisPt` past a midpoint, measured away from the selected tab, to leave its side. */
+export function releaseTab(
+  x: number,
+  centres: readonly number[] = TAB_BAR_LOCAL_CENTRES,
+  selected = 0,
+  hysteresisPt = 0,
+) {
+  const home = centres[selected]
+  if (!hysteresisPt || home === undefined) return nearestTab(x, centres)
+  const towardHome = Math.sign(home - x) * Math.min(hysteresisPt, Math.abs(home - x))
+  return nearestTab(x + towardHome, centres)
+}
+
 export class TabMotion {
   private parameters: Readonly<Record<keyof typeof TAB_MOTION, number>>
   private heldGeometry?: TabHeldGeometry
@@ -95,6 +152,7 @@ export class TabMotion {
   private restHeight = 52
   private centerY = 31
   private dockWidth = 360
+  private dockHeight = 62
   /** Per-tab resting pill widths when items are sized by their labels (the iPad top bar). */
   private widths?: readonly number[]
   private configured = false
@@ -107,6 +165,7 @@ export class TabMotion {
     options?: {
       selected: number
       centerY?: number
+      dockHeight?: number
       parameters?: Readonly<Record<keyof typeof TAB_MOTION, number>>
       heldGeometry?: TabHeldGeometry
       widths?: readonly number[]
@@ -114,12 +173,14 @@ export class TabMotion {
   ) {
     const selected = clamp(Math.round(options?.selected ?? this.selected), 0, centres.length - 1)
     const centerY = options?.centerY ?? 31
+    const dockHeight = options?.dockHeight ?? centerY * 2
     const geometryChanged = !(
       this.centres.join(',') === centres.join(',') &&
       this.restWidth === width &&
       this.restHeight === height &&
       this.centerY === centerY &&
       this.dockWidth === dockWidth &&
+      this.dockHeight === dockHeight &&
       this.widths?.join(',') === options?.widths?.join(',')
     )
     const parameters = options ? (options.parameters ?? TAB_MOTION) : this.parameters
@@ -138,6 +199,7 @@ export class TabMotion {
     this.restHeight = height
     this.centerY = centerY
     this.dockWidth = dockWidth
+    this.dockHeight = dockHeight
     this.widths = options?.widths ? [...options.widths] : undefined
     if (!this.configured || (selected !== this.selected && selected !== this.transition?.target)) {
       this.reset(selected)
@@ -178,6 +240,14 @@ export class TabMotion {
   nearest(x: number) {
     return nearestTab(x, this.centres)
   }
+  /** The tab the last release or app selection committed; an unfinished switch is already the
+   * app's selection, while a press on another tab is not. */
+  private home = 0
+  private releaseAt(x: number) {
+    return releaseTab(x, this.centres, this.home, this.heldGeometry?.releaseHysteresisPt)
+  }
+  /** A selection the app committed while a released lens was still travelling elsewhere. */
+  private pendingRedirect?: number
   lensMix = 0
   private lensRelease = 0
   selected = 0
@@ -201,6 +271,7 @@ export class TabMotion {
   private pointer?: {
     startX: number
     x: number
+    y: number
     target: number
     down: number
     dragged: boolean
@@ -214,6 +285,9 @@ export class TabMotion {
     releasedAt: number
     releaseWidth?: number
     releaseOnly?: boolean
+    inPlacePop?: boolean
+    /** Started by a finger press on another tab (not a keyboard, assistive or code switch). */
+    pressed?: boolean
   }
   private release?: {
     at: number
@@ -227,6 +301,12 @@ export class TabMotion {
   private lensPress = new LensPress()
   private shape = new TabShapeResponse()
   private strain = 0
+  private pullY = 0
+  private barPress = 0
+  private glow = 0
+  private travelLift = 0
+  /** Rises while a finger holds the bar, so a quick tap never reaches it. */
+  private heldMix = 0
   private unshaped = this.rest(0)
   private baseFrame(): TabFrame {
     return { ...this.unshaped, centre: this.frame.centre }
@@ -241,8 +321,15 @@ export class TabMotion {
     this.velocity = { centre: 0, width: 0, height: 0 }
     this.shape.reset()
     this.strain = 0
+    this.pullY = 0
+    this.barPress = 0
+    this.glow = 0
+    this.travelLift = 0
+    this.heldMix = 0
     this.interruptedSize = undefined
     this.selected = clamp(Math.round(index), 0, this.centres.length - 1)
+    this.home = this.selected
+    this.pendingRedirect = undefined
     this.frame = this.rest(this.selected)
     this.unshaped = { ...this.frame }
     this.pointer = undefined
@@ -251,7 +338,7 @@ export class TabMotion {
     this.lastAt = 0
   }
 
-  down(x: number, target: number, now: number) {
+  down(x: number, target: number, now: number, y?: number) {
     this.retarget = undefined
     if (this.pointer) return false
     this.boundInterruptedSwitch(target)
@@ -266,11 +353,14 @@ export class TabMotion {
     this.unshaped = this.baseFrame()
     this.transition =
       target !== this.selected
-        ? { start: this.baseFrame(), target, at: now, releasedAt: now }
+        ? { start: this.baseFrame(), target, at: now, releasedAt: now, pressed: true }
         : undefined
+    this.travelLift = 0
+    this.heldMix = 0
     this.pointer = {
       startX: x,
       x,
+      y: y ?? this.centerY,
       target,
       down: now,
       dragged: false,
@@ -282,33 +372,40 @@ export class TabMotion {
     return true
   }
 
-  move(x: number) {
+  move(x: number, y?: number) {
     if (!this.pointer) return
     this.heldSettled = false
     this.pointer.x = x
+    if (y !== undefined) this.pointer.y = y
     this.pointer.dragged ||= Math.abs(x - this.pointer.startX) > 3
     if (this.pointer.dragged) this.interruptedSize = undefined
   }
 
+  /** With release hysteresis, every release (a tap too) resolves from where the finger lifts. */
+  private resolvesByPosition(dragged: boolean) {
+    return dragged || !!this.heldGeometry?.releaseHysteresisPt
+  }
   releaseTarget() {
     return this.pointer
-      ? this.pointer.dragged
-        ? this.nearest(this.pointer.x)
+      ? this.resolvesByPosition(this.pointer.dragged)
+        ? this.releaseAt(this.pointer.x)
         : this.pointer.target
       : undefined
   }
 
-  up(now: number, cancelled = false, committed = this.selected) {
+  /** `release`: the tab the app committed for a release resolved by position, if it computed one. */
+  up(now: number, cancelled = false, committed = this.selected, release?: number) {
     if (!this.pointer) return
     this.lensPress.up(now)
     this.heldSettled = false
     const pointer = this.pointer
     const target = cancelled
       ? committed
-      : pointer.dragged
-        ? this.nearest(pointer.x)
+      : this.resolvesByPosition(pointer.dragged)
+        ? (release ?? this.releaseAt(pointer.x))
         : pointer.target
     this.pointer = undefined
+    this.home = target
     // Native starts an unselected-tab press on DOWN. UP releases the same
     // trajectory; restarting its spring here loses both position and velocity.
     if (!cancelled && !pointer.dragged && this.transition?.target === target) {
@@ -319,9 +416,37 @@ export class TabMotion {
       if (this.transition.releaseOnly) this.beginRelease(now, false)
       return target
     }
+    // A quick tap on the already-selected tab still performs a brief clear-lens pop
+    // before settling back to the resting pill.
+    if (!cancelled && !pointer.dragged && target === this.selected && this.lensMix < 0.95) {
+      this.lensRelease = this.lensMix
+      this.transition = {
+        start: this.baseFrame(),
+        target,
+        at: pointer.down,
+        releasedAt: now,
+        releaseOnly: false,
+        inPlacePop: true,
+      }
+      this.active = true
+      return target
+    }
     this.select(target, now, true)
     this.beginRelease(now, true)
     return target
+  }
+
+  /** The app committed a different tab than the one this released gesture is heading to (a
+   * controlled parent refused or redirected it): continue from the presented position and
+   * velocity toward that tab. Returns false when no released transition is in flight. */
+  redirect(index: number) {
+    if (this.pointer || !this.transition) return false
+    const target = clamp(Math.round(index), 0, this.centres.length - 1)
+    this.home = target
+    // Let the released lens finish its trip: a slow app may still commit the released tab, and
+    // turning back now would make the pill change direction twice.
+    this.pendingRedirect = target === this.transition.target ? undefined : target
+    return true
   }
 
   private beginRelease(now: number, centre: boolean) {
@@ -336,6 +461,7 @@ export class TabMotion {
 
   select(target: number, now: number, releaseOnly = false) {
     target = clamp(Math.round(target), 0, this.centres.length - 1)
+    this.home = target
     this.boundInterruptedSwitch(target)
     this.retarget = undefined
     this.pointer = undefined
@@ -366,17 +492,37 @@ export class TabMotion {
     const previousCentre = this.unshaped.centre
     const dt = this.lastAt ? Math.max(0, (now - this.lastAt) / 1000) : 0
     this.lastAt = now
+    const targetPullY =
+      !reduced && this.pointer
+        ? tabVerticalPull(this.pointer.y, this.centerY, this.dockHeight / 2)
+        : 0
+    if (reduced || !this.active) {
+      this.pullY = 0
+      this.barPress = 0
+      this.glow = 0
+    } else if (dt > 0 && dt <= 0.1) {
+      this.pullY += (targetPullY - this.pullY) * (1 - Math.exp(-dt / 0.055))
+      if (Math.abs(this.pullY - targetPullY) < 0.0005) this.pullY = targetPullY
+    } else if (dt > 0.1) {
+      this.pullY = targetPullY
+    }
     if (this.pointer) {
       const p = this.pointer
       if (reduced) {
         this.lensMix = 0
-        this.frame = this.rest(p.dragged ? this.nearest(p.x) : this.selected)
+        this.barPress = 0
+        this.glow = 0
+        this.frame = this.rest(p.dragged ? this.releaseAt(p.x) : this.selected)
       } else {
         const press =
-          this.parameters === TAB_INTERACTIVE_MOTION && this.centres.length > 1
+          (this.parameters === TAB_INTERACTIVE_MOTION ||
+            this.parameters === TAB_COMPACT_PHONE_MOTION) &&
+          this.centres.length > 1
             ? nativeTabAttack(now - p.down)
             : smooth((now - p.down) / (0.23333333333333334 * 1000))
         this.lensMix = p.startLens + (1 - p.startLens) * press
+        this.barPress = Math.max(this.barPress * Math.exp(-dt / 0.08), press)
+        this.glow = Math.max(this.glow * Math.exp(-dt / TAB_BAR_GLOW.fallSeconds), press)
         const edgeShift =
           this.centres.length === 1
             ? 0
@@ -389,6 +535,20 @@ export class TabMotion {
         const delta = target - this.unshaped.centre
         const centre =
           this.unshaped.centre + delta * (1 - Math.exp(-dt / this.parameters.followSeconds))
+        if (dt > 0 && dt <= 0.1) this.heldMix += (1 - this.heldMix) * (1 - Math.exp(-dt / 0.15))
+        else if (dt > 0.1) this.heldMix = 1
+        // A lens that travelled grows taller once it comes to rest under the finger.
+        const travelled = p.dragged || !!this.transition
+        const resting = Math.abs(this.velocity.centre) < 120
+        const travelGoal = travelled && resting ? 1 : 0
+        if (dt > 0 && dt <= 0.1)
+          this.travelLift += (travelGoal - this.travelLift) * (1 - Math.exp(-dt / 0.07))
+        else if (dt > 0.1) this.travelLift = travelGoal
+        const heldHeight =
+          (this.heldGeometry?.height ?? 73) +
+          ((this.heldGeometry?.travelledHeight ?? this.heldGeometry?.height ?? 73) -
+            (this.heldGeometry?.height ?? 73)) *
+            this.travelLift
         this.frame = {
           centre,
           width:
@@ -396,10 +556,7 @@ export class TabMotion {
             (this.widthAtX(centre) + (this.heldGeometry?.widthDelta ?? 23) - p.start.width) * press,
           height:
             p.start.height +
-            ((this.centres.length === 1
-              ? this.restHeight + 21
-              : (this.heldGeometry?.height ?? 73)) -
-              p.start.height) *
+            ((this.centres.length === 1 ? this.restHeight + 21 : heldHeight) - p.start.height) *
               press,
         }
         if (!p.dragged && this.transition) {
@@ -416,12 +573,21 @@ export class TabMotion {
         }
       }
     } else if (this.transition) {
-      const { start, target, at, releasedAt, releaseWidth, releaseOnly } = this.transition
+      const { start, target, at, releasedAt, releaseWidth, releaseOnly, inPlacePop } =
+        this.transition
       const t = (now - at) / 1000
       const sinceRelease = (now - releasedAt) / 1000
+      const tap = this.transition.pressed && !inPlacePop ? this.heldGeometry?.tap : undefined
+      const holdEnd = inPlacePop
+        ? 0.16
+        : Math.max(tap?.holdSeconds ?? 0.23333333333333334, (releasedAt - at) / 1000)
       // Quick taps finish the measured DOWN expansion before relaxing. Seed
       // from the last submitted frame and derivative, never from a rest pose.
-      if (!this.release && !releaseOnly && t >= 0.23333333333333334) {
+      if (
+        !this.release &&
+        !releaseOnly &&
+        t >= (inPlacePop ? 0.18 : tap ? holdEnd : 0.23333333333333334)
+      ) {
         this.beginRelease(previousAt, false)
       }
       if (
@@ -430,29 +596,68 @@ export class TabMotion {
           sinceRelease >= this.parameters.settleSeconds &&
           (!this.retarget || (now - this.retarget.at) / 1000 >= this.parameters.settleSeconds))
       ) {
+        const redirect = this.pendingRedirect
         this.reset(target)
+        // The app settled on another tab meanwhile: slide there without lifting the lens.
+        if (redirect !== undefined && redirect !== target && !reduced) {
+          this.select(redirect, now, true)
+        } else if (redirect !== undefined && reduced) this.reset(redirect)
       } else {
         const end = this.rest(target)
         const travel = Math.abs(end.centre - start.centre)
         const progress = springStep(t, this.parameters.stiffness, this.parameters.damping)
         const release = smooth(sinceRelease / this.parameters.releaseSeconds)
-        // A quick tap also enters the lens while its selection morph travels.
-        this.lensMix =
-          target !== this.selected && !releaseOnly
-            ? (this.lensRelease +
-                (1 - this.lensRelease) * smooth(sinceRelease / 0.11666666666666667)) *
-              (1 - smooth((t - Math.max(0.23333333333333334, (releasedAt - at) / 1000)) / 0.3))
-            : this.lensRelease * (1 - smooth(sinceRelease / 0.11666666666666667))
+        // A quick tap also enters the lens while its selection morph travels (or pops in place).
+        const activePop = (target !== this.selected || inPlacePop) && !releaseOnly
+        const fadeDur = inPlacePop ? 0.22 : (tap?.fadeSeconds ?? 0.3)
+        this.lensMix = activePop
+          ? (this.lensRelease +
+              (1 - this.lensRelease) * smooth(sinceRelease / 0.11666666666666667)) *
+            (1 - smooth((t - holdEnd) / fadeDur))
+          : this.lensRelease * (1 - smooth(sinceRelease / 0.11666666666666667))
+        const targetBarPress = activePop
+          ? this.lensMix * (inPlacePop ? 0.18 : Math.min(0.5, 0.2 + travel / 600))
+          : 0
+        // Native: a touch tap on another tab flashes the bar; tapping the selected tab pulses its
+        // size but not its brightness, and a selection from the keyboard or code does neither.
+        const targetGlow =
+          activePop && !inPlacePop && this.transition.pressed
+            ? this.lensMix * TAB_BAR_GLOW.tapGain
+            : 0
+        if (dt > 0 && dt <= 0.1) {
+          this.barPress +=
+            (targetBarPress - this.barPress) * (1 - Math.exp(-dt / 0.085))
+          if (this.barPress < 0.001 && targetBarPress === 0) this.barPress = 0
+        } else {
+          this.barPress = targetBarPress
+        }
+        if (dt > 0) {
+          const glowSeconds =
+            targetGlow > this.glow ? TAB_BAR_GLOW.riseSeconds : TAB_BAR_GLOW.fallSeconds
+          this.glow += (targetGlow - this.glow) * (1 - Math.exp(-dt / glowSeconds))
+          if (this.glow < 0.001 && targetGlow === 0) this.glow = 0
+        }
+        // Reach zero over the last 150 ms before the transition settles and resets, never a cut.
+        this.glow = Math.min(
+          this.glow,
+          TAB_BAR_GLOW.tapGain *
+            clamp((this.parameters.settleSeconds - 0.02 - sinceRelease) / 0.15, 0, 1),
+        )
         const stretch = !releaseOnly && travel > 3 ? stretchAt(t) * Math.min(1, travel / 170) : 0
+        const popWidth = inPlacePop ? end.width + 15 * this.lensMix : 0
+        const popHeight = inPlacePop
+          ? this.restHeight + 16.5 * this.lensMix
+          : this.restHeight + (tap?.lift ?? 21) * this.lensMix
         this.frame = {
           centre: start.centre + (end.centre - start.centre) * progress,
           width: Math.max(
             start.width + (end.width - start.width) * release + stretch,
             end.width + ((releaseWidth ?? end.width) - end.width) * (1 - release),
+            popWidth,
           ),
           height: Math.max(
             start.height + (this.restHeight - start.height) * release,
-            this.restHeight + 21 * this.lensMix,
+            popHeight,
           ),
         }
         if (this.release) {
@@ -503,18 +708,23 @@ export class TabMotion {
       this.shape.reset()
       this.strain = 0
     } else {
-      this.strain = this.shape.sample(dt > 0 ? (this.frame.centre - previousCentre) / dt : 0, dt)
+      this.strain = this.shape.sample(
+        dt > 0 ? (this.frame.centre - previousCentre) / dt : 0,
+        dt,
+        this.heldGeometry?.shape,
+      )
       // While held, introduce strain with the press. Release carries the
       // presented dimensions and their velocity independently of material.
       const strain = this.strain * (this.release?.shapeGain ?? this.lensMix)
-      this.frame.width += strain
-      this.frame.height -= strain
+      const verticalStretch = Math.abs(this.pullY) * this.lensMix
+      this.frame.width += strain - 6 * verticalStretch
+      this.frame.height -= strain - 5 * verticalStretch
       this.strain = strain
     }
     this.frame.height =
       this.centres.length === 1
         ? clamp(this.frame.height, this.restHeight - 8, this.restHeight + 33)
-        : clamp(this.frame.height, this.heldGeometry?.minHeight ?? 44, 85)
+        : clamp(this.frame.height, this.heldGeometry?.minHeight ?? 44, 86)
     const restWidth = this.widthAtX(this.frame.centre)
     this.frame.width = clamp(this.frame.width, restWidth - 8, restWidth + 54)
     if (this.interruptedSize) {
@@ -539,15 +749,22 @@ export class TabMotion {
       Math.abs(this.velocity.centre) < 0.001 &&
       Math.abs(this.velocity.width) < 0.001 &&
       Math.abs(this.velocity.height) < 0.001 &&
-      Math.abs(this.strain) < 0.001
+      Math.abs(this.strain) < 0.001 &&
+      Math.abs(this.pullY - targetPullY) < 0.001
     return previousSelection === this.selected ? undefined : this.selected
+  }
+
+  barScale() {
+    if (!this.active || (this.barPress <= 0.001 && this.glow <= 0.001))
+      return { scaleX: 1, scaleY: 1, glow: 0 }
+    return { ...tabBarScaleForPress(this.barPress, this.pullY), glow: this.glow }
   }
 
   capsule() {
     return {
       ...tabSelectionCapsule(this.selected),
       centerX: this.frame.centre,
-      centerY: this.centerY,
+      centerY: this.centerY + this.pullY * 1.5,
       halfWidth: this.frame.width / 2,
       halfHeight: this.frame.height / 2,
       radius: this.frame.height / 2,
@@ -584,6 +801,8 @@ export class TabMotion {
       foregroundLabelScaleX: response(TAB_MOTION_FIT.foregroundLabelScaleX),
       foregroundLabelScaleY: response(TAB_MOTION_FIT.foregroundLabelScaleY),
       motionMix: clamp(Math.max(this.lensMix, press, stretch, speed, release), 0, 1),
+      // A held lens shows its outline and shadow; a quick tap's barely does.
+      heldMix: this.heldMix * this.lensMix,
       travelWarpPt:
         TAB_MOTION_FIT.signedTravelWarpPt *
         clamp(this.velocity.centre / scale.speedPtPerSecond, -1, 1),

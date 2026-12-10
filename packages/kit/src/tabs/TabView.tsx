@@ -43,7 +43,7 @@ import {
 import { tabBarChromeStyle, tabBarIdiom, tabBarLayout } from './tabBarLayout.ts'
 import type { TabBarMinimizeBehavior } from './tabMinimization.ts'
 import { TabBar, type TabBarItem } from '../glass/TabBar.tsx'
-import { TabBarAccessoryContext } from '../glass/tabBarModel.ts'
+import { TabBarAccessoryContext, TabBarSelectionSettleContext } from '../glass/tabBarModel.ts'
 import {
   TabActivityContext,
   TabRegistrationContext,
@@ -271,6 +271,7 @@ export function TabView<Id extends string = string>({
   const previousSettledRecord = useRef<PendingTabSwitch | null>(null)
   const previousExternalSync = useRef(externalSyncSeq)
   const pendingRef = useRef<PendingTabSwitch | null>(null)
+  const forcedSettledRef = useRef<PendingTabSwitch | null>(null)
   const lastRequested = () => pendingRef.current?.id ?? requested
 
   const clearPending = () => {
@@ -283,6 +284,7 @@ export function TabView<Id extends string = string>({
 
   const forceCommitPending = (record: PendingTabSwitch) => {
     if (pendingRef.current !== record) return
+    forcedSettledRef.current = record
     clearPending()
     flushSync(() => {
       setSettledRecord(record)
@@ -324,6 +326,11 @@ export function TabView<Id extends string = string>({
   // requestedChanged && !settledAdvanced and clears starvation/backstop timers while setInternal
   // still commits; an urgent controlled parent re-asserting the current selection is invisible
   // because requested does not change.
+  const [selectionSettleSeq, setSelectionSettleSeq] = useState(0)
+  const selectionSettle = useMemo(
+    () => ({ managed: true, seq: selectionSettleSeq }),
+    [selectionSettleSeq],
+  )
   useLayoutEffect(() => {
     const requestedChanged = previousRequested.current !== requested
     const settledAdvanced = previousSettledRecord.current !== settledRecord
@@ -333,9 +340,25 @@ export function TabView<Id extends string = string>({
     previousExternalSync.current = externalSyncSeq
 
     const newestSettled = pendingRef.current !== null && settledRecord === pendingRef.current
+    const forcedSettled =
+      forcedSettledRef.current !== null && settledRecord === forcedSettledRef.current
+    if (forcedSettled) forcedSettledRef.current = null
     const externalChange = externalSynced || (requestedChanged && !settledAdvanced)
+    // A controlled parent refused the switch (`requested` still equals `selected`): tell the glass
+    // to clear the pressed ink and return the lens. A forced commit (backstop or starvation
+    // promotion) clears pending before it renders, so it is recognised by its own record. A
+    // redirect to a third tab (`requested !== selected`) sends nothing; the lens moves straight
+    // there once that tab is presented.
+    if (
+      (newestSettled || forcedSettled) &&
+      settledRecord &&
+      requested === selected &&
+      requested !== settledRecord.id
+    ) {
+      setSelectionSettleSeq(seq => seq + 1)
+    }
     if (newestSettled || externalChange) clearPending()
-  }, [requested, settledRecord, externalSyncSeq])
+  }, [requested, settledRecord, externalSyncSeq, selected])
   useLayoutEffect(() => () => clearPending(), [])
   const [initialSelection] = useState(selected)
   const [visited, setVisited] = useState<readonly Id[]>([])
@@ -621,19 +644,21 @@ export function TabView<Id extends string = string>({
                 </div>
               )}
               {selected !== undefined && (!showSidebar || overlaySidebar) && (
-                <TabBarAccessoryContext value={bottomAccessory != null}>
-                  <TabBar
-                    inert={showSidebar && overlaySidebar}
-                    aria-hidden={(showSidebar && overlaySidebar) || undefined}
-                    style={showSidebar && overlaySidebar ? { visibility: 'hidden' } : undefined}
-                    items={barItems}
-                    selected={selected}
-                    onSelect={stableSelect}
-                    onShowSidebar={canShowSidebar ? () => changeSidebar(true) : undefined}
-                    trailingAction={trailingAction}
-                    minimizeBehavior={tabBarMinimizeBehavior}
-                  />
-                </TabBarAccessoryContext>
+                <TabBarSelectionSettleContext value={selectionSettle}>
+                  <TabBarAccessoryContext value={bottomAccessory != null}>
+                    <TabBar
+                      inert={showSidebar && overlaySidebar}
+                      aria-hidden={(showSidebar && overlaySidebar) || undefined}
+                      style={showSidebar && overlaySidebar ? { visibility: 'hidden' } : undefined}
+                      items={barItems}
+                      selected={selected}
+                      onSelect={stableSelect}
+                      onShowSidebar={canShowSidebar ? () => changeSidebar(true) : undefined}
+                      trailingAction={trailingAction}
+                      minimizeBehavior={tabBarMinimizeBehavior}
+                    />
+                  </TabBarAccessoryContext>
+                </TabBarSelectionSettleContext>
               )}
               {searchTab && (
                 // The minimized tab bar draws this circle and its magnifier as its own trailing

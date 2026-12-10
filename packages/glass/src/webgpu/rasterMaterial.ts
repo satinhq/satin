@@ -15,6 +15,7 @@ import { clearRestValues } from './restMaterial.ts'
 import { fieldInkUniforms } from './fieldInk.ts'
 import {
   barMaterialBounds,
+  barMaterialParts,
   sampleRectPixels,
   selectionPillBounds,
   selectionReadBounds,
@@ -131,6 +132,20 @@ export function materialScissor(layout: ResultLayout) {
     (fieldBounds as SampleRect | undefined) ?? [0, 0, sampleWidth, sampleHeight],
   )
   return (materialBounds ?? fieldBounds)?.map(value => value * resolution)
+}
+
+/** The bar kernel's scissor split per group of shape members that lie apart (outputBounds.ts,
+ * `barMaterialParts`), in device px of the sample targets; undefined when `materialScissor` is one
+ * rectangle. */
+export function materialScissorParts(layout: ResultLayout) {
+  const { spec, appearance, resolution, sampleWidth, sampleHeight } = layout
+  const fieldBounds = tabMaterialBounds(spec) ?? morphFieldSampleBounds(spec)
+  return barMaterialParts(
+    spec,
+    appearance,
+    resolution,
+    (fieldBounds as SampleRect | undefined) ?? [0, 0, sampleWidth, sampleHeight],
+  )?.map(part => part.map(value => value * resolution))
 }
 
 /** Whether the material draws a pressed member's highlight (a tint pass over one member). */
@@ -509,7 +524,7 @@ export function encodeTabSelection(
   )
   const base = selectionBaseUniforms(layout, targets.composed)
   let deferredPill: KernelDrawSpec | undefined
-  if (lensMix < 1) {
+  if (lensMix < 1 && selection.materialMix * (selection.restMix ?? 1) > 0) {
     const blur = selectionBlurUniforms(layout, targets.composed)
     passes.kernel(
       encoder,

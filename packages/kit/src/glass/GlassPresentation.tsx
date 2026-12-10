@@ -168,6 +168,8 @@ export type GlassPresentationConsumer = Readonly<{
     itemFrames?: readonly TabItemFrame[]
     searchProgress?: number
     minimizeBehavior?: TabBarMinimizeBehavior
+    managedTransitions?: boolean
+    selectionSettleSeq?: number
     items: readonly TabBarItem[]
     selected: string
     onSelect: (id: string) => void
@@ -401,6 +403,17 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     () => (intrinsicTabs ? intrinsicTabGeometry(dockWidth, tabCount) : undefined),
     [intrinsicTabs, dockWidth, tabCount],
   )
+  // Calibrated 390 pt portrait phone four-tab bar (348 pt dock, 62 pt height);
+  // other widths, tab counts and split search docks still need a native measurement.
+  const calibratedPhoneBar =
+    !calibratedMax &&
+    hasConsumerTabs &&
+    !compactTabs &&
+    !topFrames &&
+    !intrinsicGeometry &&
+    dockHeight === GLASS_DOCK_HEIGHT_PX &&
+    dockWidth === 348 &&
+    tabCount === 4
   const compactItemWidth = (dockWidth - 8 - 4 * (tabCount - 1)) / tabCount
   const tabBarCentres = useMemo(
     () =>
@@ -408,15 +421,21 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
         ? topFrames.map(frame => frame.x + frame.width / 2)
         : intrinsicGeometry
           ? intrinsicGeometry.centres
-          : calibratedMax || hasConsumerTabs
-            ? Array.from({ length: tabCount }, (_, index) =>
-                compactTabs
-                  ? 4 + compactItemWidth / 2 + (compactItemWidth + 4) * index
-                  : 10.5 + ((dockWidth - 20) / tabCount) * (index + 0.5),
+          : calibratedPhoneBar
+            ? Array.from(
+                { length: tabCount },
+                (_, index) => 8 + ((dockWidth - 16) / tabCount) * (index + 0.5),
               )
-            : undefined,
+            : calibratedMax || hasConsumerTabs
+              ? Array.from({ length: tabCount }, (_, index) =>
+                  compactTabs
+                    ? 4 + compactItemWidth / 2 + (compactItemWidth + 4) * index
+                    : 10.5 + ((dockWidth - 20) / tabCount) * (index + 0.5),
+                )
+              : undefined,
     [
       calibratedMax,
+      calibratedPhoneBar,
       hasConsumerTabs,
       dockWidth,
       tabCount,
@@ -427,7 +446,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     ],
   )
   const tabBarPillWidths = useMemo(() => topFrames?.map(frame => frame.width), [topFrames])
-  // Pinned 11f Pro Max geometry; other tab counts still need a native gate.
+  // Calibrated 398 pt / 4-tab geometry; other tab counts still need a native measurement.
   const tabBarPillWidth = topFrames
     ? topFrames[0].width
     : intrinsicGeometry
@@ -436,8 +455,11 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
         ? compactItemWidth
         : calibratedMax
           ? (dockWidth - 20) / tabCount + 13
-          : undefined
-  const tabBarPillHeight = compactTabs || topFrames ? 36 : calibratedMax ? 54 : undefined
+          : calibratedPhoneBar
+            ? 91.7
+            : undefined
+  const tabBarPillHeight =
+    compactTabs || topFrames ? 36 : calibratedMax || calibratedPhoneBar ? 54 : undefined
   const tabBarPillCenterY = compactTabs
     ? shortDockCenterY
     : topFrames
@@ -826,6 +848,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
         onTabActivated: index => {
           const started = performance.now()
           const tabs = consumerRef.current?.tabs
+          let accepted = false
           if (tabs?.items[index] && !tabs.items[index].disabled) {
             const button = dockFrameRef.current?.querySelector<HTMLButtonElement>(
               `[data-tab-index="${index}"]`,
@@ -834,8 +857,10 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
             // Do not wrap in flushSync: TabView.select() uses startTransition so mounting/activating
             // a heavy incoming tab yields between 60 fps tab-bar spring frames instead of stalling pointerup.
             tabs.onSelect(tabs.items[index].id)
+            accepted = true
           }
           recordMotionEventCost('tab-activation', started, performance.now())
+          return accepted ? (tabs?.managedTransitions ? true : false) : false
         },
 
         onTabSelected: index =>
@@ -972,10 +997,16 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     synchronizeGeometry()
   }, [synchronizeGeometry])
 
+  const selectionSettleSeq = consumer?.tabs?.selectionSettleSeq ?? 0
   useEffect(
     () => runtimeRef.current?.setTabSelection(tabBarVisible ? selectedTab : undefined),
     [selectedTab, tabBarVisible],
   )
+  useEffect(() => {
+    if (selectionSettleSeq > 0)
+      runtimeRef.current?.setTabSelection(tabBarVisible ? selectedTab : undefined, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionSettleSeq])
 
   // TabView's option is the only switch; the runtime's minimization controller applies it, and
   // restores a compact bar when the option stops allowing minimization.
@@ -1311,8 +1342,11 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                       ? {
                           // Keep the measured phone row offset. Centre other short rows.
                           top: shortPadDock ? (dockHeight - 36) / 2 : undefined,
-                          left: intrinsicTabs ? 8 : compactTabs ? 4 : undefined,
-                          width: dockWidth - (intrinsicTabs ? 16 : compactTabs ? 8 : 20),
+                          left:
+                            intrinsicTabs || calibratedPhoneBar ? 8 : compactTabs ? 4 : undefined,
+                          width:
+                            dockWidth -
+                            (intrinsicTabs || calibratedPhoneBar ? 16 : compactTabs ? 8 : 20),
                           gap: compactTabs ? 4 : undefined,
                           gridTemplateColumns: `repeat(${tabCount}, minmax(0, 1fr))`,
                         }
@@ -1333,8 +1367,10 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                   )
                   if (!button || button.disabled) return
                   const index = Number(button.dataset.tabIndex)
-                  const x = event.clientX - dockFrameRef.current!.getBoundingClientRect().left
-                  if (!runtimeRef.current?.tabPointerDown(x, index)) return
+                  const rect = dockFrameRef.current!.getBoundingClientRect()
+                  const x = event.clientX - rect.left
+                  const y = event.clientY - rect.top
+                  if (!runtimeRef.current?.tabPointerDown(x, index, y)) return
                   tabPointer.current = event.pointerId
                   tabContactPointer.current = event.pointerId
                   ownPhysicalContact(document, tabContactOwner.current, Infinity, {
@@ -1344,8 +1380,10 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                 }}
                 onPointerMove={event => {
                   if (tabPointer.current !== event.pointerId) return
+                  const rect = dockFrameRef.current!.getBoundingClientRect()
                   runtimeRef.current?.tabPointerMove(
-                    event.clientX - dockFrameRef.current!.getBoundingClientRect().left,
+                    event.clientX - rect.left,
+                    event.clientY - rect.top,
                   )
                 }}
                 onPointerUp={event => {
@@ -1356,8 +1394,10 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                     tabContactPointer.current = undefined
                   }
                   if (tabPointer.current !== event.pointerId) return
+                  const rect = dockFrameRef.current!.getBoundingClientRect()
                   runtimeRef.current?.tabPointerMove(
-                    event.clientX - dockFrameRef.current!.getBoundingClientRect().left,
+                    event.clientX - rect.left,
+                    event.clientY - rect.top,
                   )
                   runtimeRef.current?.tabPointerUp()
                   tabPointer.current = undefined
@@ -1439,6 +1479,9 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                     onClick={event => {
                       focusFromFramework(event.currentTarget, { preventScroll: true })
                       if (runtimeRef.current) {
+                        // Pointer taps suppress their paired trailing synthetic click via
+                        // ownPhysicalContact; clicks that reach here are keyboard, assistive,
+                        // or non-pointer activations and should always run.
                         runtimeRef.current.selectTabAnimated(index)
                         return
                       }

@@ -1557,7 +1557,8 @@ function createBackgroundYield(options: {
       return 'minimize'
     }
     if (runtime.isSceneInMotion?.()) return 'motion'
-    if (runtime.lastContactAt > startedWall) return 'touch'
+    // A touch alone leaves a large title's recapture running (see cancelBackgroundYield).
+    if (runtime.lastContactAt > startedWall && reason !== 'large-title-idle') return 'touch'
     if (runtime.lastScrollAt > startedWall) return 'scroll'
     for (const plane of planes) {
       const snap = snapScroll.get(plane.id)

@@ -609,6 +609,34 @@ describe('chunked background yielding', () => {
     expect(hoisted.yieldsPerRaster).toEqual([7])
   })
 
+  it('keeps a large-title recapture running through a touch so the next scroll starts from fresh pixels, while a scroll still cancels it', async () => {
+    const { runtime, initialEntry, posted } = makeRuntime()
+    const run = prepareSources(runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    expect(hoisted.tileCalls).toHaveLength(1)
+    // A finger lands mid-capture: the capture keeps going and commits.
+    runtime.lastContactAt = performance.now() + 1
+    runtime.cancelBackgroundYield('touch')
+    while (flushOneFrame()) await drainMicrotasks()
+    await run
+    expect(runtime.planeCanvases.get('plane-1')).not.toBe(initialEntry)
+    expect(posted.some(r => (r as { type?: string }).type === 'source-images')).toBe(true)
+
+    // A scroll during the next one cancels it as before.
+    hoisted.tileCalls.length = 0
+    const second = makeRuntime()
+    const scrolled = prepareSources(second.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    second.runtime.lastScrollAt = performance.now() + 1
+    second.runtime.cancelBackgroundYield('scroll')
+    await scrolled
+    expect(second.runtime.planeCanvases.get('plane-1')).toBe(second.initialEntry)
+  })
+
   it('aborts immediately on touch or hide without touching worker-mode live canvas', async () => {
     const origGetContext = HTMLCanvasElement.prototype.getContext
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
@@ -730,6 +758,7 @@ describe('chunked background yielding', () => {
       reason => PREPARE_POLICY[reason].urgency === 'background',
     )
     expect(yieldingReasons).toEqual([
+      'large-title-idle',
       'window-grow',
       'post-minimize',
       'post-pad-search',

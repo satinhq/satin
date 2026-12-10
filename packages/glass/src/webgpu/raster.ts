@@ -57,6 +57,7 @@ import {
   intersectRects,
   LIFT_OVERLAY_HOLD_MS,
   materialScissor,
+  materialScissorParts,
   resultSampleOrigin,
   usesAreaMips,
   usesBarKernel,
@@ -65,6 +66,7 @@ import {
 } from './rasterMaterial.ts'
 import {
   barMaterialBounds,
+  disjointRects,
   presentedMaterialBounds,
   resultBounds,
   sampleRectPixels,
@@ -126,6 +128,10 @@ type DirectMaterial = {
   /** The bar kernel's frame (the sample rectangle) and scissor, in result pixels. */
   frame: readonly [number, number, number, number]
   scissor?: readonly number[]
+  /** The bar kernel's scissor split per group of shape members that lie apart (result pixels,
+   * disjoint, each inside `scissor`): the kernel is drawn once per part instead of once over the
+   * gap between them. */
+  parts?: readonly (readonly number[])[]
   /** The tab bar's selection pill, drawn after the material (`frame` in result pixels as well). */
   pill?: KernelDrawSpec
   /** The inputs the draws read and what each held when they were encoded (FrameGraph keys). */
@@ -329,6 +335,9 @@ export class WebGPURaster {
       }
       this.onRestore()
     })
+  }
+  get appearance(): RasterSetup['appearance'] | undefined {
+    return this.setup?.appearance
   }
   /** Update retained chrome material before unsuspending its first resume frame. */
   setAppearance(appearance: RasterSetup['appearance']) {
@@ -1055,8 +1064,10 @@ export class WebGPURaster {
       uniform,
     )
     this.stats.presentAttachmentPixels += size[0] * size[1]
-    const shaded = clampScissor(draws[0].scissor ?? [0, 0, ...size], size[0], size[1])
-    this.stats.presentPixels += shaded[2] * shaded[3]
+    for (const draw of draws) {
+      const shaded = clampScissor(draw.scissor ?? [0, 0, ...size], size[0], size[1])
+      this.stats.presentPixels += shaded[2] * shaded[3]
+    }
     this.passes.drawPass(
       encoder,
       {
@@ -1258,6 +1269,8 @@ export class WebGPURaster {
         ],
       },
       pass => {
+        // One attachment per surface in this pass, however many draws (parts, pill) it makes.
+        const attached = new Set<WebGPURaster>()
         for (const { raster, draw } of draws) {
           const rect: [number, number, number, number] = draw.scissor
             ? clampScissor(draw.scissor, size[0], size[1])
@@ -1266,7 +1279,8 @@ export class WebGPURaster {
           pass.setPipeline(draw.pipeline)
           pass.setBindGroup(0, draw.group)
           pass.draw(draw.vertices)
-          raster.stats.presentAttachmentPixels += size[0] * size[1]
+          if (!attached.has(raster)) raster.stats.presentAttachmentPixels += size[0] * size[1]
+          attached.add(raster)
           raster.stats.presentPixels += rect[2] * rect[3]
           raster.passes.draws++
         }
@@ -2298,6 +2312,23 @@ export class WebGPURaster {
         )
       : undefined
     const pill = selection?.pill
+    const clipped = [inResult, presented, bounds].reduce(
+      (rect, next) => intersectRects(rect, snapRect(next)),
+      snapRect(frame),
+    )
+    // Snapped outward to whole pixels, two parts can share a column: those are merged again. The
+    // canvas draw still moves each part by the fractional present origin and rounds its scissor
+    // outward, so two parts that touch can both draw one column; the kernel's output is exactly
+    // zero there (outside every member's support), so blending it twice changes nothing.
+    const parts = disjointRects(
+      (materialScissorParts(layout) ?? []).flatMap(part => {
+        const rect = intersectRects(
+          snapRect([part[0]! + x, part[1]! + y, part[2]!, part[3]!]),
+          clipped,
+        )
+        return rect && rect[2]! > 0 && rect[3]! > 0 ? [rect] : []
+      }),
+    )
     const inputs: (readonly [Target, string])[] = directInputKeys
       ? [...directInputKeys]
       : [[targets.pyramid, this.captureKey]]
@@ -2308,10 +2339,8 @@ export class WebGPURaster {
       textures,
       sampleRect,
       frame,
-      scissor: [inResult, presented, bounds].reduce(
-        (rect, next) => intersectRects(rect, snapRect(next)),
-        snapRect(frame),
-      ),
+      scissor: clipped,
+      ...(parts.length > 1 ? { parts } : {}),
       pill: pill && { ...pill, scissor: intersectRects(snapRect(pill.scissor), bounds) },
       inputs,
     }
@@ -2348,12 +2377,10 @@ export class WebGPURaster {
       __occluderParams: [1 - uniform[4]!, uniform[5]!, 0, 0],
       __occluderShape: [uniform[8]!, uniform[9]!, uniform[10]!, uniform[11]!],
     }
-    const draws: PassDraw[] = [
-      {
-        ...this.passes.kernelDraw('bar', bar, textures, true, true, canvas),
-        scissor: intersectRects(direct.scissor && moved(direct.scissor), clip),
-      },
-    ]
+    const kernel = this.passes.kernelDraw('bar', bar, textures, true, true, canvas)
+    const draws: PassDraw[] = direct.parts
+      ? direct.parts.map(part => ({ ...kernel, scissor: intersectRects(moved(part), clip) }))
+      : [{ ...kernel, scissor: intersectRects(direct.scissor && moved(direct.scissor), clip) }]
     const pill = direct.pill
     if (pill) {
       const movedPill = moved(pill.values.__pixelFrame as readonly number[])

@@ -145,13 +145,16 @@ vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
     navigationRoutes = 2
     spec = {}
-    install(setup: { spec: Record<string, unknown> }) {
+    appearance: string | undefined
+    install(setup: { appearance?: string; spec: Record<string, unknown> }) {
+      this.appearance = setup.appearance
       this.spec = setup.spec
     }
     updateSpec(spec: Record<string, unknown>) {
       this.spec = spec
     }
     setAppearance(appearance: string) {
+      this.appearance = appearance
       if (state.material) state.material.wanted = appearance
     }
     encodeResult(encoder: { commands?: Array<() => void> }) {
@@ -718,4 +721,275 @@ it('a release keeps its order behind an interaction of the same region still que
   await flush()
   expect(reply(next)).toBeDefined()
   expect(state.interactions.at(-1)).toBe('now releasing')
+})
+
+it('refreshes resting dock shape and tint when a chrome region track ends', async () => {
+  const before = {
+    shape: { first: { centerX: 174, centerY: 31, halfWidth: 174, halfHeight: 31, radius: 31 } },
+    tint: [0.1, 0.2, 0.3, 0.2] as const,
+    tabSelection: { capsule: { centerX: 50 } },
+  }
+  const settled = {
+    shape: { first: { centerX: 174, centerY: 31, halfWidth: 174, halfHeight: 28, radius: 28 } },
+    tint: [0.2, 0.4, 0.9, 0.25] as const,
+    tabSelection: { capsule: { centerX: 50 } },
+  }
+  await send({
+    type: 'source',
+    setup: { appearance: 'dark', spec: before, width: 348, height: 62, resolution: 1 },
+    front: {},
+    rear: {},
+    glyphs: {},
+    settle: false,
+    sentAt: 0,
+  })
+  await send({
+    type: 'tab-config',
+    selected: 0,
+    centres: [49.5, 132.5, 215.5, 298.5],
+    width: 91.7,
+    height: 54,
+    dockWidth: 348,
+    dockHeight: 62,
+    sharedLift: true,
+  })
+  const at = performance.timeOrigin + performance.now()
+  await send({
+    type: 'region-track',
+    track: { id: 'chrome', epoch: at, duration: 100, specs: [before, settled] },
+  })
+  vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + 120)
+  frame!()
+  // Pressing after the track ends must scale from the post-track settled halfHeight (28), not 31,
+  // and compose the press glow over the post-track blue tint rather than replacing it.
+  await send({ type: 'tab-input', event: 'down', index: 0, x: 49.5, at: at + 120 })
+  vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + 420)
+  frame!()
+  const report = (await send({ type: 'report' })).value as unknown as {
+    interactive: {
+      tab: {
+        spec: {
+          shape: { first: { halfHeight: number } }
+          tint: readonly [number, number, number, number]
+        }
+      }
+    }
+  }
+  // Scales up from the post-track settled halfHeight (28), never snapping back to the pre-track 31.
+  expect(report.interactive.tab.spec.shape.first.halfHeight).toBeGreaterThan(28)
+  expect(report.interactive.tab.spec.shape.first.halfHeight).toBeLessThan(31)
+  expect(report.interactive.tab.spec.tint[2]).toBeGreaterThan(report.interactive.tab.spec.tint[0])
+  expect(report.interactive.tab.spec.tint[3]).toBeGreaterThan(0.25)
+  vi.restoreAllMocks()
+})
+
+it('uses live appearance for press glow after an appearance change without reinstall and emits tab-lens-lifted edges', async () => {
+  const baseSpec = {
+    shape: { first: { centerX: 174, centerY: 31, halfWidth: 174, halfHeight: 31, radius: 31 } },
+    tabSelection: { capsule: { centerX: 50 } },
+  }
+  await send({
+    type: 'source',
+    setup: { appearance: 'light', spec: baseSpec, width: 348, height: 62, resolution: 1 },
+    front: {},
+    rear: {},
+    glyphs: {},
+    settle: false,
+    sentAt: 0,
+  })
+  await send({
+    type: 'tab-config',
+    selected: 0,
+    centres: [49.5, 132.5, 215.5, 298.5],
+    width: 91.7,
+    height: 54,
+    dockWidth: 348,
+    dockHeight: 62,
+    sharedLift: true,
+  })
+  const readTintAlpha = async () =>
+    (
+      (await send({ type: 'report' })).value as unknown as {
+        interactive: { tab: { spec: { tint?: readonly [number, number, number, number] } } }
+      }
+    ).interactive.tab.spec.tint?.[3] ?? 0
+  const liftedEvents = () =>
+    posted
+      .map(m => (m as unknown as { glassEvent?: { type: string; lifted?: boolean } }).glassEvent)
+      .filter(e => e?.type === 'tab-lens-lifted')
+      .map(e => e!.lifted)
+
+  // Measure press glow in light appearance first.
+  const t0 = performance.timeOrigin + performance.now()
+  await send({ type: 'tab-input', event: 'down', index: 0, x: 49.5, at: t0 })
+  // Right at down (t=0), lens has not lifted yet: no tab-lens-lifted:true event yet.
+  vi.spyOn(performance, 'now').mockReturnValue(t0 - performance.timeOrigin)
+  frame!()
+  expect(liftedEvents()).toEqual([])
+  vi.spyOn(performance, 'now').mockReturnValue(t0 - performance.timeOrigin + 300)
+  frame!()
+  const lightGlowAlpha = await readTintAlpha()
+  expect(lightGlowAlpha).toBeGreaterThan(0)
+  expect(liftedEvents()).toEqual([true])
+  // Subsequent held frames do not re-emit tab-lens-lifted.
+  vi.spyOn(performance, 'now').mockReturnValue(t0 - performance.timeOrigin + 350)
+  frame!()
+  expect(liftedEvents()).toEqual([true])
+  // Release and settle emits lifted:false once.
+  await send({ type: 'tab-input', event: 'up', index: 0, x: 49.5, at: t0 + 350 })
+  vi.spyOn(performance, 'now').mockReturnValue(t0 - performance.timeOrigin + 1200)
+  frame!()
+  expect(liftedEvents()).toEqual([true, false])
+
+  // Switch to dark without reinstalling source (as delayed glass appearance does):
+  // the press glow follows the new appearance. A light bar is already near white, so native lifts
+  // it most of the way there; a dark bar takes a much smaller white veil.
+  await send({
+    type: 'canonical',
+    request: { type: 'appearance', value: 'dark', reducedMotion: false },
+  })
+  await send({ type: 'tab-input', event: 'down', index: 0, x: 49.5, at: t0 + 1300 })
+  vi.spyOn(performance, 'now').mockReturnValue(t0 - performance.timeOrigin + 1600)
+  frame!()
+  const darkGlowAlpha = await readTintAlpha()
+  expect(darkGlowAlpha).toBeGreaterThan(0)
+  expect(darkGlowAlpha).toBeLessThan(lightGlowAlpha)
+  vi.restoreAllMocks()
+})
+
+it('does not overwrite a minimized dock circle when presentTabSelection runs', async () => {
+  const miniSpec = {
+    shape: {
+      first: { centerX: 27, centerY: 31, halfWidth: 27, halfHeight: 27, radius: 27 },
+      members: [
+        { centerX: 27, centerY: 31, halfWidth: 27, halfHeight: 27, radius: 27 },
+        { centerX: 321, centerY: 31, halfWidth: 27, halfHeight: 27, radius: 27 },
+      ],
+    },
+    tint: [1, 1, 1, 0.12] as const,
+    tabSelection: { capsule: { centerX: 50 } },
+  }
+  await send({
+    type: 'source',
+    setup: { appearance: 'dark', spec: miniSpec, width: 348, height: 62, resolution: 1 },
+    front: {},
+    rear: {},
+    glyphs: {},
+    settle: false,
+    sentAt: 0,
+  })
+  await send({
+    type: 'tab-config',
+    selected: 0,
+    centres: [49.5, 132.5, 215.5, 298.5],
+    width: 91.7,
+    height: 54,
+    dockWidth: 348,
+    dockHeight: 62,
+    sharedLift: true,
+  })
+  const at = performance.timeOrigin + performance.now()
+  await send({ type: 'tab-input', event: 'down', index: 0, x: 49.5, at })
+  vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + 300)
+  frame!()
+  const report = (await send({ type: 'report' })).value as unknown as {
+    interactive: {
+      tab: {
+        spec: {
+          shape: { first: { halfWidth: number; halfHeight: number } }
+          tint: readonly [number, number, number, number]
+        }
+      }
+    }
+  }
+  expect(report.interactive.tab.spec.shape.first.halfWidth).toBe(27)
+  expect(report.interactive.tab.spec.shape.first.halfHeight).toBe(27)
+  expect(report.interactive.tab.spec.tint).toEqual([1, 1, 1, 0.12])
+  vi.restoreAllMocks()
+})
+
+it('composes press glow over existing dock tint without replacing the tint hue', async () => {
+  const { composePressGlowTint } = await import('../../../../glass/dist/webgpu/interactionProfiles.js')
+  expect(composePressGlowTint(undefined, 0)).toBeUndefined()
+  expect(composePressGlowTint(undefined, 0.068)).toEqual([1, 1, 1, 0.068])
+  const blue = [0, 0.48, 1, 0.25] as const
+  const composed = composePressGlowTint(blue, 0.068)!
+  expect(composed[3]).toBeCloseTo(0.068 + 0.25 * (1 - 0.068), 6)
+  expect(composed[2]).toBeGreaterThan(composed[1])
+  expect(composed[1]).toBeGreaterThan(composed[0])
+  expect(composed[0]).toBeGreaterThan(0)
+})
+
+it.each([
+  [true, 50],
+  [false, 250],
+])(
+  'a reset during travel moves the lens to the committed tab only when it follows the app selection (follow=%s)',
+  async (follow, settledCentre) => {
+    await send({
+      type: 'source',
+      setup: {
+        appearance: 'light',
+        spec: { tabSelection: {} },
+        width: 400,
+        height: 100,
+        resolution: 1,
+      },
+      front: {},
+      rear: {},
+      glyphs: {},
+      settle: false,
+      sentAt: 0,
+    })
+    await send(tabConfig(0))
+    const at = performance.timeOrigin + performance.now()
+    await send({ type: 'tab-input', event: 'select', index: 2, at })
+    vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + 100)
+    frame!()
+    // The app kept tab 0 (follow) or has not committed yet (no follow) while the lens travels.
+    await send({ type: 'tab-input', event: 'reset', index: 0, x: 0, at: at + 100, follow })
+    for (let elapsed = 116; elapsed <= 2500; elapsed += 16) {
+      vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + elapsed)
+      frame?.()
+    }
+    vi.restoreAllMocks()
+    expect(await capsuleCentre()).toBeCloseTo(settledCentre, 0)
+  },
+)
+
+it('a late commit of the released tab cancels a redirect the lens was holding', async () => {
+  await send({
+    type: 'source',
+    setup: {
+      appearance: 'light',
+      spec: { tabSelection: {} },
+      width: 400,
+      height: 100,
+      resolution: 1,
+    },
+    front: {},
+    rear: {},
+    glyphs: {},
+    settle: false,
+    sentAt: 0,
+  })
+  await send(tabConfig(0))
+  const at = performance.timeOrigin + performance.now()
+  await send({ type: 'tab-input', event: 'select', index: 2, at })
+  vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + 100)
+  frame!()
+  // Looks refused at first (a slow parent), then the parent commits tab 2 after all.
+  await send({ type: 'tab-input', event: 'reset', index: 0, x: 0, at: at + 100, follow: true })
+  let lowest = Infinity
+  for (let elapsed = 116; elapsed <= 2500; elapsed += 16) {
+    if (elapsed === 308)
+      await send({ type: 'tab-input', event: 'reset', index: 2, x: 0, at: at + 300, follow: true })
+    vi.spyOn(performance, 'now').mockReturnValue(at - performance.timeOrigin + elapsed)
+    frame?.()
+    if (elapsed > 308) lowest = Math.min(lowest, await capsuleCentre())
+  }
+  vi.restoreAllMocks()
+  expect(await capsuleCentre()).toBeCloseTo(250, 0)
+  // It never turned back toward tab 0.
+  expect(lowest).toBeGreaterThan(150)
 })

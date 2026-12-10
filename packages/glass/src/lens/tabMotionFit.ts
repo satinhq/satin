@@ -60,4 +60,7 @@ export type TabMotionOptics = Readonly<{
   foregroundLabelScaleY: number
   motionMix: number
   travelWarpPt: number
+  /** How long the finger has held the lens (0 for a quick tap, 1 once held), times the lens
+   * amount; scales the tab bar lens's outline and exterior shadow. */
+  heldMix?: number
 }>

@@ -101,6 +101,24 @@ it('excludes the searchable large title from its field backdrop', () => {
   expect(layout.nodes.some(node => node.sourceElement?.startsWith('h1'))).toBe(false)
 })
 
+it('excludes collapsed large titles from the glass backdrop mirror while keeping expanded ones', () => {
+  const host = document.createElement('div')
+  const title = document.createElement('h1')
+  title.setAttribute('data-satin-scroll-title', 'true')
+  title.textContent = 'Long Navigation Title'
+  host.append(title)
+  document.body.append(host)
+  host.getBoundingClientRect = () => new DOMRect(0, 0, 390, 844)
+  title.getBoundingClientRect = () => new DOMRect(20, 40, 340, 41)
+
+  const expanded = measureMirrorLayout(host, 'root')!
+  expect(expanded.nodes.some(node => node.sourceElement?.startsWith('h1'))).toBe(true)
+
+  title.setAttribute('data-satin-large-title-collapsed', 'true')
+  const collapsed = measureMirrorLayout(host, 'root')!
+  expect(collapsed.nodes.some(node => node.sourceElement?.startsWith('h1'))).toBe(false)
+})
+
 it('keeps a long-list capture bounded across framework-only ancestor writes', () => {
   const list = longList()
   list.host.scrollTop = 12000

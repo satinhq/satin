@@ -436,19 +436,50 @@ export function liftVisibleAmount(lift: RasterSetup['lift'], appearance: Appeara
   return Math.max(lift?.amount ?? 0, Math.abs(lensField?.[0] ?? 0) / 10.5, lightingAmount)
 }
 
-/** The lighting fit a lift uses: its explicit profile (a held control thumb), else a glass button's
- * (composed source, no tab selection) or a tab's. */
+/** The lighting fit a lift uses: its explicit profile (a held control thumb, the tab bar's lens),
+ * else a glass button's (composed source, no tab selection) or a tab's (the search scope thumb). */
 export function liftLighting(lift: Lift, spec: Spec, appearance: Appearance) {
   const profile =
     lift.profile ?? (lift.source === 'composed' && !spec.tabSelection ? 'button' : 'tab')
-  return { ...TAB_LENS_MAP, ...NO_RIM_LINE, ...NO_TOP_SHADE, ...lightingFit[profile][appearance] }
+  return {
+    ...TAB_LENS_MAP,
+    ...NO_RIM_LINE,
+    ...NO_TOP_SHADE,
+    ...NO_SPECTRUM,
+    ...NO_RIM_PROFILE,
+    ...lightingFit[profile][appearance],
+  }
 }
-/** Only the control profile draws the measured dark rim line (gain, width in points) with a
- * device-pixel edge; tab and button keep their 0.4 pt edge. */
+/** Only the control profile and the tab bar's lens (light and dark) draw a rim line (gain, width
+ * in points), with a device-pixel edge; the others keep their 0.4 pt edge. */
 const NO_RIM_LINE = { rimLineGain: 0, rimLineWidthPt: 0 } as const
 /** Only the control profile has native's top inner shadow (amplitude, centre in points below the
  * rim, rim-side and centre-side sigma in points). */
 const NO_TOP_SHADE = { topShade: [0, 0, 1, 1] } as const
+/** Only the tab bar's lens splits its edge refraction into a spectrum: blue refracts furthest, so
+ * the separation (a multiple of the fringe offset) spreads a backdrop edge into a rainbow across
+ * the rim band, full strength out to `spectrumPlateau` of the band, fading to none at its inner edge.
+ * Its rim line subtracts a fixed amount (the same outline over a photo as over a flat card, in
+ * both appearances), never below 0.07 (native's darkest line over black), and is darker towards
+ * the rounded ends (`rimLineCapGain`).
+ * The others keep the red/blue fringe and a uniform multiplied rim line. */
+const NO_SPECTRUM = {
+  spectrumSeparation: 0,
+  spectrumPlateau: 0,
+  rimLineCapGain: 0,
+} as const
+/** Only the tab bar's lens replaces the edge refraction and edge map under its backdrop with one
+ * smooth rim term in points from the outline: a level rising from `start` to a plateau (`straight`
+ * along the top and bottom, `end` at the rounded ends) over `rise` points, faded by
+ * exp(-(depth / falloff) ^ power). The band bends the backdrop over ~8 pt with no fold and samples
+ * barely past the outline, so the bar's own edge shows ~8 pt inside at about its true width, like
+ * native. Its ink keeps the fitted edge field, compressed into the band (the larger of optical
+ * depth times `inkDepthScale` and points times `inkPointScale`, which ends it 8 pt in on every
+ * edge), so a label 10 pt from the rim is never squeezed, and its face treatment brightens only
+ * the bar seen through the lens, never the backdrop beyond the bar's edge.
+ * rimProfile: [straight, end, start, rise]; rimFalloff: [falloff, power, inkDepthScale,
+ * inkPointScale]. */
+const NO_RIM_PROFILE = { rimProfile: [0, 0, 0, 1], rimFalloff: [1, 1, 1, 0] } as const
 /** The tab selection's analytic normal field (broad amplitude, broad support, edge amplitude;
  * field gains on the press clock's [edge refraction, depth, edge support, fringe]). */
 const TAB_LENS_MAP = { lensMap: [9, 36, -17.5], fieldGain: [1, 1, 1, 1] } as const
@@ -485,8 +516,15 @@ export function sharedLiftUniforms(
   const centerX = spec.sampleInsetX + capsule.centerX
   const centerY = spec.sampleInsetY + capsule.centerY
   const count = lift.glyphCount ?? spec.tabSelection?.glyphCount ?? 1
+  // The tab bar's ink stays where its tabs are laid out while the bar's glass grows under a press.
+  const tabAnchors =
+    lift.profile === 'tabBar'
+      ? spec.tabSelection?.glyphAnchors?.map(x => x + spec.sampleInsetX)
+      : undefined
   const anchors =
-    lift.glyphAnchors ?? (spec.tabSelection ? dockGlyphAnchors(spec, count) : [centerX, centerX])
+    lift.glyphAnchors ??
+    tabAnchors ??
+    (spec.tabSelection ? dockGlyphAnchors(spec, count) : [centerX, centerX])
   const contentGlyphs = lift.glyphLayout === 'content'
   const inkBand = tabInkBand(spec, resolution)
   return {
@@ -505,15 +543,27 @@ export function sharedLiftUniforms(
       lighting.capFringeWidthPt,
     ],
     uLensDepthShade: lighting.depthShade,
+    uLensSpectrum: [
+      lighting.spectrumSeparation,
+      lighting.spectrumPlateau,
+      lighting.rimLineCapGain * (optics.heldMix ?? 1),
+    ],
+    uLensRim: lighting.rimProfile,
+    uLensRimFalloff: lighting.rimFalloff,
     uLensDepthIsotropic: lift.source === 'composed' && !spec.tabSelection ? 1 : 0,
     uLensFaceTreatment: [lighting.faceSaturation, lighting.faceRadialMix],
     uLensCrestVertical: [
       lighting.crestTopGain,
       lighting.crestBottomGain,
-      lighting.rimLineGain,
+      lighting.rimLineGain * (optics.heldMix ?? 1),
       lighting.rimLineWidthPt,
     ],
-    uLensExteriorShadow: [lighting.shadowOpacity, lighting.shadowOffsetPt, lighting.shadowSigmaPt],
+    // A quick tap's lens shows almost no outline or shadow; a held one shows both.
+    uLensExteriorShadow: [
+      lighting.shadowOpacity * (optics.heldMix ?? 1),
+      lighting.shadowOffsetPt,
+      lighting.shadowSigmaPt,
+    ],
     uLensLighting: [
       lighting.faceGain,
       lighting.faceBias,

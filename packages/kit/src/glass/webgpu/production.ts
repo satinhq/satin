@@ -52,7 +52,8 @@ import {
 import type { Appearance } from '../lens/theme.ts'
 import type { ScreenId } from '../lens/Scene.tsx'
 import { readScrollEdges } from './scrollEdgeBackdrop.ts'
-import { nearestTab } from '../lens/tabMotion.ts'
+import { releaseTab, tabBarScaleForPress, tabVerticalPull } from '../lens/tabMotion.ts'
+import { tabHeldGeometry } from './interactionProfiles.ts'
 import {
   observeNavigationGlass,
   type NavigationGlassState,
@@ -211,6 +212,11 @@ export class ProductionGlassRuntime {
   private pendingDamage = new Map<Node, boolean>()
   /** Queued damage whose pixels no DOM node describes (an image decoded, a source-damage event). */
   private pendingUnseenDamage = new Set<Node>()
+  /** Queued damage targets requiring urgent atomic DOM repair (`domDamaged`). */
+  private pendingUrgentDamage = new Set<Node>()
+  private pendingDamageReason?: PrepareReason
+  private largeTitleFadeGenerations = new WeakMap<HTMLElement, number>()
+  private largeTitleIdleTimers = new Map<HTMLElement, number>()
   private observer?: MutationObserver
   /** Scroll-edge strength/visibility changes (scroll-driven styles, excluded from damage). */
   private edgeObserver?: MutationObserver
@@ -242,8 +248,15 @@ export class ProductionGlassRuntime {
   private unsubscribeContact?: () => void
   pointer = false
   private pointerX = 0
+  private pointerY?: number
   private pointerStart = 0
   private pointerIndex = 0
+  private tabLensLifted = false
+  private domSelectedTabIndex = 0
+  private pendingTabCommitIndex?: number
+  private pendingTabTransitionManaged = false
+  private unsubscribeTabEvents?: () => void
+  private unsubscribeReducedMotion?: () => void
   private padSearch?: PadSearchBarMotion
   private minimize = new TabBarMinimization()
   minimizeDom?: WorkerMinimize
@@ -317,6 +330,10 @@ export class ProductionGlassRuntime {
    * scrolls, or lifecycle hides never wait behind a background tile turn. */
   activeYield?: { cancel: (why: string) => void; reason: PrepareReason }
   cancelBackgroundYield(why: string) {
+    // A large title's background recapture is a short repair a touch alone does not invalidate;
+    // cancelled, its retry waited for the scene to be idle again, so the whole next scroll kept
+    // the old title pixels. A scroll still cancels it.
+    if (why === 'touch' && this.activeYield?.reason === 'large-title-idle') return
     this.activeYield?.cancel(why)
   }
   isSceneInMotion() {
@@ -568,6 +585,8 @@ export class ProductionGlassRuntime {
     this.damageFrame = 0
     this.pendingDamage.clear()
     this.pendingUnseenDamage.clear()
+    this.pendingUrgentDamage?.clear()
+    this.clearLargeTitleIdleTimers()
     this.damaged.clear()
     this.unseenDamage.clear()
     this.domDamaged?.clear()
@@ -615,6 +634,7 @@ export class ProductionGlassRuntime {
       height: geometry.tabBarPillHeight,
       centerY: geometry.tabBarPillCenterY,
       dockWidth: geometry.dockWidth,
+      dockHeight: geometry.dockHeight,
       placement: geometry.tabBarPlacement,
       selected: geometry.tabBarSelectedIndex ?? 0,
       sharedLift: true,
@@ -716,11 +736,35 @@ export class ProductionGlassRuntime {
       this.setAppearance(this.options.currentAppearance?.() ?? this.options.appearance)
     }
     this.unsubscribeAppearance = this.options.subscribeAppearance?.(synchronize)
+    if (typeof matchMedia === 'function') {
+      const media = matchMedia('(prefers-reduced-motion: reduce)')
+      const onReducedMotion = () => {
+        const geometry = this.options.geometry
+        this.fire({
+          type: 'tab-config',
+          centres: geometry.tabBarCentres,
+          width: geometry.tabBarPillWidth,
+          widths: geometry.tabBarPillWidths,
+          height: geometry.tabBarPillHeight,
+          centerY: geometry.tabBarPillCenterY,
+          dockWidth: geometry.dockWidth,
+          dockHeight: geometry.dockHeight,
+          placement: geometry.tabBarPlacement,
+          selected: geometry.tabBarSelectedIndex ?? 0,
+          sharedLift: true,
+          reducedMotion: media.matches,
+        })
+      }
+      media.addEventListener?.('change', onReducedMotion)
+      this.unsubscribeReducedMotion = () => media.removeEventListener?.('change', onReducedMotion)
+    }
     synchronize()
   }
   private unbindAppearance() {
     this.unsubscribeAppearance?.()
     this.unsubscribeAppearance = undefined
+    this.unsubscribeReducedMotion?.()
+    this.unsubscribeReducedMotion = undefined
   }
   /** Enable input only after the replacement frame has been made visible. */
   activateRecovery() {
@@ -749,6 +793,11 @@ export class ProductionGlassRuntime {
     retained?: WorkerMinimize,
     regionOptions?: { deferRefresh?: boolean; preserveForegrounds?: boolean },
   ) {
+    this.domSelectedTabIndex = this.options?.geometry?.tabBarSelectedIndex ?? 0
+    this.unsubscribeTabEvents?.()
+    this.unsubscribeTabEvents = this.client?.onEvent?.(event => {
+      if (event.type === 'tab-lens-lifted') this.handleTabLensLifted(event.lifted)
+    })
     this.bindAppearance()
     if (!this.options.recovery) this.bindInput(retained)
     this.appRegions.bind(this.options.regions, this.options.elements.contentHost, regionOptions)
@@ -825,6 +874,14 @@ export class ProductionGlassRuntime {
           continue
         }
         if (!damage(record)) continue
+        if (
+          record.type === 'attributes' &&
+          record.attributeName === 'data-satin-large-title-collapsed' &&
+          record.target instanceof HTMLElement
+        ) {
+          this.queueLargeTitleCollapseDamage(record.target)
+          continue
+        }
         // A removed node has no current box. Conservatively damage its former plane.
         this.queueMutationDamage(record)
       }
@@ -851,6 +908,7 @@ export class ProductionGlassRuntime {
         'hidden',
         // Measured: a concealed Image paints no artwork until this attribute goes (paintedImage).
         'data-satin-image-concealed',
+        'data-satin-large-title-collapsed',
         'data-satin-covered',
         'data-satin-sidebar-hidden',
         'data-satin-transition-active',
@@ -880,6 +938,7 @@ export class ProductionGlassRuntime {
       attributeFilter: [
         'style',
         'data-satin-scroll-edge-visible',
+        'data-satin-scroll-edge-fading',
         'data-satin-scroll-edge-yielded',
         'data-satin-section-header-pinned',
       ],
@@ -1367,16 +1426,122 @@ export class ProductionGlassRuntime {
       if (node instanceof Element) this.queueSourceDamage(node, true)
     }
   }
+  /** Bottom edge of the navigation bar owning `target` (in viewport coordinates), or 0 if absent. */
+  private navigationBarBottom(target: HTMLElement): number {
+    const scope =
+      target.closest<HTMLElement>('[data-satin-tab-panel], [data-satin-scene-paint-layer]') ??
+      this.options.elements.contentHost.closest<HTMLElement>('[data-satin-scene-paint-layer]') ??
+      this.options.elements.contentHost
+    for (const element of scope.querySelectorAll<HTMLElement>(
+      '[data-satin-scroll-edge], [data-satin-navigation-chrome]',
+    )) {
+      if (!element.getClientRects().length) continue
+      const bottom = element.getBoundingClientRect().bottom
+      if (bottom > 0) return bottom
+    }
+    return 0
+  }
+  private clearLargeTitleIdleTimer(target: HTMLElement) {
+    const timer = this.largeTitleIdleTimers?.get(target)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.largeTitleIdleTimers.delete(target)
+    }
+  }
+  private clearLargeTitleIdleTimers() {
+    if (!this.largeTitleIdleTimers?.size) return
+    for (const timer of this.largeTitleIdleTimers.values()) clearTimeout(timer)
+    this.largeTitleIdleTimers.clear()
+  }
+  /** Defer off-bar collapse and expand repairs until scroll and touch contact settle so threshold
+   * crossings never force layout/style work mid-fling. The first check always waits for a timer:
+   * called from the mutation observer during a scroll event, `lastScrollAt` may not yet include
+   * that event. Once idle, a title clear of the bar recaptures as a yielding background capture
+   * (`large-title-idle`); one under the bar repairs atomically, like any other DOM damage there. */
+  private scheduleIdleTitleRepair(target: HTMLElement, generation: number, settled = false) {
+    this.clearLargeTitleIdleTimer(target)
+    const now = performance.now()
+    const sinceActivity = Math.min(now - this.lastScrollAt, now - this.lastContactAt)
+    if (!settled || sinceActivity < SCROLL_IDLE_MS) {
+      const timers = (this.largeTitleIdleTimers ??= new Map())
+      const delay = sinceActivity < SCROLL_IDLE_MS ? SCROLL_IDLE_MS - sinceActivity + 5 : 0
+      const timer = setTimeout(() => {
+        if (this.largeTitleIdleTimers?.get(target) === timer)
+          this.largeTitleIdleTimers.delete(target)
+        if (!this.attached || this.largeTitleFadeGenerations?.get(target) !== generation) return
+        this.scheduleIdleTitleRepair(target, generation, true)
+      }, delay) as unknown as number
+      timers.set(target, timer)
+      return
+    }
+    const box = target.getBoundingClientRect()
+    const barBottom = this.navigationBarBottom(target)
+    const overlapsBar = barBottom > 0 && box.bottom > 0 && box.top < barBottom
+    this.queueSourceDamage(target, true, false, overlapsBar ? 'dom-damage' : 'large-title-idle')
+  }
+  /** Damage the scroll plane when a large title collapses or expands. On collapse, wait for any
+   * running fade-out animation to finish, and bypass the scroll-idle hold only when the collapsed
+   * title still overlaps the navigation bar (so bar glass does not retain a stale ghost). Off-bar
+   * collapses and expands defer until scroll settles and recapture in the background. */
+  private queueLargeTitleCollapseDamage(target: HTMLElement) {
+    const collapsed = target.getAttribute('data-satin-large-title-collapsed') === 'true'
+    const generations = (this.largeTitleFadeGenerations ??= new WeakMap())
+    const generation = (generations.get(target) ?? 0) + 1
+    generations.set(target, generation)
+    this.clearLargeTitleIdleTimer(target)
+    if (!collapsed) {
+      this.scheduleIdleTitleRepair(target, generation)
+      return
+    }
+    const commitCollapse = () => {
+      if (
+        !this.attached ||
+        generations.get(target) !== generation ||
+        target.getAttribute('data-satin-large-title-collapsed') !== 'true'
+      )
+        return
+      const box = target.getBoundingClientRect()
+      const barBottom = this.navigationBarBottom(target)
+      const overlapsBar = barBottom > 0 && box.bottom > 0 && box.top < barBottom
+      if (overlapsBar) {
+        this.queueSourceDamage(target, true, false, 'large-title-collapse')
+      } else {
+        this.scheduleIdleTitleRepair(target, generation)
+      }
+    }
+    if (typeof target.getAnimations === 'function') {
+      const running = target
+        .getAnimations()
+        .filter(animation => animation.playState === 'running' || animation.pending === true)
+      if (running.length) {
+        void Promise.allSettled(running.map(animation => animation.finished)).then(commitCollapse)
+        return
+      }
+    }
+    commitCollapse()
+  }
   /** Coalesce mutation records and image loads before reading layout, once per target per frame. */
-  private queueSourceDamage(target: Node, removed = false, unseen = false) {
+  private queueSourceDamage(
+    target: Node,
+    removed = false,
+    unseen = false,
+    reason: PrepareReason = 'dom-damage',
+  ) {
     const element = target instanceof Element ? target : target.parentElement
     const key = element ?? target
     this.pendingDamage.set(key, removed || this.pendingDamage.get(key) === true)
     if (unseen) (this.pendingUnseenDamage ??= new Set()).add(key)
+    if (PREPARE_POLICY[reason].urgency === 'urgent')
+      (this.pendingUrgentDamage ??= new Set()).add(key)
+    if (!this.pendingDamageReason || reason === 'large-title-collapse')
+      this.pendingDamageReason = reason
+    else this.pendingDamageReason = mergePrepareReason(this.pendingDamageReason, reason)
     if (this.damageFrame) return
     this.damageFrame = requestAnimationFrame(() => {
       this.damageFrame = 0
-      if (this.applySourceDamage()) this.schedulePrepare('dom-damage')
+      const nextReason = this.pendingDamageReason ?? 'dom-damage'
+      this.pendingDamageReason = undefined
+      if (this.applySourceDamage()) this.schedulePrepare(nextReason)
     })
   }
   /** A presentation waiting for its first capture finishes its layout just before it (its
@@ -1388,14 +1553,17 @@ export class ProductionGlassRuntime {
     if (!this.damageFrame || !presentationAwaitingSource()) return
     cancelAnimationFrame(this.damageFrame)
     this.damageFrame = 0
+    this.pendingDamageReason = undefined
     this.applySourceDamage()
   }
-  /** Flush queued DOM damage at an inter-tile yield boundary so visible mutations preempt
+  /** Flush queued urgent DOM damage at an inter-tile yield boundary so visible mutations preempt
    * immediately as urgent instead of letting another background tile run first. */
   flushPendingDamageForYield() {
     if (!this.damageFrame && !this.pendingDamage.size) return false
+    if (!this.pendingUrgentDamage?.size) return false
     cancelAnimationFrame(this.damageFrame)
     this.damageFrame = 0
+    this.pendingDamageReason = undefined
     return this.applySourceDamage()
   }
   /** Mark the planes the queued damage changes. Returns whether any plane was damaged. */
@@ -1403,14 +1571,18 @@ export class ProductionGlassRuntime {
     const damageStarted = glassNow()
     const pending = this.pendingDamage
     const unseen = this.pendingUnseenDamage ?? new Set<Node>()
+    const urgent = this.pendingUrgentDamage ?? new Set<Node>()
     this.pendingDamage = new Map()
     this.pendingUnseenDamage = new Set()
+    this.pendingUrgentDamage = new Set()
     const boxes = new Map<Element, DOMRect>()
     const styles = new Map<Element, CSSStyleDeclaration>()
     const pins = new Set<string>()
     let damaged = false
     for (const [node, removed] of pending) {
-      damaged = this.damageSource(node, removed, boxes, styles, pins, unseen.has(node)) || damaged
+      damaged =
+        this.damageSource(node, removed, boxes, styles, pins, unseen.has(node), urgent.has(node)) ||
+        damaged
     }
     if (pins.size) this.invalidatePinnedTops([...pins])
     glassTiming('source-damage', damageStarted, () => `targets=${pending.size}, pins=${pins.size}`)
@@ -1424,6 +1596,7 @@ export class ProductionGlassRuntime {
     styles = new Map<Element, CSSStyleDeclaration>(),
     pendingPins?: Set<string>,
     unseen = false,
+    domDamage = true,
   ) {
     this.resident.damage(target)
     const element = target instanceof Element ? target : target.parentElement
@@ -1452,9 +1625,9 @@ export class ProductionGlassRuntime {
     }
     for (const id of affected) {
       this.photoRecovery.damage(id, target)
-      this.markPlaneDamaged(id, unseen, true)
+      this.markPlaneDamaged(id, unseen, domDamage)
     }
-    if (affected.size > 0) this.cancelBackgroundYield('dom-damage')
+    if (domDamage && affected.size > 0) this.cancelBackgroundYield('dom-damage')
     // The frame batch detaches each affected pin once, including provisional pins.
     if (!pendingPins && pins.size) this.invalidatePinnedTops([...pins])
     return affected.size > 0
@@ -1524,6 +1697,20 @@ export class ProductionGlassRuntime {
   private sourceLoaded = (event: Event) => {
     if (event.target instanceof Node) this.queueSourceDamage(event.target, false, true)
   }
+  private hasAnimatingScrollEdge(scene: ParentNode): boolean {
+    for (const edge of scene.querySelectorAll<HTMLElement>('[data-satin-scroll-edge]')) {
+      if (edge.getAttribute('data-satin-scroll-edge-fading') === 'true') return true
+      if (
+        edge.getAttribute('data-satin-scroll-edge-visible') === 'true' &&
+        typeof edge.getAnimations === 'function' &&
+        edge
+          .getAnimations()
+          .some(animation => animation.playState === 'running' || animation.pending === true)
+      )
+        return true
+    }
+    return false
+  }
   /** Post the bars' scroll edges when their strength or visibility changes (one message per frame at most). */
   scheduleEdges(
     scene = this.options.elements.contentHost.closest<HTMLElement>(
@@ -1540,9 +1727,13 @@ export class ProductionGlassRuntime {
         this.navigationRoutes,
       )
       const key = JSON.stringify(edges)
-      if (key === this.installedEdges) return
-      this.installedEdges = key
-      this.fire({ type: 'backdrop-edges', edges })
+      if (key !== this.installedEdges) {
+        this.installedEdges = key
+        this.fire({ type: 'backdrop-edges', edges })
+      }
+      // Continue sampling while a scroll-edge fade animation is active so the glass backdrop
+      // reaches 1 on fade-in and 0 on fade-out, stopping as soon as the edge settles.
+      if (this.hasAnimatingScrollEdge(scene)) this.scheduleEdges(scene)
     })
   }
   /** Hidden: cancel capture work while retaining the last frame and its source planes.
@@ -1663,7 +1854,7 @@ export class ProductionGlassRuntime {
    * (its track schedules a preparation): reinstalling every surface mid-motion stalled worker frames. */
   schedulePrepare(reason: PrepareReason) {
     if (this.initialPreparePending) return
-    const { bypassMinimize, bypassScrollHold } = PREPARE_POLICY[reason]
+    const { bypassMinimize, bypassScrollHold, bypassScrollIdle } = PREPARE_POLICY[reason]
     const urgent = PREPARE_POLICY[reason].urgency === 'urgent' || (this.domDamaged?.size ?? 0) > 0
     if (urgent) this.cancelBackgroundYield?.(reason)
     if (!bypassMinimize && (this.minimizeDom?.active || this.padSearch?.active)) return
@@ -1722,6 +1913,7 @@ export class ProductionGlassRuntime {
     // cannot defer the source that admits the destination by another idle interval.
     if (
       !bypassScrollHold &&
+      !bypassScrollIdle &&
       this.contentInstall === undefined &&
       !this.contentSwitchPending &&
       sinceActivity < SCROLL_IDLE_MS
@@ -1992,43 +2184,153 @@ export class ProductionGlassRuntime {
     const track = { id: region, epoch: performance.timeOrigin + at, duration, specs }
     this.fire({ type: 'region-track', track })
   }
-  tabInput(event: 'down' | 'move' | 'up' | 'select' | 'reset', index: number, cancelled = false) {
+  tabInput(
+    event: 'down' | 'move' | 'up' | 'select' | 'reset',
+    index: number,
+    cancelled = false,
+    extra?: { release?: number; follow?: boolean },
+  ) {
     if (lagTraceEnabled() && event !== 'move')
       lagMark({ stage: 'tab-input', at: glassNow(), values: { event, index, cancelled } })
+    const reducedMotion =
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     this.fire({
       type: 'tab-input',
       event,
       index,
       x: this.pointerX,
+      y: this.pointerY,
       at: performance.timeOrigin + performance.now(),
       cancelled,
+      reducedMotion,
+      ...extra,
     })
   }
-  tabPointerDown(x: number, index: number) {
+  private handleTabLensLifted(lifted: boolean) {
+    this.tabLensLifted = lifted
+    const dock = this.options?.elements?.chrome?.dock
+    if (!dock?.dataset) return
+    if (lifted) {
+      dock.dataset.satinTabPressing = 'true'
+    } else if (this.pendingTabCommitIndex === undefined || !this.pendingTabTransitionManaged) {
+      const unresolved =
+        this.pendingTabCommitIndex !== undefined &&
+        this.pendingTabCommitIndex !== this.domSelectedTabIndex
+      this.pendingTabCommitIndex = undefined
+      this.pendingTabTransitionManaged = false
+      delete dock.dataset.satinTabPressing
+      if (unresolved && !this.pointer) this.tabInput('reset', this.domSelectedTabIndex)
+    }
+  }
+  private clearTabPressVisuals() {
+    this.tabLensLifted = false
+    this.pendingTabCommitIndex = undefined
+    this.pendingTabTransitionManaged = false
+    const dock = this.options?.elements?.chrome?.dock
+    if (!dock?.dataset) return
+    delete dock.dataset.satinTabPressing
+    delete dock.dataset.satinTabHeld
+    dock.style?.removeProperty('--satin-tab-scale-x')
+    dock.style?.removeProperty('--satin-tab-scale-y')
+  }
+  private canScaleBarOnPress() {
+    if (this.minimizeDom?.inkTransformed || this.minimizeDom?.active || this.minimize?.compact)
+      return false
+    const dockSpec = this.specs?.get('dock')
+    if (dockSpec?.shape?.members?.length) return false
+    if (
+      dockSpec?.shape?.first &&
+      this.options?.geometry?.dockWidth !== undefined &&
+      Math.abs(dockSpec.shape.first.halfWidth * 2 - this.options.geometry.dockWidth) > 2
+    )
+      return false
+    return true
+  }
+  private updateTabPressScale(y: number | undefined) {
+    const dock = this.options?.elements?.chrome?.dock
+    if (!dock?.dataset || dock.dataset.satinTabHeld !== 'true') return
+    const halfHeight = this.options.geometry.dockHeight / 2
+    const centerY = this.options.geometry.tabBarPillCenterY ?? halfHeight
+    const pull = tabVerticalPull(y ?? centerY, centerY, halfHeight)
+    if (pull === 0) {
+      dock.style?.removeProperty('--satin-tab-scale-x')
+      dock.style?.removeProperty('--satin-tab-scale-y')
+      return
+    }
+    const { scaleX, scaleY } = tabBarScaleForPress(1, pull)
+    dock.style?.setProperty('--satin-tab-scale-x', scaleX.toFixed(4))
+    dock.style?.setProperty('--satin-tab-scale-y', scaleY.toFixed(4))
+  }
+  tabPointerDown(x: number, index: number, y?: number) {
     if (this.pointer || this.navigationActive) return false
+    // Backstop: clear any stale unresolved commit from an earlier gesture before starting a new one.
+    this.pendingTabCommitIndex = undefined
+    this.pendingTabTransitionManaged = false
+    const dock = this.options?.elements?.chrome?.dock
+    if (!this.tabLensLifted && dock?.dataset) delete dock.dataset.satinTabPressing
     this.pointer = true
     this.pointerX = x
+    this.pointerY = y
     this.pointerStart = x
     this.pointerIndex = index
+    const reduced =
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    // Gate icon press scale on the exact same single-capsule condition as the glass bar scale.
+    if (!reduced && dock?.dataset && this.canScaleBarOnPress()) {
+      dock.dataset.satinTabHeld = 'true'
+      this.updateTabPressScale(y)
+    }
     this.tabInput('down', index)
     return true
   }
-  tabPointerMove(x: number) {
+  tabPointerMove(x: number, y?: number) {
     this.pointerX = x
+    if (y !== undefined) this.pointerY = y
+    this.updateTabPressScale(this.pointerY)
     this.tabInput('move', this.pointerIndex)
   }
   tabPointerUp(cancelled = false) {
     this.pointer = false
     const previous = this.options.geometry.tabBarSelectedIndex ?? 0
+    const dragged = Math.abs(this.pointerX - this.pointerStart) > 3
+    const geometry = this.options.geometry
+    const hysteresis = tabHeldGeometry(
+      geometry.tabBarPillWidth,
+      geometry.tabBarPillHeight,
+      geometry.dockWidth,
+      geometry.tabBarPlacement,
+    )?.releaseHysteresisPt
+    // With release hysteresis (the calibrated phone bar) a tap also resolves from where it lifts.
+    const byPosition = dragged || !!hysteresis
     const index = cancelled
       ? previous
-      : Math.abs(this.pointerX - this.pointerStart) > 3
-        ? nearestTab(this.pointerX, this.options.geometry.tabBarCentres)
+      : byPosition
+        ? releaseTab(this.pointerX, geometry.tabBarCentres, previous, hysteresis)
         : this.pointerIndex
-    this.tabInput('up', previous, cancelled)
-    if (!cancelled) this.commitTabSelection(index)
+    const dock = this.options?.elements?.chrome?.dock
+    if (dock?.dataset) {
+      delete dock.dataset.satinTabHeld
+      dock.style?.removeProperty('--satin-tab-scale-x')
+      dock.style?.removeProperty('--satin-tab-scale-y')
+    }
+    const targetButton = dock?.querySelector?.<HTMLButtonElement>(`[data-tab-index="${index}"]`)
+    const effectiveCancelled = cancelled || Boolean(targetButton?.disabled)
+    if (effectiveCancelled) {
+      this.pendingTabCommitIndex = undefined
+      this.pendingTabTransitionManaged = false
+      if (!this.tabLensLifted && dock?.dataset) delete dock.dataset.satinTabPressing
+    } else if (index !== this.domSelectedTabIndex) {
+      this.pendingTabCommitIndex = index
+      this.pendingTabTransitionManaged = false
+    }
+    this.tabInput('up', previous, effectiveCancelled, byPosition ? { release: index } : undefined)
+    if (!effectiveCancelled) this.commitTabSelection(index)
   }
   selectTabAnimated(index: number) {
+    if (index !== this.domSelectedTabIndex) {
+      this.pendingTabCommitIndex = index
+      this.pendingTabTransitionManaged = false
+    }
     this.tabInput('select', index)
     this.commitTabSelection(index)
   }
@@ -2044,7 +2346,8 @@ export class ProductionGlassRuntime {
     }
     // The incoming tab must not inherit the outgoing content's scroll-idle hold.
     if (changed) this.lastScrollAt = -Infinity
-    this.options.onTabActivated?.(index)
+    const activation = this.options.onTabActivated?.(index)
+    this.pendingTabTransitionManaged = activation === true
     const activated = traced ? glassNow() : 0
     if (changed && !this.options.consumerMode) this.options.onTabSelected?.(index)
     if (traced)
@@ -2055,14 +2358,32 @@ export class ProductionGlassRuntime {
         values: { index, changed, activateMs: activated - started },
       })
   }
-  setTabSelection(index: number | undefined) {
+  setTabSelection(index: number | undefined, settled = false) {
     if (index === undefined) return
+    const previousDom = this.domSelectedTabIndex
+    this.domSelectedTabIndex = index
+    if (
+      settled ||
+      this.pendingTabCommitIndex === index ||
+      (this.pendingTabCommitIndex !== undefined && index !== previousDom) ||
+      (!this.pointer && this.pendingTabCommitIndex === undefined)
+    ) {
+      this.pendingTabCommitIndex = undefined
+      this.pendingTabTransitionManaged = false
+      if (!this.tabLensLifted) {
+        const dock = this.options?.elements?.chrome?.dock
+        if (dock?.dataset) delete dock.dataset.satinTabPressing
+      }
+    }
     this.options = {
       ...this.options,
       geometry: { ...this.options.geometry, tabBarSelectedIndex: index },
     }
     this.minimizeDom?.update(this.options)
-    if (!this.pointer) this.tabInput('reset', index)
+    // A changed (or refused, `settled`) selection is what the app committed: a lens still
+    // travelling after release heads there. Other resets wait until the lens settles.
+    if (!this.pointer)
+      this.tabInput('reset', index, false, { follow: settled || index !== previousDom })
   }
   private minimizeTrack(direction: 'collapse' | 'restore', path: RestorePath = 'tap') {
     const spec = this.currentSpecs().find(candidate => candidate.id === 'dock')
@@ -2176,7 +2497,7 @@ export class ProductionGlassRuntime {
     const minimize = this.minimize
     const minimizeDom = this.minimizeDom
     this.minimizeDom = undefined
-    this.teardown()
+    this.teardown(true)
     this.contentSwitchPending = deferContent
     this.minimize = minimize
     this.options = {
@@ -2261,7 +2582,10 @@ export class ProductionGlassRuntime {
     if (owner && owner !== this.owner) return
     this.teardown()
   }
-  private teardown() {
+  private teardown(preserveTabBar = false) {
+    this.unsubscribeTabEvents?.()
+    this.unsubscribeTabEvents = undefined
+    if (!preserveTabBar) this.clearTabPressVisuals()
     this.padSearch?.dispose()
     this.unbindAppearance()
     if (this.minimizeDom && (this.minimizeDom.active || this.minimize.compact)) {
@@ -2312,6 +2636,10 @@ export class ProductionGlassRuntime {
     this.damageFrame = 0
     this.pendingDamage?.clear()
     this.pendingUnseenDamage?.clear()
+    this.pendingUrgentDamage?.clear()
+    this.pendingDamageReason = undefined
+    this.largeTitleFadeGenerations = new WeakMap()
+    this.clearLargeTitleIdleTimers()
     this.edgeObserver?.disconnect()
     cancelAnimationFrame(this.edgeFrame)
     this.edgeFrame = 0

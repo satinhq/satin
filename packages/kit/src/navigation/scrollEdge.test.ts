@@ -84,6 +84,39 @@ it('does not blur resting content already inside the floating iPad tab row', () 
   expect(scrollEdgeStrength(110, firstContentTop(scroller))).toBe(1)
 })
 
+it('skips large-title chrome inside scroll-content so the scroll edge stays off until real content reaches the bar', () => {
+  const scroller = document.createElement('div')
+  const contentWrapper = document.createElement('div')
+  contentWrapper.setAttribute('data-satin-scroll-content', '')
+  const largeTitle = document.createElement('h1')
+  largeTitle.setAttribute('data-satin-scroll-title', 'true')
+  const body = document.createElement('div')
+  contentWrapper.append(largeTitle, body)
+  scroller.append(contentWrapper)
+
+  let scrollY = 0
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => scrollY,
+    set: (v: number) => {
+      scrollY = v
+    },
+    configurable: true,
+  })
+  contentWrapper.getBoundingClientRect = () => new DOMRect(0, 104 - scrollY, 390, 1600)
+  largeTitle.getBoundingClientRect = () => new DOMRect(20, 104 - scrollY, 100, 41)
+  body.getBoundingClientRect = () => new DOMRect(0, 153 - scrollY, 390, 1500)
+
+  // At scrollTop = 30, the large title has passed the bar bottom (101), but real content is still below it (123).
+  scrollY = 30
+  expect(firstContentTop(scroller)).toBe(123)
+  expect(scrollEdgeStrength(101, firstContentTop(scroller))).toBe(0)
+
+  // Once real content crosses the bar bottom (scrollTop = 60 -> body top = 93 < 101), strength rises.
+  scrollY = 60
+  expect(firstContentTop(scroller)).toBe(93)
+  expect(scrollEdgeStrength(101, firstContentTop(scroller))).toBe(1)
+})
+
 // Owner, Oct 9 (Music Library): the bar's edge and a pinned plain-list header drew two stacked
 // bands with content showing through between them. Native (iOS 27 native reference rough-edges) draws one
 // hard-edged material from the screen top through the pinned header.

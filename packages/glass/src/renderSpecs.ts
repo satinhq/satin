@@ -251,7 +251,7 @@ export type RuntimeOptions = Readonly<{
   onMaterialReplacement?: (error: unknown) => Promise<void>
   subscribeAppearance?: (listener: () => void) => () => void
   currentAppearance?: () => Appearance
-  onTabActivated?: (index: number) => void
+  onTabActivated?: (index: number) => boolean | void
   onTabSelected?: (index: number) => void
   screen: ScreenId
   velocityFadeEnabled: boolean
@@ -541,6 +541,10 @@ export function createRenderSpecs(
           ? {
               ...stableTabSelection(appearance),
               glyphCount: geometry.tabBarCentres?.length,
+              // Leftmost and rightmost tab centres, whatever order the layout lists them in.
+              glyphAnchors: geometry.tabBarCentres?.length
+                ? [Math.min(...geometry.tabBarCentres), Math.max(...geometry.tabBarCentres)]
+                : undefined,
               capsule: tabSelectionCapsule(
                 geometry.tabBarSelectedIndex,
                 geometry.tabBarCentres,
