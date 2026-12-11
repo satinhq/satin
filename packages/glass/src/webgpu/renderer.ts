@@ -1124,6 +1124,7 @@ export function createWebGPURenderer(
                   request.height,
                   request.dockWidth,
                   request.placement,
+                  request.phone,
                 )
               : undefined
             tab.configure(request.centres, request.width, request.height, request.dockWidth, {

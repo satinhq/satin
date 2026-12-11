@@ -1149,3 +1149,27 @@ it('morphs adjacent toolbar items as their shared capsule and restores every sym
   expect(love.closest('[data-satin-menu-emerged="true"]')).toBeNull()
   expect(love.closest('[inert]')).toBeNull()
 })
+
+it('a menu opened by a held trigger morphs from the trigger at rest; the renderer adds its press', () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+  const menu = mount('capsule')
+  act(() =>
+    menu.trigger.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 5,
+        pointerType: 'touch',
+        isPrimary: true,
+        button: 0,
+        clientX: 200,
+        clientY: 180,
+      }),
+    ),
+  )
+  // Held well past the press's growth: the glass is drawn grown, but the page does not replay it.
+  now.mockReturnValue(1_400)
+  act(() => vi.advanceTimersByTime(400))
+  const emerge = menu.emerge()!.descriptor.emerge!
+  expect(emerge.from).toMatchObject({ x: CAPSULE.x, width: CAPSULE.width, height: CAPSULE.height })
+})

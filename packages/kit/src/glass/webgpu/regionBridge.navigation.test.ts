@@ -6,6 +6,7 @@ import type { GlassRendererRequest } from '../../../../glass/dist/rendererContra
 import type { WebGPUClient } from './client.ts'
 import { captureRegionForeground } from '../../../../glass/dist/webgpu/foreground.js'
 import { RegionBridge } from './regionBridge.ts'
+import { getGlassErrors } from '../errors.ts'
 
 vi.mock('../../../../glass/dist/webgpu/foreground.js', () => ({
   captureRegionForeground: vi.fn(async () => document.createElement('canvas')),
@@ -15,7 +16,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-function fixture(overlay = false) {
+function fixture(overlay = false, onScene?: () => void) {
   vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   vi.stubGlobal('createImageBitmap', async () => ({ width: 140, height: 84, close() {} }))
   const source = document.createElement('div')
@@ -40,6 +41,7 @@ function fixture(overlay = false) {
   const client = {
     request: async ({ request }: { request: GlassRendererRequest }) => {
       messages.push(request)
+      if (request.type === 'scene') onScene?.()
       return request.type === 'scene'
         ? { navigation: 'push-1', presented: request.snapshot.regions.map(region => region.id) }
         : undefined
@@ -48,7 +50,7 @@ function fixture(overlay = false) {
   } as unknown as WebGPUClient
   const bridge = new RegionBridge(client, 'light')
   bridge.bind(registry, source)
-  return { bridge, messages, canvas }
+  return { bridge, messages, canvas, registry, source }
 }
 it('retires an ordinary scene whose foreground capture crosses navigation ownership', async () => {
   let finish!: (canvas: HTMLCanvasElement) => void
@@ -226,5 +228,77 @@ it('gives a visible field member a presenter when the first sorted member has no
     release()
     bridge.unbind()
     unregister()
+  }
+})
+
+/** A region that appears while a scene is in flight: input during a transition (a press, a
+ * menu preparing) changes the registrations under the navigation's admission. */
+function registerLateRegion(registry: GlassRegionRegistry, source: HTMLElement, id: string) {
+  const element = document.createElement('div')
+  const canvas = document.createElement('canvas')
+  element.append(canvas)
+  source.append(element)
+  vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 100, 44))
+  Object.defineProperty(canvas, 'transferControlToOffscreen', { value: () => ({}) })
+  registry.register({
+    id,
+    element,
+    canvas,
+    descriptor: { id, material: Glass.regular.material, shape: 'capsule' },
+  })
+}
+it('starts a current navigation whose regions keep changing, without a glass failure', async () => {
+  let churn = true
+  let late = 0
+  const parts: { registry?: GlassRegionRegistry; source?: HTMLElement } = {}
+  const { bridge, messages, registry, source } = fixture(false, () => {
+    if (churn) registerLateRegion(parts.registry!, parts.source!, `late-${++late}`)
+  })
+  Object.assign(parts, { registry, source })
+  const errors = getGlassErrors().length
+  const release = bridge.holdNavigation()
+  try {
+    await expect(bridge.admitNavigation('push-1', () => true)).resolves.toBeUndefined()
+    expect(late).toBeGreaterThanOrEqual(3)
+    expect(getGlassErrors()).toHaveLength(errors)
+    // The registrations settle and the next navigation admits as usual.
+    churn = false
+    const scenes = messages.filter(message => message.type === 'scene').length
+    await expect(bridge.admitNavigation('push-1', () => true)).resolves.toBeUndefined()
+    expect(messages.filter(message => message.type === 'scene').length).toBeGreaterThan(scenes)
+  } finally {
+    release()
+    bridge.unbind()
+  }
+})
+it('ends a navigation superseded during its admission quietly', async () => {
+  let current = true
+  let late = 0
+  const parts: { registry?: GlassRegionRegistry; source?: HTMLElement } = {}
+  const { bridge, registry, source } = fixture(false, () => {
+    if (!current) return
+    // The scene in flight is overtaken: another navigation starts and the regions move.
+    current = false
+    registerLateRegion(parts.registry!, parts.source!, `late-${++late}`)
+  })
+  Object.assign(parts, { registry, source })
+  const errors = getGlassErrors().length
+  const release = bridge.holdNavigation()
+  try {
+    await expect(bridge.admitNavigation('push-1', () => current)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(late).toBe(1)
+    expect(getGlassErrors()).toHaveLength(errors)
+  } finally {
+    release()
+  }
+  // The following navigation admits.
+  const next = bridge.holdNavigation()
+  try {
+    await expect(bridge.admitNavigation('push-1', () => true)).resolves.toBeUndefined()
+  } finally {
+    next()
+    bridge.unbind()
   }
 })

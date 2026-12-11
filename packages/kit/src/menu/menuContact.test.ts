@@ -131,3 +131,40 @@ it('lights disabled menu glass without selecting it and clears the light on focu
     fixture.dispose()
   }
 })
+
+it("lights the open menu on the touch's own time, never going back in time", () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+  const fixture = contactFixture()
+  const epoch = (ms: number) => performance.timeOrigin + ms
+  try {
+    // The touch landed 40 ms before its handler ran (the main thread was busy).
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      pointerId: 4,
+      isPrimary: true,
+      button: 0,
+      clientX: 80,
+      clientY: 90,
+    })
+    Object.defineProperty(down, 'timeStamp', { value: 9_960 })
+    fixture.panel.dispatchEvent(down)
+    expect(fixture.samples.at(-1)).toMatchObject({ phase: 'pressed', epoch: epoch(9_960) })
+    // A move handled late keeps its own time too.
+    now.mockReturnValue(10_050)
+    fixture.controller.sample({ pointerId: 4, x: 90, y: 95, phase: 'move', at: epoch(10_020) })
+    expect(fixture.samples.at(-1)!.epoch).toBe(epoch(10_020))
+    // A stamp older than the last input sent is clamped to it.
+    fixture.controller.sample({ pointerId: 4, x: 92, y: 95, phase: 'move', at: epoch(10_000) })
+    expect(fixture.samples.at(-1)!.epoch).toBe(epoch(10_020))
+    // A stamp too old to trust, or none (a hold's hand-over), uses handler time.
+    now.mockReturnValue(10_400)
+    fixture.controller.sample({ pointerId: 4, x: 94, y: 95, phase: 'move', at: epoch(10_100) })
+    expect(fixture.samples.at(-1)!.epoch).toBe(epoch(10_400))
+    now.mockReturnValue(10_450)
+    fixture.controller.sample({ pointerId: 4, x: 94, y: 95, phase: 'end' })
+    expect(fixture.samples.at(-1)).toMatchObject({ phase: 'releasing', epoch: epoch(10_450) })
+  } finally {
+    fixture.dispose()
+    now.mockRestore()
+  }
+})

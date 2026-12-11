@@ -2,6 +2,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createScrollPositionController, type ScrollPositionOptions } from './position.ts'
 import { createScrollSurfaceRegistry } from './registry.ts'
+import { installViewportPolicy } from '../app/viewport.ts'
+import {
+  afterResumeGeometry,
+  beginSnapshotPrelude,
+  extendSnapshotPrelude,
+  endSnapshotPrelude,
+  ownResumeGeometry,
+} from '../app/resumeGeometry.ts'
 
 const cleanup: (() => void)[] = []
 beforeEach(() => vi.useFakeTimers())
@@ -130,6 +138,10 @@ function fixture(options: ScrollPositionOptions = {}) {
       extent += amount
       controller.reconcile()
       notify()
+    },
+    /** Layout grows the content with no event of its own (a commit elsewhere reflowed rows). */
+    reflow(amount: number) {
+      extent += amount
     },
     resize() {
       width += 100
@@ -616,5 +628,119 @@ it('preserves accepted end-follow semantics after a hidden terminal jump and app
   document.dispatchEvent(new Event('visibilitychange'))
   run.idle()
   expect(run.surface.scrollTop).toBe(2300)
+  expect(run.controller.followsEnd()).toBe(true)
+})
+
+it('restores a reader after the returning window is committed and before the renderer, never while hidden', () => {
+  const run = fixture()
+  run.scroll(500)
+  run.idle()
+  const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+  cleanup.push(() => agent.mockRestore())
+  Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+  cleanup.push(() => delete (navigator as { standalone?: boolean }).standalone)
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const order: string[] = []
+  const root = document.createElement('div')
+  const stopPolicy = installViewportPolicy(root, 'adaptive', () =>
+    order.push(`geometry after ${run.writes.length} writes`),
+  )
+  cleanup.push(stopPolicy)
+  cleanup.push(
+    afterResumeGeometry('renderer', () => order.push(`renderer after ${run.writes.length} writes`)),
+  )
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!
+  const metaBefore = meta.content
+  let visibility: DocumentVisibilityState = 'visible'
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+  cleanup.push(() => delete (document as { visibilityState?: unknown }).visibilityState)
+  const writesBefore = run.writes.length
+  visibility = 'hidden'
+  document.dispatchEvent(new Event('visibilitychange'))
+  // Snapshot sizes: a compact width and sizes that would flip viewport-fit, then the original.
+  // WebKit moves the hidden offset with the snapshot layout.
+  for (const [width, height, offset] of [
+    [669, 930, 470],
+    [466, 657, 520],
+    [678, 445, 430],
+    [951, 648, 480],
+  ] as const) {
+    vi.stubGlobal('innerWidth', width)
+    vi.stubGlobal('innerHeight', height)
+    window.dispatchEvent(new Event('resize'))
+    run.scroll(offset)
+    run.notify()
+  }
+  vi.advanceTimersByTime(500)
+  expect(run.writes.length).toBe(writesBefore)
+  expect(meta.content).toBe(metaBefore)
+  expect(order).toEqual([])
+  visibility = 'visible'
+  document.dispatchEvent(new Event('visibilitychange'))
+  // The returning window settles (here on its time limit), then commits once.
+  vi.advanceTimersByTime(200)
+  expect(run.surface.scrollTop).toBe(500)
+  expect(meta.content).toBe(metaBefore)
+  expect(order).toEqual([
+    `geometry after ${writesBefore} writes`,
+    `renderer after ${run.writes.length} writes`,
+  ])
+  expect(run.writes.length).toBeGreaterThan(writesBefore)
+})
+
+it('a reader whose return was not run by the geometry owner still restores', () => {
+  const run = fixture()
+  run.scroll(500)
+  run.idle()
+  // An owner that never runs its readers must not leave the reader hidden.
+  cleanup.push(ownResumeGeometry())
+  let visibility: DocumentVisibilityState = 'visible'
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+  cleanup.push(() => delete (document as { visibilityState?: unknown }).visibilityState)
+  visibility = 'hidden'
+  document.dispatchEvent(new Event('visibilitychange'))
+  run.scroll(480)
+  visibility = 'visible'
+  document.dispatchEvent(new Event('visibilitychange'))
+  vi.advanceTimersByTime(200)
+  expect(run.surface.scrollTop).toBe(500)
+})
+
+it('keeps a following view on its end when an abandoned switch commits a new layout', () => {
+  const run = fixture({ defaultScrollAnchor: 'bottom' })
+  run.controller.scrollTo('39', 'bottom')
+  run.idle()
+  expect(run.surface.scrollTop).toBe(1800)
+  expect(run.controller.followsEnd()).toBe(true)
+  const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+  cleanup.push(() => agent.mockRestore())
+  Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+  cleanup.push(() => delete (navigator as { standalone?: boolean }).standalone)
+  vi.stubGlobal('innerWidth', 867)
+  vi.stubGlobal('innerHeight', 587)
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  // The geometry owner's commit of the returning window reflows the list (a wider layout).
+  const stopPolicy = installViewportPolicy(document.createElement('div'), 'adaptive', () =>
+    run.reflow(100),
+  )
+  cleanup.push(stopPolicy)
+  cleanup.push(endSnapshotPrelude)
+  // The switcher pictures begin and are abandoned: the page is never seen hidden.
+  beginSnapshotPrelude()
+  extendSnapshotPrelude()
+  vi.stubGlobal('innerWidth', 466)
+  vi.stubGlobal('innerHeight', 596)
+  window.dispatchEvent(new Event('resize'))
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 587)
+  // Child listeners (the scroll view's) run before the owner's, as in a React tree.
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(run.surface.scrollTop).toBe(1800)
+  vi.advanceTimersByTime(200)
+  expect(run.surface.scrollTop).toBe(1900)
   expect(run.controller.followsEnd()).toBe(true)
 })

@@ -891,6 +891,137 @@ it('custom List section spacing changes adjacent gaps and retains the terminal i
   }
 })
 
+it('a run of direct List rows takes the List section spacing to the next group', () => {
+  const style = document.createElement('style')
+  style.textContent = frameworkStyleDeclarations()
+  document.head.append(style)
+  try {
+    for (const spacing of [12, 24]) {
+      const id = `direct-${spacing}`
+      const scroller = mount(
+        () => (
+          <PublicList id={id} listSectionSpacing={spacing}>
+            <p>Lone before plain</p>
+            <Section>
+              <p>Plain</p>
+            </Section>
+            <p>Lone before titled</p>
+            <Section header="Titled">
+              <p>Last</p>
+            </Section>
+          </PublicList>
+        ),
+        {},
+      )(id)
+      const groupEnds = scroller.querySelectorAll(
+        '[data-satin-list-direct-row][data-satin-row-group-end]',
+      )
+      const sections = scroller.querySelectorAll('section')
+      expect(groupEnds).toHaveLength(2)
+      for (const end of groupEnds) {
+        expect(getComputedStyle(end).marginBlockEnd).toBe(`${spacing}px`)
+        expect(getComputedStyle(end).marginBlockEnd).toBe(
+          getComputedStyle(sections[0]!).marginBottom,
+        )
+      }
+    }
+  } finally {
+    style.remove()
+  }
+})
+
+// Native iOS 27: a run of direct rows ends with the section gap, 35 pt before an untitled group
+// and 18 pt plus the header's own allocation before a titled one; compact gives 12 and 6.33 pt.
+it.each([
+  ['default', '35px', '18px'],
+  ['compact', '12px', '6.333333px'],
+] as const)(
+  'a run of direct List rows takes the %s section gaps, shorter before a titled section',
+  (spacing, untitled, titled) => {
+    const style = document.createElement('style')
+    style.textContent = frameworkStyleDeclarations()
+    document.head.append(style)
+    try {
+      const id = `direct-${spacing}`
+      const scroller = mount(
+        () => (
+          <PublicList id={id} listSectionSpacing={spacing}>
+            <p>Lone before plain</p>
+            <Section>
+              <p>Plain</p>
+            </Section>
+            <p>Lone before titled</p>
+            <Section header="Titled">
+              <p>Last</p>
+            </Section>
+          </PublicList>
+        ),
+        {},
+      )(id)
+      // The List declares no custom spacing with `initial`, which browsers treat as unset. The
+      // DOM emulator keeps it as a literal value, so remove it to read the browser's cascade.
+      scroller.style.removeProperty('--satin-list-section-spacing')
+      const [beforeUntitled, beforeTitled] = scroller.querySelectorAll(
+        '[data-satin-list-direct-row][data-satin-row-group-end]',
+      )
+      expect(getComputedStyle(beforeUntitled!).marginBlockEnd).toBe(untitled)
+      expect(getComputedStyle(beforeTitled!).marginBlockEnd).toBe(titled)
+    } finally {
+      style.remove()
+    }
+  },
+)
+
+// Native iOS 27: plain lists have no gap between groups; grouped gaps are wider than inset
+// grouped. Sections and runs of direct rows share each style's gaps.
+it.each(['insetGrouped', 'grouped', 'plain'] as const)(
+  'a %s List spaces sections and runs of direct rows alike',
+  listStyle => {
+    const style = document.createElement('style')
+    style.textContent = frameworkStyleDeclarations()
+    document.head.append(style)
+    try {
+      const id = `groups-${listStyle}`
+      const scroller = mount(
+        () => (
+          <PublicList id={id} listStyle={listStyle}>
+            <p>Lone before untitled</p>
+            <Section>
+              <p>Untitled before untitled</p>
+            </Section>
+            <Section>
+              <p>Untitled before titled</p>
+            </Section>
+            <Section header="Titled">
+              <p>Titled</p>
+            </Section>
+            <p>Lone before titled</p>
+            <Section header="Titled again">
+              <p>Last</p>
+            </Section>
+          </PublicList>
+        ),
+        {},
+      )(id)
+      // `initial` means unset to browsers; the DOM emulator keeps it literally.
+      scroller.style.removeProperty('--satin-list-section-spacing')
+      const [loneUntitled, loneTitled] = scroller.querySelectorAll(
+        '[data-satin-list-direct-row][data-satin-row-group-end]',
+      )
+      const sections = scroller.querySelectorAll('section')
+      const gap = (element: Element, logical = false) =>
+        logical ? getComputedStyle(element).marginBlockEnd : getComputedStyle(element).marginBottom
+      expect(gap(loneUntitled!, true)).toBe(gap(sections[0]!))
+      // A titled group's header takes part of the space, so its gap differs from the plain one.
+      expect(gap(loneTitled!, true)).not.toBe(gap(loneUntitled!, true))
+      if (listStyle === 'plain') expect(gap(sections[0]!)).toBe('0px')
+      if (listStyle === 'grouped') expect(parseFloat(gap(sections[0]!))).toBeGreaterThan(35)
+    } finally {
+      style.remove()
+    }
+  },
+)
+
 it('bare searchable keeps empty-query browsing mounted and interactive', () => {
   function Browse() {
     const [count, setCount] = useState(0)

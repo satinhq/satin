@@ -8,6 +8,9 @@ For a bottom-anchored conversation, `defaultScrollAnchor="bottom"` controls init
 and short-content alignment. `maintainVisibleContentPosition` preserves a visible
 message when items are inserted or removed. Use stable item identities and declare
 targets with `ScrollTarget`. Do not use array indices as message identities.
+Without the prop (or with `false`), a scroll view keeps its offset when content above
+the reader changes; the installed app's browser does not hold visible content in place
+by itself. Set it to `true` for a thread that loads older messages at the top. A hidden or not yet laid-out target never moves the reader.
 
 The `scrollPosition` binding reads and requests the supported target or edge
 position. The framework owns pinning, layout observation and restore. Use `SafeAreaInset edge="bottom"` for supported bottom content. Its accessory

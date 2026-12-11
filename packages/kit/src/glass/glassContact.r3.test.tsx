@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { GlassInteraction } from '../../../glass/dist/rendererContract.js'
 
 // Label animations are not under test here (happy-dom rejects cancelled animations).
-vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {}, glassPressScale: () => 1 }))
+vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {} }))
 const { GlassBackground, GlassButton, GlassEffect } = await import('./GlassEffect.tsx')
 const { MaterialEffectContext } = await import('./liquidContext.ts')
 const { GlassRegionRegistry } = await import('../../../glass/dist/regionRegistry.js')

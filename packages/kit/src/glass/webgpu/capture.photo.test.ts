@@ -134,6 +134,54 @@ describe('photo redraw (review P2): the whole composition, in paint order', () =
       { reason: 'image-decode-failed', fallback: true },
     ])
   })
+  it('captures artwork that never answers as its placeholder without waiting for the network', async () => {
+    const calls: string[] = []
+    const context = {
+      setTransform() {},
+      save() {},
+      restore() {},
+      translate() {},
+      scale() {},
+      beginPath() {},
+      rect() {},
+      roundRect() {},
+      clip() {},
+      fill() {
+        calls.push('placeholder')
+      },
+      fillRect() {
+        calls.push('page')
+      },
+      drawImage() {
+        calls.push('image')
+      },
+    }
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => context,
+    } as unknown as HTMLCanvasElement
+    const before = getGlassErrors().length
+    const started = performance.now()
+    const result = await rasterProductionSourceTiles({
+      scratch: canvas,
+      measured: measured([
+        { ...card, x: 0, y: 0, width: 100, height: 100 },
+        // An unreachable image server: the request neither loads nor fails.
+        { ...photo, imageReady: new Promise(() => {}) },
+      ]),
+      width: 100,
+      height: 100,
+      resolution: 1,
+      dark: false,
+      readback: false,
+    })
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(calls).not.toContain('image')
+    expect(result.incomplete).toBe(false)
+    // Still loading is not a failure: no error, no fallback; its load or error event recaptures.
+    expect(getGlassErrors().slice(before)).toEqual([])
+  })
   it('a missing photo redraws fill, photo and the card above it again, in that order', async () => {
     const calls: string[] = []
     const drawn: HTMLImageElement[] = []

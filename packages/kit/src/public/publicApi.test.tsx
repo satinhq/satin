@@ -1405,6 +1405,145 @@ it('keeps the selected mailbox visible while navigating its detail branch', () =
   expect(selected()).toEqual([])
 })
 
+it('re-renders only the links whose selection changed when the split view navigates', () => {
+  const renders: string[] = []
+  const counted = (id: string, link: ReactNode) => (
+    <React.Profiler key={id} id={id} onRender={() => renders.push(id)}>
+      {link}
+    </React.Profiler>
+  )
+  // Written the obvious way: inline params and arrays, rebuilt on every render of the screen.
+  function Mailboxes() {
+    return (
+      <Screen title="Mailboxes">
+        <List id="counted-mailboxes">
+          <Section>
+            {['inbox', 'flagged', 'drafts', 'sent'].map(id =>
+              counted(
+                `sidebar:${id}`,
+                <NavigationLink<typeof routes> to="mailbox" params={{ id }}>
+                  {`Box ${id}`}
+                </NavigationLink>,
+              ),
+            )}
+          </Section>
+        </List>
+      </Screen>
+    )
+  }
+  function Mailbox({ id }: { id: string }) {
+    return (
+      <Screen title={`Mailbox ${id}`}>
+        <List id={`counted-${id}`}>
+          <Section>
+            {[1, 2, 3].map(message =>
+              counted(
+                `row:${message}`,
+                <NavigationLink<typeof routes>
+                  to="message"
+                  params={{ id: `${id}-${message}` }}
+                  swipeActions={[{ edge: 'trailing', actions: [{ id: 'flag', label: 'Flag' }] }]}
+                  contextMenu={[{ id: 'flag', label: 'Flag' }]}
+                >
+                  {`Message ${message}`}
+                </NavigationLink>,
+              ),
+            )}
+          </Section>
+        </List>
+      </Screen>
+    )
+  }
+  const routes = defineRoutes({
+    home: route(Mailboxes),
+    mailbox: route(Mailbox, { params: { id: param.string() } }),
+    message: route(() => <Screen title="Message">Message body</Screen>, {
+      params: { id: param.string() },
+    }),
+  })
+  adaptiveLayout.horizontal = 'regular'
+  adaptiveLayout.width = 1366
+  act(() => {
+    root = runApp({
+      app,
+      routes,
+      navigation: defineNavigation(routes, { stack: { root: 'home' } }),
+      content: () => <NavigationSplitView />,
+    })
+  })
+  const selected = () =>
+    [...document.querySelectorAll('[aria-current="page"]')].map(row => row.textContent)
+  click('Box inbox')
+  expect(selected()).toEqual(['Box inbox'])
+  // Selecting another mailbox re-renders the two links whose selected state changed.
+  renders.length = 0
+  click('Box flagged')
+  expect(selected()).toEqual(['Box flagged'])
+  expect([...new Set(renders.filter(id => id.startsWith('sidebar:')))].sort()).toEqual([
+    'sidebar:flagged',
+    'sidebar:inbox',
+  ])
+  // Pushing in the detail column changes no selection: no sidebar link or list row renders (a
+  // row's closed context menu does not follow its screen's lifecycle).
+  renders.length = 0
+  click('Message 2')
+  expect(document.body.textContent).toContain('Message body')
+  expect(selected()).toEqual(['Box flagged'])
+  expect(renders).toEqual([])
+})
+
+it('re-renders a kept route body when its params change or a context it reads changes', () => {
+  const Tone = createContext('light')
+  let setTone!: (tone: string) => void
+  function Home() {
+    const navigation = useNavigation<typeof routes>()
+    return (
+      <Screen title="Home">
+        <Button onPress={() => navigation.push('detail', { id: 'a' })}>Open</Button>
+      </Screen>
+    )
+  }
+  function Detail({ id }: { id: string }) {
+    const tone = useContext(Tone)
+    const navigation = useNavigation<typeof routes>()
+    return (
+      <Screen title="Detail">
+        <span data-testid="detail">{`Detail ${id} ${tone}`}</span>
+        <Button onPress={() => navigation.replace('detail', { id: 'b' })}>Replace</Button>
+      </Screen>
+    )
+  }
+  const routes = defineRoutes({
+    home: route(Home),
+    detail: route(Detail, { params: { id: param.string() } }),
+  })
+  const structure = defineNavigation(routes, { stack: { root: 'home' } })
+  function Root() {
+    const [tone, set] = useState('light')
+    setTone = set
+    return (
+      <Tone value={tone}>
+        <NavigationStack<typeof routes, typeof structure> />
+      </Tone>
+    )
+  }
+  act(() => {
+    root = runApp({
+      app,
+      routes,
+      navigation: structure,
+      content: Root,
+    })
+  })
+  const detail = () => [...document.querySelectorAll('[data-testid="detail"]')].at(-1)?.textContent
+  click('Open')
+  expect(detail()).toBe('Detail a light')
+  click('Replace')
+  expect(detail()).toBe('Detail b light')
+  act(() => setTone('dark'))
+  expect(detail()).toBe('Detail b dark')
+})
+
 it('keeps Sidebar accessories and controlled List links on the same destination', () => {
   const mailboxes = [
     { id: 'inbox', label: 'Inbox', value: 0 },

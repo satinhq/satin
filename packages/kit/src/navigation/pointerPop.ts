@@ -22,6 +22,7 @@ import {
   type ScrubDiagnosticState,
 } from './interactivePopTypes.ts'
 import { shouldCompleteInteractivePop } from './motionTokens.ts'
+import { restedVelocity, restOf } from './releaseVelocity.ts'
 import type { ScreenRegistry } from './registry.ts'
 import type { InteractiveScrubFrameLoop } from './scrubFrameLoop.ts'
 import { navigatorTransitionRuntime, type NavigatorStore } from './store.ts'
@@ -229,6 +230,7 @@ export function createPointerPopHandlers(context: PointerPopContext) {
       time: event.timeStamp,
       x: event.clientX - geometry.left,
       y: event.clientY - geometry.top,
+      lift: true,
     })
     const finalGesture = moved.gesture
     const controller = interactiveControllerRef.current
@@ -244,10 +246,15 @@ export function createPointerPopHandlers(context: PointerPopContext) {
         reportGesture('pointerup', event, finalGesture, 'cancelled', 'release-cancel')
       }
       updateScrubDiagnostic(scrubDiagnosticStateRef.current, 'pointer', finalGesture)
+      // Decided from the pointer's own speed (completes); the page is pushed only with the speed a
+      // pen that rested before lifting still has.
       scrubFrameLoopRef.current?.resolve(
         completes ? 'complete' : 'cancel',
         finalGesture.progress,
-        finalGesture.velocityPointsPerSecond,
+        restedVelocity(
+          finalGesture.velocityPointsPerSecond,
+          restOf(finalGesture.rest, event.timeStamp),
+        ),
         event.timeStamp,
       )
     } else {

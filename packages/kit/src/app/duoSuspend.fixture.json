@@ -1,0 +1,652 @@
+{
+ "source": "Installed app on iPhone Duo, iOS 27.2, unfolded landscape-secondary, recorded 2026-12-10 UTC. Events in recorded order; t is ms since launch; inner is window.inner*, client is documentElement.client*, documentScroll is the root scroll offset.",
+ "suspendAndReturn": [
+  {
+   "t": 23600.0,
+   "event": "mq:dark",
+   "visible": true,
+   "inner": [
+    867,
+    669
+   ],
+   "client": [
+    867,
+    669
+   ],
+   "documentScroll": 0,
+   "dark": false
+  },
+  {
+   "t": 23648.0,
+   "event": "orientationchange",
+   "visible": true,
+   "inner": [
+    867,
+    669
+   ],
+   "client": [
+    867,
+    669
+   ],
+   "documentScroll": 0,
+   "dark": false
+  },
+  {
+   "t": 23649.0,
+   "event": "resize",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    669
+   ],
+   "documentScroll": 73,
+   "dark": false
+  },
+  {
+   "t": 23649.0,
+   "event": "window.scroll",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    669
+   ],
+   "documentScroll": 73,
+   "dark": false
+  },
+  {
+   "t": 23665.0,
+   "event": "mq:dark",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    669
+   ],
+   "documentScroll": 73,
+   "dark": true
+  },
+  {
+   "t": 23677.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    466,
+    596
+   ],
+   "documentScroll": 73,
+   "dark": true
+  },
+  {
+   "t": 23727.0,
+   "event": "window.scroll",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    466,
+    596
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 23727.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    466,
+    596
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 23736.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    466,
+    596
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 23786.0,
+   "event": "orientationchange",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 23811.0,
+   "event": "blur",
+   "visible": false,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 23812.0,
+   "event": "visibility:hidden",
+   "visible": false,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26193.0,
+   "event": "focus",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26195.0,
+   "event": "focus",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26195.0,
+   "event": "window.scroll",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26196.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26201.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26217.0,
+   "event": "visibility:visible",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26249.0,
+   "event": "resize",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26250.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26257.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26270.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26280.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26384.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  },
+  {
+   "t": 26545.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": true
+  }
+ ],
+ "abandonedSuspend": [
+  {
+   "t": 73852.0,
+   "event": "mq:dark",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": false
+  },
+  {
+   "t": 73944.0,
+   "event": "orientationchange",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 0,
+   "dark": false
+  },
+  {
+   "t": 73945.0,
+   "event": "resize",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": false
+  },
+  {
+   "t": 73956.0,
+   "event": "mq:dark",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73964.0,
+   "event": "orientationchange",
+   "visible": true,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73964.0,
+   "event": "blur",
+   "visible": false,
+   "inner": [
+    466,
+    596
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73965.0,
+   "event": "focus",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73966.0,
+   "event": "focus",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73966.0,
+   "event": "visibility:visible",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 73966.0,
+   "event": "visibility:visible",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74005.0,
+   "event": "resize",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74006.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    951,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74028.0,
+   "event": "resize",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74029.0,
+   "event": "window.scroll",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74029.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    951,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74053.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74053.0,
+   "event": "ro:html",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  },
+  {
+   "t": 74070.0,
+   "event": "frame",
+   "visible": true,
+   "inner": [
+    867,
+    587
+   ],
+   "client": [
+    867,
+    587
+   ],
+   "documentScroll": 82,
+   "dark": true
+  }
+ ]
+}

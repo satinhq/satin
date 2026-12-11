@@ -31,6 +31,9 @@ import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { NavigationLayoutContext } from '../layout/navigationLayoutContext.ts'
 import { hasActivePresentation } from './activity.ts'
 import { Toggle } from '../list-form/Toggle.tsx'
+import { Toggle as PublicToggle } from '../public/controls.tsx'
+import { RowMemoContext } from '../list-form/rowMemo.ts'
+import type { ToggleStyle } from '../public/controlStyle.tsx'
 import { Slider } from '../list-form/Slider.tsx'
 // Focus/layout tests use an already-ready renderer; cold readiness is tested separately.
 const coldGlass = vi.hoisted(() => ({ enabled: false }))
@@ -3280,3 +3283,30 @@ it.each([
     expect(direct.dataset.satinScrollIndicatorOwned).toBe('true')
   },
 )
+
+it('does not keep what a row presents: a control in its sheet renders with its parent', () => {
+  const bodies: string[] = []
+  const style: ToggleStyle = {
+    semantics: 'switch',
+    makeBody: () => {
+      bodies.push('body')
+      return <span data-body>body</span>
+    },
+  }
+  const onChange = () => {}
+  // As a row in a List would: the sheet is presented from inside a kept row.
+  const row = () => (
+    <RowMemoContext value={true}>
+      <Sheet isPresented onPresentedChange={() => {}} title="Details">
+        <PublicToggle label="Wi-Fi" isOn onChange={onChange} toggleStyle={style} />
+      </Sheet>
+    </RowMemoContext>
+  )
+  render(row())
+  const before = bodies.length
+  expect(before).toBeGreaterThan(0)
+  // Equal props: kept in a row, but inside the sheet it renders with its parent.
+  render(row())
+  expect(bodies.length).toBeGreaterThan(before)
+  render(null)
+})

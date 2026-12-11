@@ -7,6 +7,8 @@ export function bindMenuTriggerHold(
   show: (sample: MenuContactSample) => void,
 ) {
   let pending: MenuContactSample | undefined
+  /** Where the held finger touched down: it may drift up to 10 px before the hold opens. */
+  let downPoint = { x: 0, y: 0 }
   let timer: ReturnType<typeof setTimeout> | undefined
   const clear = () => {
     clearTimeout(timer)
@@ -16,6 +18,7 @@ export function bindMenuTriggerHold(
     if (!event.isPrimary || event.button !== 0) return
     clear()
     pending = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+    downPoint = { x: event.clientX, y: event.clientY }
     timer = setTimeout(() => {
       if (!pending) return
       const sample = pending
@@ -29,11 +32,10 @@ export function bindMenuTriggerHold(
     if (pending) pending.touchId = event.changedTouches[0]!.identifier
   }
   const move = (event: PointerEvent) => {
-    if (
-      pending?.pointerId === event.pointerId &&
-      Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 10
-    )
-      clear()
+    if (pending?.pointerId !== event.pointerId) return
+    if (Math.hypot(event.clientX - downPoint.x, event.clientY - downPoint.y) > 10) clear()
+    // The menu takes the finger where it is when the hold opens it.
+    else pending = { ...pending, x: event.clientX, y: event.clientY }
   }
   const end = (event: PointerEvent) => {
     if (pending?.pointerId === event.pointerId) clear()

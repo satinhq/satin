@@ -2,8 +2,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createScrollSurfaceRegistry } from './registry.ts'
 import { insertionMotion } from './insertionMotion.ts'
+import { SCROLL_POSITION_IDLE } from './readingPosition.ts'
 import { createBottomInsetGeometry } from '../safe-area/bottomInsetGeometry.ts'
 import { createScrollPositionController, type ScrollPositionOptions } from './position.ts'
+import { beginHold, ownResumeGeometry, runResumeReaders } from '../app/resumeGeometry.ts'
 
 let deliverLayout: (elements?: Element[]) => void
 const cleanup: (() => void)[] = []
@@ -93,9 +95,18 @@ function fixture(
     class extends NativeResizeObserver {
       constructor(callback: ResizeObserverCallback) {
         super(callback)
+        // An element with a `data-measured-height` reports that box height in its entry.
         deliverLayout = (elements = [surface, content, owner, accessory]) =>
           callback(
-            elements.map(target => ({ target }) as unknown as ResizeObserverEntry),
+            elements.map(target => {
+              const measured = (target as HTMLElement).dataset.measuredHeight
+              return (measured === undefined
+                ? { target }
+                : {
+                    target,
+                    contentRect: { height: Number(measured) },
+                  }) as unknown as ResizeObserverEntry
+            }),
             this,
           )
       }
@@ -111,6 +122,7 @@ function fixture(
   cleanup.push(controller.dispose)
   return {
     surface,
+    accessory,
     controller,
     add,
     frame: advanceFrame,
@@ -161,6 +173,12 @@ function fixture(
     },
     resize(height: number) {
       viewport = height
+      controller.reconcile()
+    },
+    resizeAndPrepend(height: number, amount: number) {
+      viewport = height
+      shift += amount
+      extent += amount
       controller.reconcile()
     },
     read(offset: number) {
@@ -747,6 +765,65 @@ it('waits for separately delivered inset owners before closing initial layout', 
   expect(animate.mock.calls[0]?.[0][0]?.translate).toBe('0 22px')
 })
 
+it('opens at a composer whose first measured height arrives on a later layout', () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  const run = fixture()
+  const inset = createBottomInsetGeometry()
+  cleanup.push(inset.attach(run.surface))
+  const animate = animatePresentedContent(run.surface)
+  run.accessory.dataset.measuredHeight = '0'
+  run.layout()
+  run.frame()
+  run.frame()
+  run.accessory.dataset.measuredHeight = '96'
+  run.layout([run.accessory])
+  run.surface.style.paddingBottom = '96px'
+  inset.publish(96)
+  expect(run.surface.scrollTop).toBe(296)
+  expect(animate).not.toHaveBeenCalled()
+  run.frame()
+  run.surface.style.paddingBottom = '118px'
+  inset.publish(118)
+  expect(animate.mock.calls[0]?.[0][0]?.translate).toBe('0 22px')
+})
+
+it("animates an accessory that first appears after the reader's input", () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  const run = fixture()
+  const inset = createBottomInsetGeometry()
+  cleanup.push(inset.attach(run.surface))
+  const animate = animatePresentedContent(run.surface)
+  run.accessory.dataset.measuredHeight = '0'
+  run.layout()
+  run.frame()
+  document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  run.frame()
+  run.accessory.dataset.measuredHeight = '96'
+  run.layout([run.accessory])
+  run.surface.style.paddingBottom = '96px'
+  inset.publish(96)
+  expect(run.surface.scrollTop).toBe(296)
+  expect(animate).toHaveBeenCalledOnce()
+})
+
+it('settles opening around an accessory that stays at zero height', () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  const run = fixture()
+  const inset = createBottomInsetGeometry()
+  cleanup.push(inset.attach(run.surface))
+  const animate = animatePresentedContent(run.surface)
+  run.accessory.dataset.measuredHeight = '0'
+  run.layout()
+  for (let frame = 0; frame < 120; frame++) run.frame()
+  // Long after opening, the accessory appears: an ordinary resize, not part of opening.
+  run.accessory.dataset.measuredHeight = '96'
+  run.layout([run.accessory])
+  run.surface.style.paddingBottom = '96px'
+  inset.publish(96)
+  expect(run.surface.scrollTop).toBe(296)
+  expect(animate).toHaveBeenCalledOnce()
+})
+
 it('keeps initial layout open when its closing reconcile cannot adopt the inset', () => {
   const run = fixture()
   const inset = createBottomInsetGeometry()
@@ -835,6 +912,102 @@ it('keeps a plain reader through visible width reflow without following appended
   expect(run.surface.scrollTop).toBe(193)
 })
 
+// Native iOS 27: a ScrollView over an eager VStack keeps its offset when rows are inserted,
+// removed or collapsed above the reader. Without maintainVisibleContentPosition, so does Satin.
+it.each<[string, ScrollPositionOptions]>([
+  ['a ref alone', {}],
+  ['a top anchor', { defaultScrollAnchor: 'top' }],
+  ['a geometry observer', { onScrollGeometryChange() {} }],
+  ['a bound position', { scrollPosition: { id: null, onChange() {} } }],
+  ['a bottom anchor scrolled up', { defaultScrollAnchor: 'bottom' }],
+  ['keeping visible content turned off', { maintainVisibleContentPosition: false }],
+])('keeps its offset when rows change above the reader, with %s', (_, options) => {
+  const run = fixture(options)
+  run.read(65)
+  run.prepend(150)
+  expect(run.surface.scrollTop).toBe(65)
+  run.moveRows(-40)
+  expect(run.surface.scrollTop).toBe(65)
+})
+
+it('keeps the row being read through edits above it when asked to', () => {
+  const run = fixture({ maintainVisibleContentPosition: true })
+  run.read(65)
+  run.prepend(150)
+  expect(run.surface.scrollTop).toBe(215)
+  run.moveRows(-40)
+  expect(run.surface.scrollTop).toBe(175)
+})
+
+it('does not move the reader to an anchor that is not laid out when content changes above it', () => {
+  const run = fixture({ maintainVisibleContentPosition: true })
+  run.read(65)
+  expect(run.controller.readingAnchor()?.id).toBe('1')
+  // hidden and display:none both lay the target out as an empty box at the origin.
+  const anchor = run.surface.firstElementChild!.children[1] as HTMLElement
+  anchor.hidden = true
+  anchor.getBoundingClientRect = () => ({ top: 0, height: 0 }) as DOMRect
+  run.prepend(150)
+  expect(run.surface.scrollTop).toBe(65)
+})
+
+it('keeps the row being read as close as the range allows when edits push it past an end', () => {
+  const nearTop = fixture({ maintainVisibleContentPosition: true })
+  nearTop.read(30)
+  nearTop.moveRows(-40)
+  expect(nearTop.surface.scrollTop).toBe(0)
+  cleanup.splice(0).forEach(stop => stop())
+  document.body.replaceChildren()
+  const nearBottom = fixture({ maintainVisibleContentPosition: true })
+  nearBottom.read(150)
+  nearBottom.moveRows(80)
+  expect(nearBottom.surface.scrollTop).toBe(200)
+})
+
+it('goes idle after keeping the row being read', () => {
+  vi.useFakeTimers()
+  const run = fixture({ maintainVisibleContentPosition: true })
+  // After the controller's own disposal, which still cancels its frames.
+  cleanup.push(() => vi.useRealTimers())
+  let idles = 0
+  run.surface.addEventListener(SCROLL_POSITION_IDLE, () => idles++)
+  run.read(65)
+  run.prepend(150)
+  vi.advanceTimersByTime(150 * 20)
+  expect(run.surface.scrollTop).toBe(215)
+  expect(idles).toBeLessThanOrEqual(3)
+})
+
+it('settles when a geometry callback resizes content above the row being read', () => {
+  let armed = false
+  let grown = false
+  let calls = 0
+  const run = fixture({
+    maintainVisibleContentPosition: true,
+    onScrollGeometryChange() {
+      calls++
+      if (!armed || grown) return
+      grown = true
+      run.prepend(30)
+    },
+  })
+  run.read(65)
+  armed = true
+  calls = 0
+  run.prepend(150)
+  expect(run.surface.scrollTop).toBe(245)
+  expect(calls).toBeLessThanOrEqual(3)
+  run.controller.reconcile()
+  expect(run.surface.scrollTop).toBe(245)
+})
+
+it('keeps the row being read when the viewport resizes in the same layout as an edit above', () => {
+  const run = fixture({ maintainVisibleContentPosition: true })
+  run.read(65)
+  run.resizeAndPrepend(80, 50)
+  expect(run.surface.scrollTop).toBe(115)
+})
+
 it('reference adopts an append baseline while a finger holds a pinned chat', () => {
   const run = fixture()
   const animate = animatePresentedContent(run.surface)
@@ -848,4 +1021,51 @@ it('reference adopts an append baseline while a finger holds a pinned chat', () 
   expect(run.surface.scrollTop).toBe(250)
   expect(run.controller.followsEnd()).toBe(true)
   expect(animate).not.toHaveBeenCalled()
+})
+
+function visibilityControl() {
+  let visibility: DocumentVisibilityState = 'visible'
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+  cleanup.push(() => delete (document as { visibilityState?: unknown }).visibilityState)
+  return (next: DocumentVisibilityState) => {
+    visibility = next
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+}
+
+it('a following view on an abandoned switch reconciles after the geometry owner commits', () => {
+  const run = fixture()
+  expect(run.surface.scrollTop).toBe(200)
+  const setVisibility = visibilityControl()
+  cleanup.push(ownResumeGeometry())
+  // The switcher pictures begin; the page is never seen hidden.
+  beginHold()
+  run.grow(100, false)
+  setVisibility('visible')
+  // Not against the held layout: the owner has not committed the returning window yet.
+  expect(run.surface.scrollTop).toBe(200)
+  runResumeReaders()
+  expect(run.surface.scrollTop).toBe(300)
+})
+
+it('reconciles a return once when the owner commits before visibilitychange', () => {
+  const run = fixture()
+  // After the fixture, so its controller is disposed before real timers return.
+  vi.useFakeTimers()
+  cleanup.push(() => vi.useRealTimers())
+  const setVisibility = visibilityControl()
+  cleanup.push(ownResumeGeometry())
+  beginHold()
+  setVisibility('hidden')
+  run.grow(100, false)
+  // The owner takes the return at focus and runs its readers.
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+  runResumeReaders()
+  expect(run.surface.scrollTop).toBe(300)
+  // The late visibilitychange belongs to the return the owner already reconciled: it neither
+  // reconciles again nor leaves a deferred reconcile behind.
+  const timers = vi.getTimerCount()
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(run.surface.scrollTop).toBe(300)
+  expect(vi.getTimerCount()).toBe(timers)
 })

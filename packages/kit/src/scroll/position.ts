@@ -1,3 +1,9 @@
+import {
+  afterResumeGeometry,
+  holdGeneration,
+  resumeFromVisibility,
+  resumeGeometryOwned,
+} from '../app/resumeGeometry.ts'
 import { setProgrammaticScrollTop } from './nativeScroll.ts'
 import { createReadingPosition, refreshTranslation, scrollTopInset } from './readingPosition.ts'
 import type { ReadingAnchor } from './types.ts'
@@ -29,6 +35,8 @@ export type ScrollPositionOptions = Readonly<{
   onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void
 }>
 export type ScrollTargets = Map<string, HTMLElement>
+/** Frames an inset owner may stay at zero height before opening settles without it. */
+const OPENING_ZERO_FRAMES = 30
 
 /** Vertical, normal-flow targets. Native scrolling still owns gestures and momentum. */
 export function createScrollPositionController(
@@ -252,11 +260,9 @@ export function createScrollPositionController(
       return
     }
     if (options().defaultScrollAnchor === 'bottom' && pinned && !touching) setOffset(maximum())
-    else if (options().maintainVisibleContentPosition && reading.anchor()) {
-      const anchor = reading.anchor()!
-      const target = targets.get(anchor.id)
-      if (target) setOffset(surface.scrollTop + top(target) - scrollTopInset(surface) - anchor.top)
-    }
+    // A hidden or unlaid anchor does not move the reader; the kept offset clamps to the range.
+    else if (options().maintainVisibleContentPosition && reading.anchor())
+      reading.keep(reading.anchor()!)
     movedWhileHidden = false
     insertion.reconcile(
       options().defaultScrollAnchor === 'bottom' && pinned && !touching,
@@ -290,10 +296,27 @@ export function createScrollPositionController(
     // The caller publishes after insertion geometry has adopted the completed offset write.
     if (!settingOffset) publish()
   }
+  // Put a following view back on its bottom (or a reader on its anchor) before it paints,
+  // after the returning window's geometry is committed (see resumeGeometry.ts).
+  let returnPending = false
+  let reconciledHold = -1
+  const resumeReconcile = () => {
+    if (!returnPending || surface.ownerDocument.visibilityState === 'hidden') return
+    returnPending = false
+    reconciledHold = holdGeneration()
+    reconcile()
+  }
   const onVisibilityChange = () => {
-    if (surface.ownerDocument.visibilityState === 'hidden') movedWhileHidden = true
-    // Put a following view back on its bottom (or a reader on its anchor) before it paints.
-    else reconcile()
+    if (surface.ownerDocument.visibilityState === 'hidden') {
+      movedWhileHidden = true
+      returnPending = true
+      return
+    }
+    // The owner already reconciled this return, which began at an earlier sign such as focus.
+    if (resumeGeometryOwned() && !returnPending && reconciledHold === holdGeneration()) return
+    // A geometry owner may still be holding the window; with one installed, reconcile after it.
+    returnPending = true
+    resumeFromVisibility(resumeReconcile)
   }
   const stopInsertionForInput = () => {
     const travel = insertion.offset()
@@ -350,6 +373,7 @@ export function createScrollPositionController(
   window.addEventListener('pointercancel', onPointerUp, { passive: true })
   surface.addEventListener('wheel', onWheel, { passive: true })
   surface.ownerDocument.addEventListener('visibilitychange', onVisibilityChange)
+  const stopResume = afterResumeGeometry('scroll', resumeReconcile)
   const initialOwners = new Set<Element>([surface])
   for (let owner = surface.parentElement; owner; owner = owner.parentElement) {
     if (owner.dataset.satinSafeAreaInset !== 'bottom') continue
@@ -357,17 +381,62 @@ export function createScrollPositionController(
     const accessory = owner.querySelector(':scope > [data-satin-inset-accessory]')
     if (accessory) initialOwners.add(accessory)
   }
+  const settleInitialLayout = () => {
+    if (!initialLayout || initialOwners.size || layoutFrame) return
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0
+      if (surface.clientHeight === 0) return
+      // Let every inset owner's observer publish before adopting visible layout.
+      initialLayoutReady = true
+      endOpeningInput()
+      reconcile()
+    })
+  }
+  // An owner measured at zero (a lazy composer, a late font or image) has not laid out yet; its
+  // first height is still part of opening. The reader's first input ends opening regardless, and
+  // an owner that stays at zero is settled after a bounded number of frames.
+  const reportedZero = new Set<Element>()
+  let zeroFrames = 0
+  let zeroFrame = 0
+  const settleZeroOwners = () => {
+    if (zeroFrame || !initialLayout) return
+    const step = () => {
+      zeroFrame = 0
+      if (!initialLayout || ![...initialOwners].every(owner => reportedZero.has(owner))) return
+      if (++zeroFrames < OPENING_ZERO_FRAMES) {
+        zeroFrame = requestAnimationFrame(step)
+        return
+      }
+      initialOwners.clear()
+      settleInitialLayout()
+    }
+    zeroFrame = requestAnimationFrame(step)
+  }
+  const onOpeningInput = () => {
+    endOpeningInput()
+    initialOwners.clear()
+    settleInitialLayout()
+  }
+  const openingInputs = ['pointerdown', 'keydown', 'wheel'] as const
+  const endOpeningInput = () => {
+    for (const type of openingInputs)
+      surface.ownerDocument.removeEventListener(type, onOpeningInput, true)
+  }
+  for (const type of openingInputs)
+    surface.ownerDocument.addEventListener(type, onOpeningInput, { capture: true, passive: true })
+  const measuredHeight = (entry: ResizeObserverEntry) =>
+    entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height
   const resize = new ResizeObserver(entries => {
     if (surface.clientHeight > 0) {
-      for (const entry of entries) initialOwners.delete(entry.target)
-      if (initialLayout && !initialOwners.size && !layoutFrame)
-        layoutFrame = requestAnimationFrame(() => {
-          layoutFrame = 0
-          if (surface.clientHeight === 0) return
-          // Let every inset owner's observer publish before adopting visible layout.
-          initialLayoutReady = true
-          reconcile()
-        })
+      for (const entry of entries) {
+        if (entry.target === surface || measuredHeight(entry) !== 0) {
+          initialOwners.delete(entry.target)
+          reportedZero.delete(entry.target)
+        } else reportedZero.add(entry.target)
+      }
+      settleInitialLayout()
+      if (initialOwners.size && [...initialOwners].every(owner => reportedZero.has(owner)))
+        settleZeroOwners()
     }
     reconcile()
   })
@@ -457,6 +526,8 @@ export function createScrollPositionController(
       insertion.cancel()
       cancelAnimationFrame(mutationFrame)
       cancelAnimationFrame(layoutFrame)
+      cancelAnimationFrame(zeroFrame)
+      endOpeningInput()
       resize.disconnect()
       mutations.disconnect()
       surface.removeEventListener(BOTTOM_INSET_CHANGED, reconcileSize)
@@ -466,6 +537,7 @@ export function createScrollPositionController(
       window.removeEventListener('pointercancel', onPointerUp)
       surface.removeEventListener('wheel', onWheel)
       surface.ownerDocument.removeEventListener('visibilitychange', onVisibilityChange)
+      stopResume()
     },
   }
 }

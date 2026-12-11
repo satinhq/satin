@@ -1,12 +1,6 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
-} from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ControlLens, trackThumbContact, type ControlLensHandle } from '../glass/ControlLens.tsx'
+import { onPressTouchDown } from '../press/session/dispatcher.ts'
 import { requestGlassSourceDamage } from '../glass/sourceDamage.ts'
 import { CONTROL_LIFT, controlLensSize } from '../glass/lens/controlLift.ts'
 import { SliderContact, type SliderFrame } from './sliderContact.ts'
@@ -89,6 +83,13 @@ function SliderControl({
   if (!(max > min)) throw new Error('Slider bounds must be ordered numbers (min < max).')
   if (step !== undefined && !(step > 0)) throw new Error('Slider step must be greater than zero.')
   const root = useRef<HTMLDivElement>(null)
+  const touchDown = useRef<(event: PointerEvent) => void>(() => {})
+  // The thumb takes its touch at the touch-down, before the glass around it is offered one.
+  useLayoutEffect(() => {
+    const element = root.current
+    if (!element) return
+    return onPressTouchDown(element, event => touchDown.current(event))
+  }, [])
   const thumb = useRef<HTMLSpanElement>(null)
   const thumbHit = useRef<HTMLSpanElement>(null)
   const fill = useRef<HTMLSpanElement>(null)
@@ -197,9 +198,9 @@ function SliderControl({
     [],
   )
 
-  function begin(event: ReactPointerEvent<HTMLDivElement>) {
+  function begin(event: PointerEvent) {
     const element = root.current
-    if (disabled || event.button !== 0 || contact.active || !element) return
+    if (disabled || !event.isPrimary || event.button !== 0 || contact.active || !element) return
     const box = element.getBoundingClientRect()
     const thumbCenter = box.left + THUMB_HALF_WIDTH_PT + contact.sample(time()).position * travel()
     // As UISlider, only the thumb takes a drag; the rest of the row stays scrollable.
@@ -218,7 +219,7 @@ function SliderControl({
       if (result === 'drag') commit()
       paintNow()
     }
-    const finger = trackThumbContact(event.nativeEvent, element, {
+    const finger = trackThumbContact(event, element, {
       move,
       up(x, y, at) {
         // WebKit can coalesce the last move into release. It is still a valid finger sample;
@@ -257,6 +258,11 @@ function SliderControl({
     schedule()
   }
 
+  // The touch-down handler sees the committed render's props, never a render React discarded.
+  useLayoutEffect(() => {
+    touchDown.current = begin
+  })
+
   const stops = ticks && step !== undefined ? Math.floor((max - min) / step + 1e-9) : 0
   return (
     <div
@@ -267,8 +273,6 @@ function SliderControl({
       data-satin-horizontal-drag={disabled ? undefined : 'both'}
       aria-disabled={disabled || undefined}
       style={tint ? ({ '--satin-list-accent': tint } as CSSProperties) : undefined}
-      data-satin-glass-own-contact="true"
-      onPointerDown={begin}
     >
       {/* The native range input carries keyboard and VoiceOver adjustment; it takes no touches. */}
       <input

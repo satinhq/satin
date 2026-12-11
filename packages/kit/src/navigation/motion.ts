@@ -15,6 +15,7 @@ import type {
   TransitionControllerContext,
 } from './types.ts'
 import { createNavigationReleaseTrajectory } from './releaseTrajectory.ts'
+import { NAVIGATION_SETTLE_SPEED_PX_PER_SECOND, restedVelocity } from './releaseVelocity.ts'
 import {
   NAVIGATION_DURATION_MS,
   NAVIGATION_EASING_CSS,
@@ -44,6 +45,35 @@ import {
   samplePushOrigins,
   traceTracks,
 } from './transitionPose.ts'
+
+/** A back-swipe release blends from settling to carrying on across this band of live finger
+ * speed (releaseInteractive). The band spans the lifts measured on iPhone 16e: cancels near
+ * 115 pt/s settle, completes at 900-1100 pt/s carry. It is not UIKit's completion rule (the
+ * reverse tolerance), which decides where the release goes, not how it starts. */
+export const RELEASE_SETTLE_SPEED_PX_PER_SECOND = NAVIGATION_SETTLE_SPEED_PX_PER_SECOND
+export const RELEASE_CARRY_SPEED_PX_PER_SECOND = 600
+/** How far ahead of the drawn page a lift may start a carrying release: the travel during the
+ * 16-25 ms the lift takes to reach the page (owner's iPhone). */
+export const RELEASE_DELIVERY_S = 0.025
+/** How much later a settling release's clock starts than its installation: about the frames a
+ * new release takes to reach the screen (iPhone 16e: 33 ms left a 10-12 pt step, 50 ms a held
+ * frame). A partly carrying release waits proportionally less. */
+export const RELEASE_SETTLE_DELAY_MS = 42
+
+
+/** Marks a covered page's large title hidden for the push that covers it (styles.css). */
+export const PUSHED_AWAY_TITLE_ATTRIBUTE = 'data-satin-large-title-pushed-away'
+
+/** The covered page's own large title: not one inside a stack or tab view nested in its content
+ * (those have screen containers of their own). */
+function coveredLargeTitle(screen: HTMLElement) {
+  const titles = screen.querySelectorAll?.<HTMLElement>(
+    '[data-satin-scroll-title], [data-satin-list-title], [data-satin-screen-title]',
+  )
+  for (const title of titles ?? [])
+    if ((title.closest?.('[data-satin-screen-container]') ?? screen) === screen) return title
+  return undefined
+}
 
 // Re-exported so existing imports of navigation/motion.ts keep working.
 export {
@@ -171,11 +201,15 @@ export function createAnimatedTransitionController(
   let imagePreparation: AbortController | undefined
   let preparationFrame = 0
   let preparationOwner: HTMLElement | undefined
+  // The covered page's large title, hidden while a push covers it.
+  let pushedAwayTitle: HTMLElement | undefined
   const clearPreparation = () => {
     imagePreparation?.abort()
     imagePreparation = undefined
     if (preparationFrame) window.cancelAnimationFrame(preparationFrame)
     preparationFrame = 0
+    pushedAwayTitle?.removeAttribute(PUSHED_AWAY_TITLE_ATTRIBUTE)
+    pushedAwayTitle = undefined
     preparationOwner?.removeAttribute('data-satin-push-playing')
     preparationOwner = undefined
   }
@@ -239,6 +273,7 @@ export function createAnimatedTransitionController(
     velocityPointsPerSecond = 0,
     finalRawProgress?: number,
     inputVelocityPointsPerSecond = velocityPointsPerSecond,
+    startDelayMs = 0,
   ) => {
     if (lifecycle === 'completed') return
     if (prefersReducedMotion() || typeof window === 'undefined') {
@@ -374,7 +409,7 @@ export function createAnimatedTransitionController(
       // DocumentTimeline.currentTime is the last rendering timestamp and can
       // be stale after route preparation. Starting there spends spring time
       // before this release exists. The default document timeline has origin 0.
-      const releaseStart = performance.now()
+      const releaseStart = performance.now() + startDelayMs
       for (const animation of activeAnimations) {
         animation.startTime = releaseStart
         const target = (animation.effect as KeyframeEffect | null)?.target
@@ -442,6 +477,16 @@ export function createAnimatedTransitionController(
     ]).then(
       () => {
         if (superseded(generation) || activeAnimations !== preparedAnimations) return
+        // iOS 27 takes the covered page's large title away as a push starts to move (iPhone 16e)
+        // rather than sliding it off with the page; a pop slides it back in. It goes in the
+        // frame the tracks start, never earlier, so the push is not delayed.
+        if (binding?.direction === 'push' && binding.secondary) {
+          const title = coveredLargeTitle(binding.secondary)
+          if (title) {
+            title.setAttribute(PUSHED_AWAY_TITLE_ATTRIBUTE, '')
+            pushedAwayTitle = title
+          }
+        }
         const start = performance.now()
         for (const animation of preparedAnimations) {
           animation.currentTime = 0
@@ -513,17 +558,20 @@ export function createAnimatedTransitionController(
     // Do not apply the native controller's internal flick boost to Satin's visible tangent.
     const releaseVelocity = velocity
     if (!scrollSource || prefersReducedMotion()) {
-      // Raw input can be delivered and released before the native scrub's
-      // first frame attaches. It chooses the endpoint, not a pose we painted.
-      // Starting the curve at that unpresented raw position skips the slide.
+      // Touch input drove this pop (a contact held through a settling push, one taken during
+      // another transition), or it lifted before the native scrub's first frame attached. The
+      // raw position chooses the endpoint; the curve starts from the last painted pose.
+      // A finger that rested before lifting starts the curve without its stale speed here too.
+      const restedSpeed = restedVelocity(releaseVelocity, decision)
       recordMotionPreparation(() => ({
         kind: 'navigation-unattached-release',
         at: performance.now(),
         raw,
         renderedProgress: progress,
         velocity: releaseVelocity,
+        trackingVelocity: restedSpeed,
       }))
-      animate(endpoint(raw ?? progress), releaseVelocity)
+      animate(endpoint(raw ?? progress), restedSpeed)
       return
     }
     recordMotionPreparation(() => ({
@@ -544,25 +592,76 @@ export function createAnimatedTransitionController(
     // scroller does not carry it past the lift), so the clock starts now: starting it at the lift
     // added the delivery delay's travel a second time (owner, Oct 4: first release frames at up to
     // 2.07x the finger's speed). An explicit cancel (touchcancel) starts from the scroller's pose.
+    //
+    // A release starts from the drawn page, and from at most the travel of that delivery
+    // delay (RELEASE_DELIVERY_S) ahead of it toward the finger: the page trails the finger by
+    // design (about 27 pt on iPhone 16e), and a release from the full finger position stepped by
+    // that trail.
+    //
+    // A release that settles (a slow lift, or one after the finger stopped: most cancels) also
+    // starts its clock RELEASE_SETTLE_DELAY_MS after installation. A new release reaches the
+    // screen about three frames after it is installed (iPhone 16e); a clock started at install
+    // showed it already 20-28 pt into its curve where native moves 4-8 pt, while the stopped
+    // scroller held the page. A release that carries on keeps the install clock and its lead:
+    // the scroller's own momentum covers those frames, and holding the start pose dipped the
+    // page back 10-20 pt. Between the two (RELEASE_SETTLE_SPEED to RELEASE_CARRY_SPEED of live
+    // finger speed) the delay and the lead blend, so neighbouring speeds start alike.
     const source = scrollSource
     const sourcePosition = sampleSourceProgress()
     const unmoved = source.source.scrollLeft === source.attachedX
-    const position =
+    const width = binding?.width || 1
+    // The spring starts at the speed the finger really had (restedVelocity). Where the release
+    // starts, and when its clock runs, follow the native scroller instead: after the lift it
+    // coasts on at the finger's retained speed until the release reaches the screen, even after a
+    // rest (iPhone 16e: 122 -> 130 -> 138 pt after a 45 ms rest), and a release settling from
+    // the drawn pose behind it dipped back 14-18 pt.
+    const liveVelocity = restedVelocity(releaseVelocity, decision)
+    const coastVelocity = Number.isFinite(releaseVelocity) ? releaseVelocity : 0
+    const carry =
+      target === 'cancel'
+        ? 0
+        : Math.min(
+            1,
+            Math.max(
+              0,
+              (Math.abs(coastVelocity) - RELEASE_SETTLE_SPEED_PX_PER_SECOND) /
+                (RELEASE_CARRY_SPEED_PX_PER_SECOND - RELEASE_SETTLE_SPEED_PX_PER_SECOND),
+            ),
+          )
+    // A computed transform still at rest while the scroller has moved is stale (no
+    // scroll-driven frame yet): the scroller's own position describes the drawn page then.
+    const scrolled = boundProgress(scrubbedProgress(source, width))
+    const drawn = sourcePosition === 0 && scrolled > 0 ? scrolled : sourcePosition
+    const lead = (coastVelocity * RELEASE_DELIVERY_S * carry) / width
+    // Toward the finger by at most the lead; never past the drawn page away from it.
+    const towardFinger =
+      unmoved || raw === undefined
+        ? 0
+        : Math.min(Math.max(0, lead), Math.max(Math.min(0, lead), boundProgress(raw) - drawn))
+    const position = drawn + towardFinger
+    // Completion is decided from the finger, as UIKit does: the lead and the settling start only
+    // move where the animation begins.
+    const decisionPose =
       target === 'cancel' || unmoved || raw === undefined
-        ? sourcePosition
-        : furtherAlong(sourcePosition, boundProgress(raw), releaseVelocity)
+        ? drawn
+        : furtherAlong(drawn, boundProgress(raw), releaseVelocity)
+    const startDelay = RELEASE_SETTLE_DELAY_MS * (1 - carry)
     recordMotionPreparation(() => ({
       kind: 'navigation-tracking-release',
       at: performance.now(),
       liftAt,
       position,
+      decisionPose,
       sourcePosition,
       raw,
       unmoved,
+      carry,
+      startDelay,
       inputVelocity: velocity,
-      trackingVelocity: releaseVelocity,
+      coastVelocity,
+      trackingVelocity: liveVelocity,
     }))
-    animate(endpoint(position), releaseVelocity, position, velocity)
+    animate(endpoint(decisionPose), liveVelocity, position, velocity, startDelay)
   }
 
   /** The leading page's pose as WebKit has it now (scroll-driven or WAAPI tracks included). */

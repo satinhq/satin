@@ -95,6 +95,9 @@ const TAB_TRANSITION_STARVATION_MS = 180
 /** Last-resort wall-clock backstop (well above any unstarved cold tab mount) so saturated
  * urgent rendering or sparse restarts cannot hold a switch until React's ~5 s expiry. */
 const TAB_TRANSITION_BACKSTOP_MS = 1000
+/** A selected tab waits for its glass source at most this long: measured switches are ready in
+ * 36-158 ms on the host, slower on a phone. Past it the tab presents and the source catches up. */
+const TAB_SOURCE_READY_BOUND_MS = 300
 /** Distinct render attempts (>= 8 ms apart) confirming React 19 urgent preemption is restarting
  * the transition rather than a single unstarved slow tab mount. */
 const STARVATION_RENDER_ATTEMPTS = 4
@@ -384,7 +387,14 @@ export function TabView<Id extends string = string>({
       if (event.target === panel) flushSync(() => setPresented(requested))
     }
     panel.addEventListener('satin:tab-source-ready', admit)
-    return () => panel.removeEventListener('satin:tab-source-ready', admit)
+    const bound = setTimeout(
+      () => flushSync(() => setPresented(requested)),
+      TAB_SOURCE_READY_BOUND_MS,
+    )
+    return () => {
+      clearTimeout(bound)
+      panel.removeEventListener('satin:tab-source-ready', admit)
+    }
   }, [requested, selected, glass?.preparingSources])
   const actions = useRef(new Map<string, () => void>())
   const register = useCallback((id: string, action: () => void) => {

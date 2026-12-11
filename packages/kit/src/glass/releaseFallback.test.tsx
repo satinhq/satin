@@ -2,6 +2,7 @@
 import { act, createRef, useContext, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { MATERIAL_RECOVERY_FADE_MS } from './materialRuntime.ts'
 
 const gpu = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn() }))
 vi.mock('./webgpu/production.ts', () => ({
@@ -553,9 +554,112 @@ it('keeps material on a capable device until this host presents its replacement 
   await act(async () => {
     vi.advanceTimersToNextFrame()
   })
+  // The material glass shows over the material and the two cross-fade: no one-frame swap.
+  expect(document.documentElement.dataset.satinMaterialRecoveryShow).toBeDefined()
+  expect(material.isConnected).toBe(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(MATERIAL_RECOVERY_FADE_MS / 2)
+  })
+  expect(material.isConnected).toBe(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(MATERIAL_RECOVERY_FADE_MS / 2)
+    vi.advanceTimersToNextFrame()
+  })
   expect(view.chrome.querySelector('[data-satin-fallback-material]')).toBeNull()
   expect(view.host.querySelector('output')?.dataset.backend).toBe('webgpu')
   expect(view.host.querySelector('input')?.value).toBe('retained draft')
+})
+
+it('keeps the fallback when the material glass fails during the cross-fade', async () => {
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  })
+  const view = await mount()
+  const initial = await gpu.create.mock.results[0].value
+  const candidateDispose = vi.fn()
+  let options:
+    | {
+        onPresented?: (ready: boolean) => void
+        onPresentationError?: (error: unknown, rebuilding?: boolean) => void
+      }
+    | undefined
+  gpu.create.mockImplementationOnce((received: typeof options) => {
+    options = received
+    return Promise.resolve({ ...initial, dispose: candidateDispose })
+  })
+  act(() => {
+    view.setGlassAdapterRecovery(true)
+    view.reportGlassError('readiness-timeout', 'Forced terminal outage on working GPU', 'test')
+  })
+  await waitForFallback(view)
+  const material = view.chrome.querySelector('[data-satin-fallback-material]')!
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000)
+    await vi.dynamicImportSettled()
+  })
+  // The candidate draws its first frame and the cross-fade starts.
+  await act(async () => {
+    options!.onPresented!(true)
+    await vi.dynamicImportSettled()
+  })
+  await act(async () => {
+    vi.advanceTimersToNextFrame()
+  })
+  await act(async () => {
+    vi.advanceTimersToNextFrame()
+  })
+  expect(document.documentElement.dataset.satinMaterialRecoveryShow).toBeDefined()
+  // Its device is lost half-way through the fade.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(MATERIAL_RECOVERY_FADE_MS / 2)
+    options!.onPresentationError!(Error('device lost'), false)
+    await vi.advanceTimersByTimeAsync(MATERIAL_RECOVERY_FADE_MS)
+    vi.advanceTimersToNextFrame()
+  })
+  expect(material.isConnected).toBe(true)
+  expect(view.host.querySelector('output')?.dataset.backend).toBe('fallback')
+  expect(document.documentElement.dataset.satinMaterialRecoveryShow).toBeUndefined()
+  expect(candidateDispose).toHaveBeenCalled()
+})
+
+it('hands back to material glass without a fade under Reduce Motion', async () => {
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  })
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+    query === '(prefers-reduced-motion: reduce)'
+      ? ({ ...matchMedia(query), matches: true } as MediaQueryList)
+      : matchMedia(query),
+  )
+  const view = await mount()
+  const initial = await gpu.create.mock.results[0].value
+  let present: ((ready: boolean) => void) | undefined
+  gpu.create.mockImplementationOnce((options: { onPresented?: (ready: boolean) => void }) => {
+    present = options.onPresented
+    return Promise.resolve({ ...initial })
+  })
+  act(() => {
+    view.setGlassAdapterRecovery(true)
+    view.reportGlassError('readiness-timeout', 'Forced terminal outage on working GPU', 'test')
+  })
+  await waitForFallback(view)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000)
+    await vi.dynamicImportSettled()
+  })
+  await act(async () => {
+    present!(true)
+    await vi.dynamicImportSettled()
+  })
+  await act(async () => {
+    vi.advanceTimersToNextFrame()
+  })
+  await act(async () => {
+    vi.advanceTimersToNextFrame()
+  })
+  expect(view.chrome.querySelector('[data-satin-fallback-material]')).toBeNull()
+  expect(view.host.querySelector('output')?.dataset.backend).toBe('webgpu')
 })
 
 it('aborts a changed revision after exposure without unmasking CSS, then promotes the next attempt', async () => {
@@ -626,6 +730,11 @@ it('aborts a changed revision after exposure without unmasking CSS, then promote
   })
   expect(material.isConnected).toBe(true)
   await act(async () => {
+    vi.advanceTimersToNextFrame()
+  })
+  expect(material.isConnected).toBe(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(MATERIAL_RECOVERY_FADE_MS)
     vi.advanceTimersToNextFrame()
   })
   await expect(recover.mock.results[1].value).resolves.toBe(true)

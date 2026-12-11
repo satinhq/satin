@@ -123,6 +123,8 @@ function layerFrame(
     y: rect.y - (owner?.viewportY ?? 0) + (owner?.offsetY ?? 0),
   }
 }
+/** How long a region's glass fades in when it is first drawn after the first scene, in ms. */
+export const REGION_FIRST_GLASS_FADE_MS = 200
 /** A trigger's press state changes nothing in its resting glyph. */
 const PRESS_STATE_ATTRIBUTES = ['data-satin-press-state', 'data-satin-press-transition']
 /** The region's layout box at its current on-screen centre. A transform animation (an alert's
@@ -137,26 +139,120 @@ function layoutRect(element: HTMLElement) {
   // Glass nested in a sheet or cover is placed in the presentation's resting frame, with the
   // backdrop of its content (presentationFrame.ts): it travels with them on the compositor.
   const rect = atRest(element.getBoundingClientRect(), presentationTravel(element)),
-    style = getComputedStyle(element),
-    transform = style.transform
-  if (!transform || transform === 'none') return rect
-  const m = new DOMMatrixReadOnly(transform),
-    sx = Math.hypot(m.a, m.b),
-    sy = Math.hypot(m.c, m.d)
-  if (!(sx > 0 && sy > 0) || (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6)) return rect
-  const width = rect.width / sx,
-    height = rect.height / sy
-  // A scale about the origin (ox, oy) moves the layout edge by o * (1 - s). A popover grows
+    style = getComputedStyle(element)
+  // A bar item's dissolve animates the individual `scale` property, which `transform` omits;
+  // `rotate` composes the same way. `translate` only moves the box, like a transform's
+  // translation, and stays in the on-screen position.
+  const linear = layoutLinearMatrix(style)
+  if (!linear) return rect
+  const [a, b, c, d] = linear
+  // The size is the layout box's, which no transform changes. WebKit can report a compositor
+  // animation's bounding rect from before its live scale, so the size is never derived from it.
+  const size = layoutBoxSize(element, style)
+  const width = size?.width ?? (b === 0 && c === 0 && a !== 0 ? rect.width / Math.abs(a) : 0)
+  const height = size?.height ?? (b === 0 && c === 0 && d !== 0 ? rect.height / Math.abs(d) : 0)
+  if (!(width > 0 && height > 0)) return rect
+  // The position comes from the bounds' centre, the image of the box's centre: local point p
+  // is drawn at origin + L (p - origin). For a scale about the centre (a bar item's dissolve) the
+  // centre never moves, so a stale rect gives the same answer as a live one. A popover grows
   // from its arrow tip, not its centre.
   const [ox, oy] = style.transformOrigin.split(' ').map(Number.parseFloat)
   const originX = Number.isFinite(ox) ? ox! : width / 2,
     originY = Number.isFinite(oy) ? oy! : height / 2
+  const centreX = rect.x + rect.width / 2,
+    centreY = rect.y + rect.height / 2
   return {
-    x: rect.x - originX * (1 - sx),
-    y: rect.y - originY * (1 - sy),
+    x: centreX - originX - (a * (width / 2 - originX) + c * (height / 2 - originY)),
+    y: centreY - originY - (b * (width / 2 - originX) + d * (height / 2 - originY)),
     width,
     height,
   }
+}
+/** The element's border box from layout, unaffected by transforms; undefined without layout. */
+function layoutBoxSize(element: HTMLElement, style: CSSStyleDeclaration) {
+  let width = Number.parseFloat(style.width)
+  let height = Number.parseFloat(style.height)
+  if (Number.isFinite(width) && Number.isFinite(height) && style.boxSizing !== 'border-box') {
+    const sum = (...values: string[]) =>
+      values.reduce((total, value) => total + (Number.parseFloat(value) || 0), 0)
+    width += sum(
+      style.paddingLeft,
+      style.paddingRight,
+      style.borderLeftWidth,
+      style.borderRightWidth,
+    )
+    height += sum(
+      style.paddingTop,
+      style.paddingBottom,
+      style.borderTopWidth,
+      style.borderBottomWidth,
+    )
+  }
+  if (!(width > 0 && height > 0)) {
+    width = element.offsetWidth
+    height = element.offsetHeight
+  }
+  return width > 0 && height > 0 ? { width, height } : undefined
+}
+/** The 2D linear part [a, b, c, d] of `rotate`, `scale` and `transform` composed (CSS applies
+ * translate, rotate, scale, then transform), or undefined when it is the identity. */
+function layoutLinearMatrix(style: CSSStyleDeclaration) {
+  const transform = style.transform
+  const m =
+    transform && transform !== 'none'
+      ? new DOMMatrixReadOnly(transform)
+      : { a: 1, b: 0, c: 0, d: 1 }
+  const [sx, sy] = individualScale(style.scale)
+  const angle = individualRotation(style.rotate)
+  const cos = Math.cos(angle),
+    sin = Math.sin(angle)
+  // R * S * M, each as [a, b, c, d] with x' = a x + c y, y' = b x + d y.
+  const rs = [cos * sx, sin * sx, -sin * sy, cos * sy] as const
+  const linear = [
+    rs[0] * m.a + rs[2] * m.b,
+    rs[1] * m.a + rs[3] * m.b,
+    rs[0] * m.c + rs[2] * m.d,
+    rs[1] * m.c + rs[3] * m.d,
+  ] as const
+  const identity =
+    Math.abs(linear[0] - 1) < 1e-6 &&
+    Math.abs(linear[1]) < 1e-6 &&
+    Math.abs(linear[2]) < 1e-6 &&
+    Math.abs(linear[3] - 1) < 1e-6
+  return identity ? undefined : linear
+}
+/** The computed `scale` property's x and y factors ('none', '1.1', '1.1 0.9' or with a z). */
+function individualScale(value: string | undefined): readonly [number, number] {
+  if (!value || value === 'none') return [1, 1]
+  const [x, y] = value.trim().split(/\s+/).map(Number.parseFloat)
+  const sx = Number.isFinite(x) ? x! : 1
+  return [sx, Number.isFinite(y) ? y! : sx]
+}
+const ANGLE_UNITS: Record<string, number> = {
+  deg: Math.PI / 180,
+  rad: 1,
+  turn: 2 * Math.PI,
+  grad: Math.PI / 200,
+}
+/** The computed `rotate` property's angle about the screen axis, in radians. A rotation about
+ * another axis is 3D and has no flat layout box: it is left alone. */
+function individualRotation(value: string | undefined) {
+  if (!value || value === 'none') return 0
+  const parts = value.trim().split(/\s+/)
+  const angle = /^(-?[\d.]+(?:e-?\d+)?)(deg|rad|turn|grad)$/.exec(parts.at(-1) ?? '')
+  if (!angle) return 0
+  const axis = parts.slice(0, -1)
+  // About the screen axis, or about its reverse (which turns the other way).
+  const direction =
+    axis.length === 0 || (axis.length === 1 && axis[0] === 'z')
+      ? 1
+      : axis.length === 3 &&
+          Number.parseFloat(axis[0]!) === 0 &&
+          Number.parseFloat(axis[1]!) === 0 &&
+          Number.parseFloat(axis[2]!) !== 0
+        ? Math.sign(Number.parseFloat(axis[2]!))
+        : 0
+  return direction * Number.parseFloat(angle[1]!) * ANGLE_UNITS[angle[2]!]!
 }
 /** One layout eligibility rule for capture demand, scene/group construction and admission.
  * Hidden retained registrations remain owned, but cannot lead a field or require a draw. */
@@ -210,6 +306,7 @@ type RefreshCause =
   | 'retirement'
   | 'coverage'
   | 'superseded-image'
+  | 'navigation-admission'
   | 'document-scroll'
   | 'row-scrub'
   | 'field-member-scroll'
@@ -240,6 +337,46 @@ export class RegionBridge {
   private readiness = new Map<HTMLCanvasElement, RegionReadiness>()
   private accessoryAdmissions = new WeakMap<HTMLCanvasElement, AccessoryViewportTrack>()
   private presentationAllowed = true
+  /** Whether a scene of this bridge has been presented yet (an empty one included). */
+  private firstScenePresented = false
+  private noteScenePresented(receipt: unknown) {
+    if (
+      receipt &&
+      typeof receipt === 'object' &&
+      'presented' in receipt &&
+      Array.isArray(receipt.presented) &&
+      !('superseded' in receipt && receipt.superseded)
+    )
+      this.firstScenePresented = true
+  }
+  /** Canvases whose glass has faded in once: a later show generation never fades it again. */
+  private fadedIn = new WeakSet<HTMLCanvasElement>()
+  /** A region's glass the first time it is drawn after the first scene: a short fade instead of
+   * popping in under ink that is already showing. The ink itself is never hidden or faded.
+   * Presentations and menus (a show generation) run their own entrances. */
+  private fadeInFirstGlass(entry: GlassRegionRegistration, generation: string | undefined) {
+    const canvases = [
+      entry.canvas,
+      ...[...this.canvases.values()]
+        .filter(presenter => presenter.descriptor?.regionIds.includes(entry.id))
+        .map(presenter => presenter.canvas),
+    ]
+    for (const canvas of canvases) {
+      if (this.fadedIn.has(canvas)) continue
+      this.fadedIn.add(canvas)
+      if (
+        generation !== undefined ||
+        canvas.dataset.satinGlassPresented === 'true' ||
+        typeof canvas.animate !== 'function' ||
+        globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      )
+        continue
+      canvas.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: REGION_FIRST_GLASS_FADE_MS,
+        easing: 'ease-out',
+      })
+    }
+  }
   private readinessQueued = false
   private queueReadiness() {
     if (this.readinessQueued) return
@@ -1347,7 +1484,10 @@ export class RegionBridge {
           ? await this.send({ type: 'transaction', requests: batch.requests }, batch.transfer)
           : undefined
         committed = true
-        if (epoch === this.epoch) for (const acknowledge of batch.presented) acknowledge(receipt)
+        if (epoch === this.epoch) {
+          for (const acknowledge of batch.presented) acknowledge(receipt)
+          this.noteScenePresented(receipt)
+        }
         return postedTransaction
       } finally {
         // A cancelled refresh has not transferred its bitmaps; recapture them next time.
@@ -1399,10 +1539,16 @@ export class RegionBridge {
     if (epoch !== this.epoch) return
     return this.enqueue(() => this.refreshNow(epoch, false))
   }
-  async admitNavigation(key: string) {
+  /** Draws the navigation's region scene before its motion starts. A navigation that stops
+   * being `current` meanwhile ends quietly (AbortError). Input during the transition (a press,
+   * a menu preparing, another touch) can keep moving the registrations; that is not a failure:
+   * after the retries the motion starts on the latest scene, and the next refresh draws the
+   * registrations that moved. */
+  async admitNavigation(key: string, current: () => boolean = () => true) {
     const epoch = this.epoch
+    const superseded = () => epoch !== this.epoch || !current()
     await this.enqueue(async () => {
-      if (epoch !== this.epoch) throw new DOMException('Navigation source superseded', 'AbortError')
+      if (superseded()) throw new DOMException('Navigation source superseded', 'AbortError')
       this.navigationReceipt = key
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -1411,8 +1557,9 @@ export class RegionBridge {
           this.navigationRetry = true
           await this.refreshNow(epoch, false)
           if (!this.navigationRetry) return
+          if (superseded()) throw new DOMException('Navigation source superseded', 'AbortError')
         }
-        throw Error(`Navigation ${key} region registrations did not stabilize`)
+        this.invalidate('navigation-admission')
       } finally {
         this.resolveRetirements()
         this.navigationReceipt = undefined
@@ -1866,6 +2013,9 @@ export class RegionBridge {
       : undefined
     const presented: ((receipt: unknown) => void)[] = []
     let presenting = !!this.navigationReceipt || this.retired.size > 0
+    // Glass that first appears after this bridge's first presented scene fades in once (the
+    // first scene is drawn under the launch cover; a push prepares its own glass in advance).
+    const fadeIn = this.firstScenePresented && !this.navigationReceipt
     // One top-layer order for every region in this scene.
     const topLayerDialogs = orderedTopLayerDialogs(document)
     for (const entry of entries) {
@@ -1913,6 +2063,7 @@ export class RegionBridge {
             readiness.presented = true
             readiness.deadline.cancel()
           }
+          if (fadeIn) this.fadeInFirstGlass(entry, generation)
           entry.canvas.dataset.satinGlassPresented = 'true'
           if (accessoryTrack) this.accessoryAdmissions.set(entry.canvas, accessoryTrack)
           else this.accessoryAdmissions.delete(entry.canvas)
@@ -2300,6 +2451,7 @@ export class RegionBridge {
     )
     this.scenePresented.set(scene, receipt => {
       for (const acknowledge of presented) acknowledge(receipt)
+      this.noteScenePresented(receipt)
     })
     if (!current()) return
     if (this.batch) await this.send(scene)
@@ -2345,6 +2497,9 @@ export class RegionBridge {
         await this.send({ type: 'interaction', interaction: input })
     }
     if (this.batch) this.batch.presented.push(...presented)
-    else if (presenting) for (const acknowledge of presented) acknowledge(receipt)
+    else if (presenting) {
+      for (const acknowledge of presented) acknowledge(receipt)
+      this.noteScenePresented(receipt)
+    }
   }
 }

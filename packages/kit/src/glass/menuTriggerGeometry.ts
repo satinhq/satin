@@ -44,17 +44,15 @@ export function menuTriggerContents(anchor: HTMLElement | null) {
 export function menuTriggerGeometry(
   rect: { x: number; y: number; width: number; height: number },
   radius: number,
-  scale = 1,
 ) {
-  const width = rect.width * scale,
-    height = rect.height * scale
-  const shape = lowerShapeTop({ centerY: rect.height / 2, halfHeight: height / 2 }, rect.y)
+  const { width, height } = rect
+  const shape = lowerShapeTop({ centerY: height / 2, halfHeight: height / 2 }, rect.y)
   return {
-    x: rect.x - (width - rect.width) / 2,
+    x: rect.x,
     y: rect.y + shape.centerY - shape.halfHeight,
     width,
     height,
-    radius: Math.min(Math.max(0, radius * scale), width / 2, height / 2),
+    radius: Math.min(Math.max(0, radius), width / 2, height / 2),
   }
 }
 

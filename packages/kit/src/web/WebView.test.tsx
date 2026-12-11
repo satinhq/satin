@@ -112,6 +112,63 @@ it('scales a wide document and handles a dispatched link event', async () => {
   expect(content.body.style.zoom).toBe('')
 })
 
+it('keeps zoom and height through image loads that change nothing at the same width', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  const content = document.implementation.createHTMLDocument('Newsletter')
+  content.body.innerHTML = '<table width="600"><tr><td>Mail</td></tr></table>'
+  Object.defineProperty(frame, 'contentDocument', { value: content })
+  Object.defineProperty(frame, 'clientWidth', { get: () => 300 })
+  // Zoomed to fit, the email no longer overflows the frame.
+  const zoomed = () => content.body.style.zoom === '0.5'
+  Object.defineProperty(content.documentElement, 'scrollWidth', {
+    get: () => (zoomed() ? 300 : 600),
+  })
+  Object.defineProperty(content.body, 'scrollWidth', { get: () => (zoomed() ? 300 : 600) })
+  let naturalHeight = 800
+  Object.defineProperty(content.body, 'scrollHeight', { get: () => naturalHeight })
+  const heights: (number | undefined)[] = []
+  const dispose = bindFrameDocument(frame, { sizing: 'content', fitsWidth: true }, value =>
+    heights.push(value),
+  )
+  expect(content.body.style.zoom).toBe('0.5')
+  expect(heights).toEqual([400])
+  const zoomWrites: string[] = []
+  const styles = new MutationObserver(records =>
+    zoomWrites.push(...records.map(() => content.body.style.zoom)),
+  )
+  styles.observe(content.body, { attributes: true, attributeFilter: ['style'] })
+  const loaded = async () => {
+    content.dispatchEvent(new Event('load'))
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  }
+  // An image below the fold finishes loading: same width, same height.
+  await loaded()
+  // One that changes the email by less than a pixel within the same rounded height.
+  naturalHeight = 799.4
+  await loaded()
+  expect(heights).toEqual([400])
+  // One that grows it by under a pixel past the rounded height: applied, or the frame clips.
+  naturalHeight = 801
+  await loaded()
+  expect(heights).toEqual([400, 401])
+  // One that grows it: the new height, still without re-zooming.
+  naturalHeight = 1000
+  await loaded()
+  expect(heights).toEqual([400, 401, 500])
+  styles.disconnect()
+  expect(zoomWrites).toEqual([])
+  expect(content.body.style.zoom).toBe('0.5')
+  dispose()
+})
+
 it('blocks executable links and resolves authored targets through the document base', () => {
   const frame = document.createElement('iframe')
   document.body.append(frame)

@@ -3,6 +3,7 @@ import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { useSafeAreaMetrics } from '../safe-area/useSafeAreaMetrics.ts'
 import { useContext, useLayoutEffect, useState, type RefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { RowMemoContext } from '../list-form/rowMemo.ts'
 
 /** Suggestions belong to their field, including when it lives in a split column. */
 export function SearchSuggestionsPopover({
@@ -63,7 +64,8 @@ export function SearchSuggestionsPopover({
       onPointerDown={event => event.preventDefault()}
     >
       <GlassBackground shape={{ kind: 'roundedRectangle', cornerRadius: 28 }} />
-      {children}
+      {/* Suggestions are not list rows (list-form/rowMemo.ts). */}
+      <RowMemoContext value={false}>{children}</RowMemoContext>
     </div>,
     document.body,
   )

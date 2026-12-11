@@ -114,20 +114,6 @@ export function glassPressHighlight(
   )
 }
 
-/** Current uniform scale of a pressed glass button (the renderer's spring, replayed). */
-export function glassPressScale(
-  host: HTMLElement,
-  at = performance.timeOrigin + performance.now(),
-) {
-  const record = presses.get(host),
-    width = host.getBoundingClientRect().width
-  if (!record || !width || reducedMotion()) return 1
-  const press = record.copy()
-  const pressKind = host.dataset.satinGlassPressKind
-  const kind = pressKind === 'menu' || pressKind === 'bar' ? pressKind : 'button'
-  return 1 + (INTERACTIVE_GLASS_PRESS.growthPt[kind] / width) * press.sample(at)
-}
-
 /** The press growth of this glass, as a uniform scale of its layout width at press `amount`. */
 function growth(host: HTMLElement, kind: GlassContactKind) {
   const width = host.offsetWidth

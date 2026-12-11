@@ -3,7 +3,12 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { fallbackGlassRequested, requestedCssMaterial } from './selection.ts'
 import { FallbackGlassRuntime } from './runtime.ts'
 import { FallbackMaterial } from './material.ts'
-import { TabMotion, TAB_INTERACTIVE_MOTION } from '../../../../glass/dist/lens/tabMotion.js'
+import {
+  TabMotion,
+  TAB_COMPACT_PHONE_MOTION,
+  TAB_INTERACTIVE_MOTION,
+} from '../../../../glass/dist/lens/tabMotion.js'
+import { NATIVE_HELD_PHONE_COMPACT } from '../../../../glass/dist/webgpu/interactionProfiles.js'
 import { createRenderSpecs, type RuntimeGeometry, type RuntimeOptions } from '../renderSpecs.ts'
 import { ProductionGlassRuntime } from '../webgpu/production.ts'
 import { TabBarMinimization, type TabBarMinimizeBehavior } from '../../tabs/tabMinimization.ts'
@@ -284,6 +289,127 @@ it('moves the held tab lens with the finger and returns a cancelled drag to the 
   advance(90)
   expect(center()).toBeCloseTo(50, 0)
   thumb.dispose()
+})
+
+function disabledTabRig(phone: boolean) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const pill = phone ? { width: 92, height: 53.5 } : { width: 94, height: 54 }
+  const geometry: RuntimeGeometry = {
+    bottomInset: 0,
+    circleSize: 48,
+    circleY: 0,
+    dockHeight: 62,
+    dockRadius: 31,
+    dockWidth: 300,
+    dockX: 0,
+    dockY: 0,
+    height: 800,
+    leftX: 0,
+    physicalTopInset: 0,
+    rightX: 0,
+    surfaceMode: 'chrome',
+    width: 400,
+    tabBarCentres: [50, 150, 250],
+    tabBarSelectedIndex: 0,
+    tabBarPillWidth: pill.width,
+    tabBarPillHeight: pill.height,
+    tabBarPillCenterY: 31,
+  }
+  const tab = phone
+    ? new TabMotion(TAB_COMPACT_PHONE_MOTION, NATIVE_HELD_PHONE_COMPACT)
+    : new TabMotion(TAB_INTERACTIVE_MOTION)
+  tab.configure([50, 150, 250], pill.width, pill.height, 300, {
+    selected: 0,
+    ...(phone
+      ? { parameters: TAB_COMPACT_PHONE_MOTION, heldGeometry: NATIVE_HELD_PHONE_COMPACT }
+      : {}),
+  })
+  const thumb = new FallbackMaterial(host)
+  const dock = document.createElement('div')
+  const buttons = [0, 1, 2].map(index => {
+    const button = document.createElement('button')
+    button.dataset.tabIndex = String(index)
+    dock.append(button)
+    return button
+  })
+  const activated: number[] = []
+  const runtime = Object.create(FallbackGlassRuntime.prototype) as FallbackGlassRuntime
+  Object.assign(runtime, {
+    tab,
+    thumb,
+    options: {
+      geometry,
+      appearance: 'light',
+      elements: { chrome: { dock } },
+      onTabActivated: (index: number) => activated.push(index),
+    },
+    minimizeDom: { inkTransformed: false },
+    dockSpec: () => createRenderSpecs(geometry, 'light').find(spec => spec.id === 'dock')!,
+  })
+  let now = 100
+  let next: FrameRequestCallback | undefined
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    next = callback
+    return 1
+  })
+  const advance = (frames: number) => {
+    for (let index = 0; index < frames; index++) {
+      now += 1000 / 60
+      const callback = next
+      next = undefined
+      callback?.(now)
+    }
+  }
+  const center = () => {
+    const part = host.querySelector<HTMLElement>('[data-satin-fallback-material] > div')!
+    return (
+      Number(/translate3d\(([^p]+)/.exec(part.style.transform)![1]) +
+      parseFloat(part.style.width) / 2
+    )
+  }
+  return { runtime, buttons, activated, advance, center, dispose: () => thumb.dispose() }
+}
+
+it('returns the lens to the selected tab and commits nothing when a release lands on a disabled tab', () => {
+  const rig = disabledTabRig(false)
+  rig.buttons[2]!.disabled = true
+  rig.runtime.tabPointerDown(50, 0)
+  rig.advance(12)
+  rig.runtime.tabPointerMove(250)
+  rig.advance(12)
+  // Released over the disabled third tab: no tab is activated and the lens goes home.
+  rig.runtime.tabPointerUp(false)
+  rig.advance(90)
+  expect(rig.activated).toEqual([])
+  expect(rig.center()).toBeCloseTo(50, 0)
+  rig.dispose()
+})
+
+it('cancels a tap that resolves by position onto a disabled neighbour on a phone bar', () => {
+  const rig = disabledTabRig(true)
+  rig.buttons[1]!.disabled = true
+  rig.runtime.tabPointerDown(150, 1)
+  rig.advance(3)
+  rig.runtime.tabPointerUp(false)
+  rig.advance(90)
+  expect(rig.activated).toEqual([])
+  expect(rig.center()).toBeCloseTo(50, 0)
+  rig.dispose()
+})
+
+it('cancels a release on a tab that became disabled while the lens travelled to it', () => {
+  const rig = disabledTabRig(false)
+  rig.runtime.tabPointerDown(250, 2)
+  rig.advance(6)
+  expect(rig.center()).toBeGreaterThan(60)
+  rig.buttons[2]!.disabled = true
+  rig.runtime.tabPointerUp(false)
+  rig.advance(90)
+  expect(rig.activated).toEqual([])
+  expect(rig.center()).toBeCloseTo(50, 0)
+  rig.dispose()
 })
 
 it.each([0, -30_000, 30_000])(

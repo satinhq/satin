@@ -1856,11 +1856,11 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Declaration graph fingerprints
 
-- `@satinhq/kit:2bd18ae948e1c89a8ded75f5b761af53d87e189f4b326c89f6a86ce6b706a809`
+- `@satinhq/kit:501ca58a1220acb5f21a4e04c73ce182fcdef520d20009a7ada804235d96e92e`
 - `@satinhq/kit/vite:2a5c37d7a4a86a6f4e93516451716df9b5c73b3c81ac98509061536453d43207`
 - `@satinhq/kit/install:e080a0874c9490077cf9cbb117e03d5d58252226e9424d84101be7ee4454a422`
-- `@satinhq/kit/internal:5cf72214c878a151acef2097f32ba759969e9de1c14f1a36670faca04664f673`
-- `@satinhq/kit/unstable:61f29eb9a126fadb3b5048057316992788967112158b471c7cb9d2ceb7aae490`
+- `@satinhq/kit/internal:5cf1b04b1789780964bd09bfbad26f4a97d8e28f0e49938e36c8e98cc9e96188`
+- `@satinhq/kit/unstable:f85e30fedcc3d4089f2b412a57596d0b1f87066c2d25f5b837ba9b85ea93614c`
 - `@satinhq/kit/server:7d2b996d9541bd82fd0936e0482554f3182ffe004be56928e590ad4c4c8c79bd`
 - `@satinhq/kit/testing:04a86ddf0741e53228777bd599cbd00ff503b9e216a1f86a9791fdbee1bd5e12`
 - `@satinhq/kit/diagnostics:05327eaa9f5a55ab73834d5abaeaeffd98cfc6294fa5af5d3ba03a8609463eac`
@@ -1868,4 +1868,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 91a7d139c0b45705bfbae78ef4f9bb532c188a73b7dc48a7154d314a72654016
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 02c095bda9e174595a0020d79b5d12dcfd2d551cff1d2935a21e5e328b1e548a

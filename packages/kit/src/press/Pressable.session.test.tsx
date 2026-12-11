@@ -18,7 +18,6 @@ import { bindMenuOutside } from '../menu/menuOutside.ts'
 
 vi.mock('../glass/pressHighlight.ts', () => ({
   glassPressHighlight: () => {},
-  glassPressScale: () => 1,
 }))
 const { GlassButton } = await import('../glass/GlassEffect.tsx')
 const { MaterialEffectContext } = await import('../glass/liquidContext.ts')

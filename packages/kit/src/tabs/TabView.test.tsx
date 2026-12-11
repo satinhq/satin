@@ -867,6 +867,44 @@ it.each([false, true])('commits cold tab placeholders with glass=%s', async glas
   }
 })
 
+it('presents a selected tab after a short bound when its glass source is not ready, from a tap and a glass release alike', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    render(
+      <MaterialEffectContext value={{ ready: true, preparingSources: true, registerTabs() {} }}>
+        <TabView>
+          <Tab id="a" label="A">
+            First page
+          </Tab>
+          <Tab id="b" label="B">
+            Second page
+          </Tab>
+          <Tab id="c" label="C">
+            Third page
+          </Tab>
+        </TabView>
+      </MaterialEffectContext>,
+    )
+    const shown = () => element.querySelector('nav [data-selected="true"]')!.textContent
+    // A tap: its source never reports ready (its artwork never answers).
+    await select('b')
+    act(() => vi.advanceTimersByTime(299))
+    expect(shown()).toBe('a')
+    act(() => vi.advanceTimersByTime(1))
+    expect(shown()).toBe('b')
+    expect(panel('b')!.getAttribute('aria-hidden')).toBeNull()
+    // A drag released on a tab: the glass renderer's activation calls the tab bar's onSelect.
+    const release = tabBarRenders.at(-1)!.onSelect
+    act(() => release('c'))
+    act(() => vi.advanceTimersByTime(299))
+    expect(shown()).toBe('b')
+    act(() => vi.advanceTimersByTime(1))
+    expect(shown()).toBe('c')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('reveals a tab and selects its label only after that tab source is presented', async () => {
   render(
     <MaterialEffectContext value={{ ready: true, preparingSources: true, registerTabs() {} }}>

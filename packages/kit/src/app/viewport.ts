@@ -1,5 +1,19 @@
 import { readKeyboardLayoutHeight } from '../keyboard/adapter.ts'
 import { ADAPTIVE_LAYOUT_POLICY } from '../layout/layoutClass.ts'
+import {
+  SETTLE_MAX_MS,
+  beginHold,
+  beginSnapshotPrelude,
+  endSnapshotPrelude,
+  extendSnapshotPrelude,
+  geometryHeld,
+  onSnapshotPreludeEnd,
+  ownResumeGeometry,
+  runResumeReaders,
+  setSettling,
+  snapshotHeld,
+  snapshotPreludeActive,
+} from './resumeGeometry.ts'
 import { SATIN_VIEWPORT, resolveViewportFit, type ViewportFitPolicy } from './viewportValue.ts'
 
 const viewportSizeProperties = ['--satin-viewport-width', '--satin-viewport-height'] as const
@@ -94,8 +108,37 @@ function applyViewportPolicy(
  * metrics on a Duo fold/unfold) commits a new layout viewport size. */
 export function syncViewportPolicy(root: HTMLElement, policy: ViewportFitPolicy = 'adaptive') {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
-  if (!meta) return
+  if (!meta || geometryHeld()) return
   applyViewportPolicy(root, meta, policy)
+}
+
+/** Whether text input owns the keyboard, and with it any document scroll WebKit makes: a focused
+ * field (inside shadow roots too), a focused frame, or a keyboard still on screen. */
+function editing(root: HTMLElement) {
+  if (root.dataset.satinKeyboard === 'visible') return true
+  let active = document.activeElement as HTMLElement | null
+  while (active?.shadowRoot?.activeElement)
+    active = active.shadowRoot.activeElement as HTMLElement
+  return (
+    !!active &&
+    (active.isContentEditable ||
+      active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      active.tagName === 'IFRAME')
+  )
+}
+
+/** Installed iOS apps are the ones whose switcher pictures are announced by a colour-scheme flip. */
+function switcherPicturesAnnounced() {
+  const agent = navigator.userAgent
+  const ios =
+    /iPhone|iPad|iPod/i.test(agent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const standalone =
+    (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches) ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  return ios && standalone
 }
 
 /** Keep the fitted scene and viewport policy on the same window resize. */
@@ -123,13 +166,55 @@ export function installViewportPolicy(
   let lastWidth = -1
   let lastHeight = -1
   let installing = true
-  const apply = (notifyResize: boolean) => {
+  // Only installed iOS apps get app-switcher pictures; elsewhere nothing is held or reset.
+  const scoped = switcherPicturesAnnounced()
+  // For its pictures iOS lays the page out at other sizes, first while it is still visible
+  // (announced by a colour-scheme flip), then while hidden, and on return reports provisional
+  // sizes before the real window. None of them is the person's window: the page keeps its
+  // committed layout, lets the returning window settle, then commits it once.
+  let heldGeometry = false
+  let pendingReaders = false
+  let wasHidden = scoped && document.visibilityState === 'hidden'
+  let returnFrame = 0
+  let returnRetry: ReturnType<typeof setTimeout> | undefined
+  let settling = false
+  let settleFrame = 0
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
+  let quietFrames = 0
+  const returning = () => wasHidden && document.visibilityState !== 'hidden'
+  const apply = (notifyResize: boolean): boolean => {
+    if (!installing && returning()) {
+      onReturn()
+      return false
+    }
+    if (!installing && geometryHeld()) {
+      heldGeometry = true
+      return false
+    }
     invalidateLayoutViewportCache()
     const { width, height } = applyViewportPolicy(root, activeMeta, policy)
     const resized = width !== lastWidth || height !== lastHeight
     lastWidth = width
     lastHeight = height
-    if (notifyResize && !installing && resized) onLayoutResize?.()
+    settleDocumentScroll()
+    if (!notifyResize || installing || !resized) return false
+    onLayoutResize?.()
+    return true
+  }
+  // The document never scrolls: html clips it, but the mount's large-viewport minimum can exceed
+  // a short window, and WebKit then scrolls the root itself when it resizes the page for a
+  // switcher picture, moving every bar above the window. Put it back once the pictures are done.
+  // Keyboard avoidance owns the document while text is being edited.
+  function settleDocumentScroll() {
+    if (!scoped) return
+    if (returning()) {
+      onReturn()
+      return
+    }
+    const scroller = document.scrollingElement
+    if (!scroller || (scroller.scrollTop === 0 && scroller.scrollLeft === 0)) return
+    if (snapshotHeld() || editing(root)) return
+    window.scrollTo(0, 0)
   }
   // On iPhone Duo fold/unfold or async orientation switches, WebKit can update window.innerWidth
   // on the next frame (or via visualViewport / ResizeObserver without a second window resize).
@@ -142,9 +227,112 @@ export function installViewportPolicy(
     })
   }
   const onEvent = () => {
+    // A new report restarts the returning window's quiet frames.
+    quietFrames = 0
     apply(true)
     schedule()
   }
+  // Only window resizes and rotations belong to the switcher pictures; keyboard and observer
+  // reports do not extend their window.
+  const onWindowEvent = () => {
+    extendSnapshotPrelude()
+    onEvent()
+  }
+  // Commits the settled window, then lets scroll positions and the glass renderer measure it.
+  const release = () => {
+    const held = heldGeometry
+    const ended = pendingReaders || held
+    heldGeometry = false
+    pendingReaders = false
+    const committed = apply(true)
+    // Safe-area insets can change without a size change; commit them in this same pass.
+    if (held && !committed) onLayoutResize?.()
+    if (ended) runResumeReaders()
+    schedule()
+  }
+  const windowSettled = () => {
+    const client = document.documentElement
+    const agree = (inner: number, measured: number) => measured === 0 || measured === inner
+    return agree(window.innerWidth, client.clientWidth) && agree(window.innerHeight, client.clientHeight)
+  }
+  const finishSettle = () => {
+    if (!settling) return
+    settling = false
+    setSettling(false)
+    clearTimeout(settleTimer)
+    if (settleFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(settleFrame)
+    settleFrame = 0
+    release()
+  }
+  const watchSettle = () => {
+    if (typeof requestAnimationFrame !== 'function') return
+    settleFrame = requestAnimationFrame(() => {
+      settleFrame = 0
+      if (!settling) return
+      quietFrames++
+      if (quietFrames >= 2 && windowSettled()) finishSettle()
+      else watchSettle()
+    })
+  }
+  // The window after a hold is provisional: wait until it has been still for two frames with
+  // window and document agreeing, at most SETTLE_MAX_MS from the first sign of the return.
+  const settle = () => {
+    if (settling) return
+    settling = true
+    setSettling(true)
+    quietFrames = 0
+    settleTimer = setTimeout(finishSettle, SETTLE_MAX_MS)
+    watchSettle()
+  }
+  // The first sign of being visible again (focus, a frame, a resize, a document scroll,
+  // visibilitychange, pageshow or resume) begins the return.
+  function onReturn() {
+    if (!scoped) {
+      apply(true)
+      schedule()
+      return
+    }
+    if (document.visibilityState === 'hidden') {
+      if (!wasHidden && !snapshotPreludeActive()) beginHold()
+      wasHidden = true
+      pendingReaders = true
+      armReturnFrame()
+      return
+    }
+    const ended = wasHidden || heldGeometry
+    wasHidden = false
+    if (!ended && !settling) {
+      apply(true)
+      schedule()
+      return
+    }
+    endSnapshotPrelude()
+    // The pictures are over: the document goes back to the top now, before the window settles.
+    settleDocumentScroll()
+    settle()
+  }
+  // Frames stop while hidden; the first one after the return arrives here before it paints.
+  function armReturnFrame() {
+    if (returnFrame || typeof requestAnimationFrame !== 'function') return
+    returnFrame = requestAnimationFrame(() => {
+      returnFrame = 0
+      if (returning()) onReturn()
+      // A frame drawn for a picture while still hidden: watch for the next one.
+      else if (wasHidden) returnRetry = setTimeout(armReturnFrame, 100)
+    })
+  }
+  const onFocus = () => {
+    if (returning()) onReturn()
+  }
+  // Still visible when the pictures' window runs out (no pictures followed, or the switch was
+  // abandoned): settle and commit. Hidden by then: the return does.
+  const stopPrelude = onSnapshotPreludeEnd(() => {
+    if (document.visibilityState !== 'hidden' && heldGeometry) settle()
+  })
+  const scheme =
+    scoped && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : undefined
   const visualViewport = window.visualViewport
   const onVisualViewportResize = () => {
     // Pinch-zoom in a browser tab fires visualViewport.resize with scale !== 1 without
@@ -155,22 +343,40 @@ export function installViewportPolicy(
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onEvent)
   observer?.observe(document.documentElement)
   policyObservers++
+  const releaseResume = scoped ? ownResumeGeometry() : () => {}
   apply(false)
   installing = false
-  window.addEventListener('resize', onEvent, true)
-  window.addEventListener('orientationchange', onEvent)
-  window.addEventListener('pageshow', onEvent)
-  document.addEventListener('visibilitychange', schedule)
+  window.addEventListener('resize', onWindowEvent, true)
+  window.addEventListener('orientationchange', onWindowEvent)
+  window.addEventListener('pageshow', onReturn)
+  document.addEventListener('visibilitychange', onReturn)
+  document.addEventListener('resume', onReturn)
+  window.addEventListener('focus', onFocus)
+  window.addEventListener('scroll', settleDocumentScroll, { passive: true })
+  scheme?.addEventListener?.('change', beginSnapshotPrelude)
   visualViewport?.addEventListener('resize', onVisualViewportResize, { passive: true })
   return () => {
     policyObservers = Math.max(0, policyObservers - 1)
+    releaseResume()
     invalidateLayoutViewportCache()
     if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
     observer?.disconnect()
-    window.removeEventListener('resize', onEvent, true)
-    window.removeEventListener('orientationchange', onEvent)
-    window.removeEventListener('pageshow', onEvent)
-    document.removeEventListener('visibilitychange', schedule)
+    window.removeEventListener('resize', onWindowEvent, true)
+    window.removeEventListener('orientationchange', onWindowEvent)
+    window.removeEventListener('pageshow', onReturn)
+    document.removeEventListener('visibilitychange', onReturn)
+    document.removeEventListener('resume', onReturn)
+    window.removeEventListener('focus', onFocus)
+    window.removeEventListener('scroll', settleDocumentScroll)
+    if (typeof cancelAnimationFrame === 'function') {
+      if (returnFrame) cancelAnimationFrame(returnFrame)
+      if (settleFrame) cancelAnimationFrame(settleFrame)
+    }
+    clearTimeout(settleTimer)
+    clearTimeout(returnRetry)
+    if (settling) setSettling(false)
+    scheme?.removeEventListener?.('change', beginSnapshotPrelude)
+    stopPrelude()
     visualViewport?.removeEventListener('resize', onVisualViewportResize)
     if (!existing) activeMeta.remove()
     else if (previous === null || previous === undefined) activeMeta.removeAttribute('content')

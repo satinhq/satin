@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { armRowSourceNearViewport } from './rowSourceArming.ts'
 
 let report: (entries: { target: Element; isIntersecting: boolean }[]) => void
@@ -9,12 +9,18 @@ beforeEach(() => {
   vi.stubGlobal(
     'IntersectionObserver',
     class {
+      disconnected = false
       constructor(callback: typeof report) {
-        report = callback
+        // A disconnected observer reports nothing more, as a real one.
+        report = entries => {
+          if (!this.disconnected) callback(entries)
+        }
       }
       observe() {}
       unobserve() {}
-      disconnect() {}
+      disconnect() {
+        this.disconnected = true
+      }
     },
   )
 })
@@ -89,21 +95,28 @@ it('settles a row that was being swiped at rest once its swipe ends', () => {
   stop()
 })
 
-it('batches re-arm recentre to one layout read and retries if clientWidth is temporarily zero', () => {
+it('reads all rearming widths before parking and retries if clientWidth is temporarily zero', () => {
   const { rows, stop } = list(20)
   let width = 390
-  let widthReads = 0
+  const operations: string[] = []
   const scrubs = rows.slice(0, 4).map(row => {
     const scrub = document.createElement('div')
     scrub.dataset.satinRowScrub = 'true'
     Object.defineProperty(scrub, 'clientWidth', {
       get: () => {
-        widthReads++
+        operations.push('read')
         return width
       },
       configurable: true,
     })
-    scrub.scrollLeft = 780
+    let offset = 780
+    Object.defineProperty(scrub, 'scrollLeft', {
+      get: () => offset,
+      set: value => {
+        operations.push('write')
+        offset = value
+      },
+    })
     row.append(scrub)
     return scrub
   })
@@ -115,11 +128,10 @@ it('batches re-arm recentre to one layout read and retries if clientWidth is tem
   vi.advanceTimersByTime(200)
   for (const scrub of scrubs) scrub.scrollLeft = 0
 
-  // Re-arming all 4 rows in one settle reads clientWidth ONCE and recentres all 4.
-  widthReads = 0
+  operations.length = 0
   near(rows, 0, 5)
   vi.advanceTimersByTime(200)
-  expect(widthReads).toBe(1)
+  expect(operations).toEqual(['read', 'read', 'read', 'read', 'write', 'write', 'write', 'write'])
   for (let i = 0; i < 4; i++) {
     expect(rows[i]!.dataset.satinRowSource).toBeUndefined()
     expect(scrubs[i]!.scrollLeft).toBe(780)
@@ -138,4 +150,117 @@ it('batches re-arm recentre to one layout read and retries if clientWidth is tem
   expect(rows[0]!.dataset.satinRowSource).toBeUndefined()
   expect(scrubs[0]!.scrollLeft).toBe(780)
   stop()
+})
+
+describe('at mount', () => {
+  /** A list 400 tall at y = 0 holding `count` rows 44 tall, each with a scroll source `width`
+   * wide. */
+  function sized(count: number, height = 400, width = 360) {
+    const scroller = document.createElement('div')
+    scroller.dataset.satinScroll = 'list'
+    document.body.append(scroller)
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 360, height)
+    const rows = Array.from({ length: count }, (_, index) => {
+      const row = document.createElement('div')
+      const scrub = document.createElement('div')
+      scrub.dataset.satinRowScrub = 'true'
+      Object.defineProperty(scrub, 'clientWidth', { value: width, configurable: true, writable: true })
+      row.append(scrub)
+      scroller.append(row)
+      row.getBoundingClientRect = () => new DOMRect(0, index * 44, 360, 44)
+      return row
+    })
+    const stops = rows.map(armRowSourceNearViewport)
+    return { scroller, rows, stops, stop: () => stops.forEach(stop => stop()) }
+  }
+  const scrubOf = (row: HTMLElement) => row.firstElementChild as HTMLElement
+
+  it('arms the rows on or near screen before the first paint, and leaves the far ones dormant', async () => {
+    const { rows, stop } = sized(40)
+    // Every row is dormant as its effect runs.
+    expect(rows.every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
+    await Promise.resolve()
+    // Within 50% of the list's height (200 below its 400): rows 0-13 are armed, with their
+    // source resting two panes in so either edge can swipe at once.
+    expect(rows.slice(0, 14).every(row => row.dataset.satinRowSource === undefined)).toBe(true)
+    expect(rows.slice(0, 14).every(row => scrubOf(row).scrollLeft === 720)).toBe(true)
+    expect(rows.slice(14).every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
+    stop()
+  })
+
+  it('leaves the rows of a hidden list to the observer, which arms the near ones once it shows', async () => {
+    const { rows, stop } = sized(40, 0)
+    await Promise.resolve()
+    expect(rows.every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
+    // Shown: the observer reports the rows near its visible part.
+    near(rows, 0, 9)
+    vi.advanceTimersByTime(200)
+    expect(rows.slice(0, 10).every(row => row.dataset.satinRowSource === undefined)).toBe(true)
+    expect(rows.slice(10).every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
+    stop()
+  })
+
+  it('arms a far row once a scroll brings it near, by the time the list rests', async () => {
+    const { scroller, rows, stop } = sized(40)
+    await Promise.resolve()
+    expect(rows[30]!.dataset.satinRowSource).toBe('dormant')
+    // A programmatic scroll (or a restored position) reveals rows 26-39.
+    scroller.dispatchEvent(new Event('scroll'))
+    near(rows, 26, 39)
+    vi.advanceTimersByTime(100)
+    expect(rows[30]!.dataset.satinRowSource).toBe('dormant')
+    vi.advanceTimersByTime(200)
+    expect(rows[30]!.dataset.satinRowSource).toBeUndefined()
+    expect(rows[0]!.dataset.satinRowSource).toBe('dormant')
+    stop()
+  })
+
+  it('keeps a hidden list alive when one of its undecided rows leaves', async () => {
+    const { rows, stops, stop } = sized(40, 0)
+    await Promise.resolve()
+    // A row unmounts while the list is still hidden: the others keep their observer.
+    stops[39]!()
+    near(rows.slice(0, 39), 0, 9)
+    vi.advanceTimersByTime(200)
+    expect(rows.slice(0, 10).every(row => row.dataset.satinRowSource === undefined)).toBe(true)
+    stops.slice(0, 39).forEach(cleanup => cleanup())
+    void stop
+  })
+
+  it('rests each list’s sources at its own width when two lists mount in one task', async () => {
+    const sidebar = sized(5, 400, 300)
+    const content = sized(5, 400, 360)
+    await Promise.resolve()
+    expect(sidebar.rows.every(row => scrubOf(row).scrollLeft === 600)).toBe(true)
+    expect(content.rows.every(row => scrubOf(row).scrollLeft === 720)).toBe(true)
+    sidebar.stop()
+    content.stop()
+  })
+
+  it('parks each row at its own width when a hidden list appears and retries only unsized rows', async () => {
+    const { rows, stop } = sized(3, 0)
+    await Promise.resolve()
+    const scrubs = rows.map(scrubOf)
+    Object.defineProperty(scrubs[1], 'clientWidth', { value: 160 })
+    Object.defineProperty(scrubs[2], 'clientWidth', { value: 0 })
+    near(rows, 0, 2)
+    vi.advanceTimersByTime(200)
+    expect(scrubs.map(scrub => scrub.scrollLeft)).toEqual([720, 320, 0])
+    expect(rows[2].dataset.satinRowSource).toBe('dormant')
+    Object.defineProperty(scrubs[2], 'clientWidth', { value: 240 })
+    vi.advanceTimersByTime(400)
+    expect(scrubs[2].scrollLeft).toBe(480)
+    stop()
+  })
+
+  it('leaves a near row whose source has no width yet dormant until it is sized', async () => {
+    const { rows, stop } = sized(5, 400, 0)
+    await Promise.resolve()
+    expect(rows.every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
+    for (const row of rows) (scrubOf(row) as { clientWidth: number }).clientWidth = 360
+    vi.advanceTimersByTime(400)
+    expect(rows.every(row => row.dataset.satinRowSource === undefined)).toBe(true)
+    expect(rows.every(row => scrubOf(row).scrollLeft === 720)).toBe(true)
+    stop()
+  })
 })

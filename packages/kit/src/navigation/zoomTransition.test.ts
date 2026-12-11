@@ -458,6 +458,30 @@ it.each(['back', 'edge', 'drag'] as const)(
   },
 )
 
+it('pushes a rested edge release only with the speed the finger still had', () => {
+  const release = (velocity: number, stillMs: number) => {
+    runs = []
+    document.body.replaceChildren()
+    const { motion, binding, requestZoom } = scene()
+    requestZoom()
+    const { controller } = createController({ interactive: true, operation: 'pop' })
+    controller.start?.()
+    controller.bind?.({ ...binding, direction: 'pop' })
+    controller.setProgress?.(0.8)
+    controller.resolveInteractive?.(velocity, 0.8, false, {
+      averageVelocity: 2,
+      averageAcceleration: 0,
+      edgeFlick: false,
+      stillMs,
+    })
+    return framesOf(motion.parentElement!, 'transform')
+  }
+  // A finger still for 300 ms before lifting has no speed left: no push from the earlier swipe.
+  expect(release(900, 300)).toEqual(release(0, 0))
+  // A moving lift is pushed at its speed.
+  expect(release(900, 0)).not.toEqual(release(0, 0))
+})
+
 it('preserves resting page corners through the push and cleanup', () => {
   const { motion, binding, requestZoom } = scene()
   const container = motion.parentElement!

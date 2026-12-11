@@ -194,6 +194,8 @@ export type Request =
       dockWidth: number
       dockHeight?: number
       placement?: 'bottom' | 'top'
+      /** The measured portrait phone bar: its held lens uses the phone profile. */
+      phone?: boolean
       selected: number
       sharedLift?: boolean
       reducedMotion?: boolean

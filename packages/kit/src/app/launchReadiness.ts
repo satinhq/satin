@@ -113,6 +113,9 @@ export function armVisibleLaunchBudget(
   const arm = () => {
     clear()
     if (disposed) return
+    // The visible time since the last sample still counts toward the cap: briefly showing a
+    // stalled launch between samples must not reset its total.
+    if (lastProgress && visible) totalVisibleMs += Math.max(0, performance.now() - previousTime)
     visible = doc.visibilityState === 'visible'
     if (!lastProgress) {
       if (visible)

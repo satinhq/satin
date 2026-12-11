@@ -365,3 +365,226 @@ it('guards quirks mode, requires both client axes, and caches readLayoutViewport
     chSpy.mockRestore()
   }
 })
+
+afterEach(() => {
+  delete (navigator as { standalone?: boolean }).standalone
+})
+
+/** An installed iOS app: the only place app-switcher pictures resize the page. */
+function installedIOS() {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+  Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+}
+
+function stubVisibility() {
+  let state: DocumentVisibilityState = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state)
+  return (next: DocumentVisibilityState) => {
+    state = next
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+}
+
+/** Frames run only when the test says so; a hidden page draws none. */
+function stubFrames() {
+  const queued: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queued.push(cb))
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  return (count = 6) => {
+    for (let frame = 0; frame < count && queued.length; frame++) {
+      const pending = queued.splice(0)
+      for (const callback of pending) callback(16)
+    }
+  }
+}
+
+function resizeTo(width: number, height: number) {
+  vi.stubGlobal('innerWidth', width)
+  vi.stubGlobal('innerHeight', height)
+  window.dispatchEvent(new Event('resize'))
+  window.visualViewport?.dispatchEvent(new Event('resize'))
+  window.dispatchEvent(new Event('orientationchange'))
+}
+
+it('keeps the committed scene while app-switcher snapshots resize a hidden page', () => {
+  installedIOS()
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  const setVisibility = stubVisibility()
+  const runFrames = stubFrames()
+  const root = document.createElement('div')
+  const onResize = vi.fn()
+  const restore = installViewportPolicy(root, 'adaptive', onResize)
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!
+  const scene = () => ({
+    fit: document.documentElement.dataset.satinViewportFit,
+    meta: meta.content,
+    width: root.style.getPropertyValue('--satin-viewport-width'),
+    height: root.style.getPropertyValue('--satin-viewport-height'),
+  })
+  try {
+    const original = scene()
+    expect(original.fit).toBe('cover')
+    setVisibility('hidden')
+    // Unfolded portrait, folded portrait, folded landscape, then the restored window, all while
+    // hidden: WebKit can report the restored size before visibilitychange.
+    for (const [width, height] of [
+      [669, 930],
+      [466, 657],
+      [678, 445],
+      [951, 648],
+    ] as const) {
+      resizeTo(width, height)
+      expect(scene()).toEqual(original)
+    }
+    expect(onResize).not.toHaveBeenCalled()
+    setVisibility('visible')
+    expect(scene()).toEqual(original)
+    runFrames()
+    expect(scene()).toEqual(original)
+  } finally {
+    restore()
+  }
+})
+
+it('commits a window that really changed while hidden once the returning window settles', () => {
+  installedIOS()
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  const setVisibility = stubVisibility()
+  const runFrames = stubFrames()
+  const root = document.createElement('div')
+  const onResize = vi.fn()
+  const restore = installViewportPolicy(root, 'adaptive', onResize)
+  try {
+    setVisibility('hidden')
+    resizeTo(669, 930)
+    resizeTo(466, 657)
+    expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('951px')
+    // Folded while away: the previous layout stays until the returning window is still.
+    setVisibility('visible')
+    expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('951px')
+    runFrames(2)
+    expect(document.documentElement.dataset.satinViewportFit).toBe('auto')
+    expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('466px')
+    expect(root.style.getPropertyValue('--satin-viewport-height')).toBe('657px')
+    expect(onResize).toHaveBeenCalledTimes(1)
+  } finally {
+    restore()
+  }
+})
+
+it('does not re-sync the scene from a hidden metrics commit', () => {
+  installedIOS()
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  const setVisibility = stubVisibility()
+  stubFrames()
+  const root = document.createElement('div')
+  const restore = installViewportPolicy(root)
+  try {
+    setVisibility('hidden')
+    vi.stubGlobal('innerWidth', 466)
+    vi.stubGlobal('innerHeight', 657)
+    syncViewportPolicy(root)
+    expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('951px')
+    expect(document.documentElement.dataset.satinViewportFit).toBe('cover')
+  } finally {
+    restore()
+  }
+})
+
+it('holds nothing outside an installed iOS app', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  const setVisibility = stubVisibility()
+  stubFrames()
+  const root = document.createElement('div')
+  const restore = installViewportPolicy(root)
+  const scroll = vi.fn()
+  vi.stubGlobal('scrollTo', scroll)
+  vi.spyOn(document, 'scrollingElement', 'get').mockReturnValue(document.documentElement)
+  vi.spyOn(document.documentElement, 'scrollTop', 'get').mockReturnValue(300)
+  try {
+    setVisibility('hidden')
+    resizeTo(466, 657)
+    expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('466px')
+    // A page that scrolls its document keeps its scroll.
+    window.dispatchEvent(new Event('scroll'))
+    expect(scroll).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
+})
+
+for (const release of ['visibilitychange', 'pageshow', 'resume', 'resize'] as const) {
+  it(`releases the hidden hold on ${release}, whatever pagehide and freeze did before it`, () => {
+    installedIOS()
+    vi.stubGlobal('innerWidth', 951)
+    vi.stubGlobal('innerHeight', 648)
+    let state: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state)
+    const runFrames = stubFrames()
+    const root = document.createElement('div')
+    const onResize = vi.fn()
+    const restore = installViewportPolicy(root, 'adaptive', onResize)
+    try {
+      state = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('pagehide'))
+      document.dispatchEvent(new Event('freeze'))
+      vi.stubGlobal('innerWidth', 466)
+      vi.stubGlobal('innerHeight', 657)
+      window.dispatchEvent(new Event('resize'))
+      expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('951px')
+      // Visible again; only this one event reports it.
+      state = 'visible'
+      if (release === 'visibilitychange' || release === 'resume')
+        document.dispatchEvent(new Event(release))
+      else window.dispatchEvent(new Event(release))
+      runFrames(2)
+      expect(root.style.getPropertyValue('--satin-viewport-width')).toBe('466px')
+      expect(document.documentElement.dataset.satinViewportFit).toBe('auto')
+      expect(onResize).toHaveBeenCalled()
+    } finally {
+      restore()
+    }
+  })
+}
+
+it('runs resume readers once per return, after the geometry commit, in phase order', async () => {
+  const { afterResumeGeometry } = await import('./resumeGeometry.ts')
+  installedIOS()
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  let state: DocumentVisibilityState = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state)
+  const runFrames = stubFrames()
+  const order: string[] = []
+  // Registered in the opposite order to the phases.
+  const stopRenderer = afterResumeGeometry('renderer', () => order.push('renderer'))
+  const stopScroll = afterResumeGeometry('scroll', () => order.push('scroll'))
+  const restore = installViewportPolicy(document.createElement('div'), 'adaptive', () =>
+    order.push('geometry'),
+  )
+  try {
+    window.dispatchEvent(new Event('pageshow'))
+    runFrames()
+    expect(order).toEqual([])
+    state = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.stubGlobal('innerWidth', 466)
+    window.dispatchEvent(new Event('resize'))
+    state = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(order).toEqual([])
+    runFrames()
+    expect(order).toEqual(['geometry', 'scroll', 'renderer'])
+  } finally {
+    restore()
+    stopRenderer()
+    stopScroll()
+  }
+})

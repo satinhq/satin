@@ -23,8 +23,14 @@ const SCROLL_IDLE_MS = 150
 const BUSY_RETRY_MS = 250
 /** Rows within this margin of the list's visible part keep a live source. */
 const NEAR_MARGIN = '50% 0px'
+/** NEAR_MARGIN as a fraction of the list's height, for the decision at mount. */
+const NEAR_FRACTION = 0.5
 
 type ListArming = {
+  /** The list's scroller (null: the viewport). */
+  root: HTMLElement | null
+  /** Every row armed in this list, decided or not: the list lives until the last one leaves. */
+  rows: Set<Element>
   observer: IntersectionObserver
   near: Map<Element, boolean>
   /**
@@ -44,9 +50,28 @@ function rowBusy(row: HTMLElement) {
   return row.dataset.satinSwipeActive === 'true' || row.dataset.satinRowSwipeMoving === 'true'
 }
 
+type ArmedRow = { row: HTMLElement; list: ListArming; scrub: HTMLElement }
+
+/** Read every width before writing any offset. A single list can contain different widths. */
+function parkArmed(armed: ArmedRow[], onUnsized?: (list: ListArming) => void) {
+  const widths = armed.map(({ scrub }) => scrub.clientWidth)
+  armed.forEach(({ row, list, scrub }, index) => {
+    const width = widths[index]!
+    if (width > 0) {
+      scrub.scrollLeft = width * 2
+      return
+    }
+    // Not sized yet: dormant and pending, as applyArming leaves it, so it rests once it has a
+    // width (near stays true for that pass).
+    row.dataset.satinRowSource = 'dormant'
+    list.changed.add(row)
+    onUnsized?.(list)
+  })
+}
+
 function applyArming(list: ListArming) {
   list.timer = undefined
-  const rearmed: { row: HTMLElement; scrub: HTMLElement }[] = []
+  const rearmed: ArmedRow[] = []
   // Step 1 (writes): apply dormant/armed attribute transitions across all changed rows before
   // reading layout so the browser flushes style/layout at most once instead of once per row.
   for (const row of list.changed) {
@@ -61,26 +86,12 @@ function applyArming(list: ListArming) {
       delete element.dataset.satinRowSource
       if (wasDormant) {
         const scrub = element.querySelector<HTMLElement>(':scope > [data-satin-row-scrub]')
-        if (scrub) rearmed.push({ row: element, scrub })
+        if (scrub) rearmed.push({ row: element, scrub, list })
       }
     } else if (element.dataset.satinRowSource !== 'dormant')
       element.dataset.satinRowSource = 'dormant'
   }
-  // Step 2 (single read) + step 3 (batched writes): collapsing the dormant scrub range clamped
-  // scrollLeft to 0; recentre re-armed rows so leading (rightward) swipes stay live. If layout
-  // has not sized the row yet (clientWidth === 0), keep it pending so it recentres once visible.
-  if (rearmed.length) {
-    const width = rearmed[0]!.scrub.clientWidth
-    if (width > 0) {
-      const target = width * 2
-      for (const { scrub } of rearmed) scrub.scrollLeft = target
-    } else {
-      for (const { row } of rearmed) {
-        row.dataset.satinRowSource = 'dormant'
-        list.changed.add(row)
-      }
-    }
-  }
+  parkArmed(rearmed)
   // Rows left pending are being swiped or waiting on layout; look again shortly.
   if (list.changed.size)
     list.timer = setTimeout(() => {
@@ -109,6 +120,8 @@ function listFor(scroller: HTMLElement | null) {
   }
   target.addEventListener('scroll', scrolled, { passive: true })
   list = {
+    root: scroller,
+    rows: new Set(),
     near: new Map(),
     changed: new Set(),
     lastScrollAt: -Infinity,
@@ -131,23 +144,85 @@ function listFor(scroller: HTMLElement | null) {
 }
 
 /**
+ * Rows mounted in this task, waiting for the decision at mount (decideMounted).
+ *
+ * A row mounts dormant. Mounting every row live made the first frame of a long list build a
+ * composited scroller for each row before the observer's first report could make the far ones
+ * dormant: on the Catalyst host, 1,000 rows took 46 s to first paint, 11 s with every row dormant.
+ * Instead, one pass after the rows' effects (one layout) arms the rows near the visible part of
+ * their list before the first paint, so a contact on any row that can be touched finds its source;
+ * the far rows stay dormant until the observer brings them near.
+ */
+const mounted = new Map<HTMLElement, ListArming>()
+let deciding = false
+
+function decideMounted() {
+  deciding = false
+  const pending = [...mounted].filter(([row]) => row.isConnected)
+  mounted.clear()
+  // Step 1 (reads, one layout): each list's visible part, each row's box.
+  const bounds = new Map<ListArming, { top: number; bottom: number } | null>()
+  const decided: { row: HTMLElement; list: ListArming; near: boolean }[] = []
+  for (const [row, list] of pending) {
+    if (!bounds.has(list)) {
+      const box = list.root
+        ? list.root.getBoundingClientRect()
+        : new DOMRect(0, 0, innerWidth, innerHeight)
+      // A hidden or unsized list cannot tell near from far: the observer decides once it shows.
+      bounds.set(
+        list,
+        box.height > 0 && box.width > 0
+          ? { top: box.top - box.height * NEAR_FRACTION, bottom: box.bottom + box.height * NEAR_FRACTION }
+          : null,
+      )
+    }
+    const visible = bounds.get(list)
+    if (!visible) continue
+    const box = row.getBoundingClientRect()
+    decided.push({ row, list, near: box.bottom >= visible.top && box.top <= visible.bottom && box.height > 0 })
+  }
+  // Step 2 (writes): arm the near rows; the observer's first report then agrees with them.
+  const armed: ArmedRow[] = []
+  for (const { row, list, near } of decided) {
+    if (list.near.get(row) !== undefined) continue
+    list.near.set(row, near)
+    if (!near) continue
+    delete row.dataset.satinRowSource
+    const scrub = row.querySelector<HTMLElement>(':scope > [data-satin-row-scrub]')
+    if (scrub) armed.push({ row, list, scrub })
+  }
+  // Step 3 (reads, then writes): an armed source rests two panes in, so either edge can swipe.
+  // Each source's own width: rows of different lists (a sidebar and its content) differ.
+  parkArmed(armed, scheduleArming)
+}
+
+/**
  * Keeps `row`'s native scroll source live while the row is near the visible part of its list,
  * and makes it dormant otherwise. Returns the cleanup.
  */
 export function armRowSourceNearViewport(row: HTMLElement) {
-  // A new row starts live, as every row did before, so a contact right after it mounts finds its
-  // source; the observer's first report makes the far ones dormant.
+  // A new row starts dormant; decideMounted arms it before the first paint if it is near the
+  // visible part of its list, so a contact on any row that can be touched finds its source.
   if (typeof IntersectionObserver === 'undefined') return () => {}
   const scroller = row.parentElement?.closest<HTMLElement>('[data-satin-scroll]') ?? null
   const list = listFor(scroller)
-  list.near.set(row, true)
+  row.dataset.satinRowSource = 'dormant'
+  list.rows.add(row)
+  mounted.set(row, list)
+  if (!deciding) {
+    deciding = true
+    queueMicrotask(decideMounted)
+  }
   list.observer.observe(row)
   return () => {
+    mounted.delete(row)
     list.observer.unobserve(row)
     list.near.delete(row)
     list.changed.delete(row)
     delete row.dataset.satinRowSource
-    if (list.near.size) return
+    list.rows.delete(row)
+    // Torn down only when no row is left (undecided rows are members too).
+    if (list.rows.size) return
     list.observer.disconnect()
     list.stopScroll()
     clearTimeout(list.timer)

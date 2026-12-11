@@ -3,6 +3,7 @@ import { readLayoutViewport } from '../app/viewport.ts'
 import { readKeyboardLayoutHeight } from '../keyboard/adapter.ts'
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
+import { geometryHeld, onSnapshotPreludeEnd, resumeGeometryOwned } from '../app/resumeGeometry.ts'
 
 /** Insets in CSS pixels, by physical edge. */
 export type EdgeInsets = {
@@ -284,7 +285,7 @@ export function refreshSafeAreaMetrics() {
 /** Synchronously commit live safe-area metrics before paint on a layout-viewport resize
  * (such as iPhone Duo fold/unfold) so content width and chrome width stay atomic. */
 export function flushSafeAreaMetrics() {
-  if (observationOwners === 0 || !sensor?.isConnected) return
+  if (observationOwners === 0 || !sensor?.isConnected || heldWhileHidden()) return
   cancelPendingMetricsFrame?.()
   const next = readSafeAreaMetricsFromSensor(sensor)
   if (sharedMetrics && safeAreaMetricsEqual(sharedMetrics, next)) return
@@ -294,6 +295,13 @@ export function flushSafeAreaMetrics() {
     for (const listener of metricsListeners) listener()
   })
 }
+
+/** A hidden page keeps its committed metrics. Before the first commit there is nothing to keep. */
+const heldWhileHidden = () =>
+  sharedMetrics !== undefined &&
+  typeof document !== 'undefined' &&
+  document.visibilityState === 'hidden' &&
+  resumeGeometryOwned()
 
 function startMetricsObservation() {
   const activeSensor = acquireSensor()
@@ -307,6 +315,9 @@ function startMetricsObservation() {
   cancelPendingMetricsFrame = cancelFrame
   const commitMetrics = () => {
     frame = 0
+    // App-switcher picture layouts are not the person's window; the geometry owner commits when
+    // its hold ends (see resumeGeometry.ts).
+    if (sharedMetrics !== undefined && geometryHeld()) return
     const nextMetrics = readSafeAreaMetricsFromSensor(activeSensor)
     if (sharedMetrics && safeAreaMetricsEqual(sharedMetrics, nextMetrics)) return
     sharedMetrics = nextMetrics
@@ -317,6 +328,8 @@ function startMetricsObservation() {
     frame = requestAnimationFrame(commitMetrics)
   }
   const observer = new ResizeObserver(update)
+  // A frame commit skipped during a switcher-picture hold is taken again when the hold ends.
+  const stopPrelude = onSnapshotPreludeEnd(update)
   observer.observe(activeSensor)
   for (const ruler of activeSensor.children) observer.observe(ruler)
   window.addEventListener('pageshow', update)
@@ -330,6 +343,7 @@ function startMetricsObservation() {
     cancelFrame()
     if (cancelPendingMetricsFrame === cancelFrame) cancelPendingMetricsFrame = undefined
     observer.disconnect()
+    stopPrelude()
     window.removeEventListener('pageshow', update)
     document.removeEventListener('visibilitychange', update)
     window.removeEventListener('resize', update)

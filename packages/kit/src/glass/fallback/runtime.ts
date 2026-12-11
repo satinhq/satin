@@ -179,6 +179,7 @@ export class FallbackGlassRuntime {
           geometry.tabBarPillHeight,
           geometry.dockWidth,
           geometry.tabBarPlacement,
+          geometry.tabBarPhone,
         ),
         widths: geometry.tabBarPillWidths,
       },
@@ -226,6 +227,11 @@ export class FallbackGlassRuntime {
     if (changed) this.options.onTabSelected?.(index)
   }
   selectTabAnimated(index: number) {
+    // A disabled tab is never selected (TabView refuses it), so the lens does not travel there.
+    const button = this.options.elements?.chrome?.dock?.querySelector?.<HTMLButtonElement>(
+      `[data-tab-index="${index}"]`,
+    )
+    if (button?.disabled) return
     this.sampleTab()
     this.tab.select(index, performance.now())
     this.commitTab(index)
@@ -248,12 +254,19 @@ export class FallbackGlassRuntime {
     if (!this.tabPressed) return
     this.sampleTab()
     this.tabPressed = false
-    const selected = this.tab.up(
-      performance.now(),
-      cancelled,
-      this.options.geometry.tabBarSelectedIndex ?? 0,
-    )
-    if (!cancelled && selected !== undefined) this.commitTab(selected)
+    const committed = this.options.geometry.tabBarSelectedIndex ?? 0
+    // A release that would land on a disabled tab is a cancelled one, as on the production
+    // renderer: the lens returns to the selected tab and nothing is committed.
+    const target = cancelled ? committed : this.tab.releaseTarget()
+    const disabled =
+      target !== undefined &&
+      Boolean(
+        this.options.elements?.chrome?.dock?.querySelector?.<HTMLButtonElement>(
+          `[data-tab-index="${target}"]`,
+        )?.disabled,
+      )
+    const selected = this.tab.up(performance.now(), cancelled || disabled, committed)
+    if (!cancelled && !disabled && selected !== undefined) this.commitTab(selected)
     this.scheduleTab()
   }
   retargetContent(scroller: HTMLDivElement, contentHost: HTMLDivElement) {

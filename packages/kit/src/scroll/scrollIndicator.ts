@@ -25,8 +25,12 @@ const TRACK_INSET_PX = 3
  * indicator, with or without a bottom toolbar; 86 pt over a tab bar; 95 pt over a 50 pt composer).
  */
 const CORNER_FLOOR_PX = 31
-/** How long the indicator stays after the last scroll before it fades. */
-const HIDE_DELAY_MS = 500
+/**
+ * How long the indicator stays after the last scroll before it fades. iOS 27 Simulator, stock
+ * List and ScrollView, flick and drag-and-lift alike: the fade starts 1.0 s after the
+ * last visible movement.
+ */
+const HIDE_DELAY_MS = 1000
 /** Recovery for a platform contact whose terminal event is lost; never a visual timing fit. */
 const CONTACT_FAILSAFE_MS = 30_000
 

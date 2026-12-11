@@ -8,9 +8,17 @@ export interface PressBounds {
   readonly top: number
 }
 
-/** Visual feedback is separate from activation while a scroll still owns the touch. */
-export type RowFeedbackState = 'idle' | 'pending' | 'pressed' | 'releasing'
-export type RowFeedbackEvent = 'down' | 'hold' | 'release' | 'cancel'
+/** Visual feedback is separate from activation while a scroll still owns the touch. A row that
+ * pushes a screen stays highlighted (`selected`) while that screen covers it, and fades
+ * (`deselecting`) as it is uncovered again. */
+export type RowFeedbackState =
+  | 'idle'
+  | 'pending'
+  | 'pressed'
+  | 'releasing'
+  | 'selected'
+  | 'deselecting'
+export type RowFeedbackEvent = 'down' | 'hold' | 'release' | 'cancel' | 'select' | 'deselect'
 
 export function transitionRowFeedback(
   state: RowFeedbackState,
@@ -18,8 +26,10 @@ export function transitionRowFeedback(
 ): RowFeedbackState {
   if (event === 'down') return 'pending'
   if (event === 'cancel') return 'idle'
+  if (event === 'select') return 'selected'
+  if (event === 'deselect') return state === 'selected' ? 'deselecting' : state
   if (event === 'hold') return state === 'pending' ? 'pressed' : state
   // A release can fade an existing highlight, but must never create one.
   if (state === 'pending') return 'idle'
-  return state === 'pressed' ? 'releasing' : state
+  return state === 'pressed' || state === 'selected' ? 'releasing' : state
 }

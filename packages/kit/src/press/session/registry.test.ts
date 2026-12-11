@@ -143,14 +143,15 @@ describe('sessions', () => {
 })
 
 describe('listeners', () => {
-  it('2 with a target registered, 8 more while a session lives, back to 2 after it ends', () => {
+  it('1 with a target registered, 8 more while a session lives, back to 1 after it ends', () => {
     countListeners()
     register(target)
-    expect(total()).toBe(2)
+    // The dispatcher's one capture-phase touch-down listener.
+    expect(total()).toBe(1)
     pointer('pointerdown', target)
-    expect(total()).toBe(10)
+    expect(total()).toBe(9)
     pointer('pointerup', document.body)
-    expect(total()).toBe(2)
+    expect(total()).toBe(1)
     for (const stop of stops.splice(0)) stop()
     expect(total()).toBe(0)
   })
@@ -164,7 +165,7 @@ describe('listeners', () => {
     expect(listening.get('touchmove')).toBe(1)
     retired.abort()
     expect(listening.get('touchmove')).toBe(0)
-    expect(total()).toBe(2)
+    expect(total()).toBe(1)
   })
 })
 
@@ -372,4 +373,112 @@ it('no press module (tests aside) imports from glass (press ← glass, never the
     /from\s+['"]((\.\.\/)+glass\/|@satinhq\/glass)/.test(readFileSync(file, 'utf8')),
   )
   expect(offenders.map(file => relative(root, file))).toEqual([])
+})
+
+describe('documents', () => {
+  /** A second document (an iframe's, a window the app opened) and listener counts for both. */
+  function twoDocuments() {
+    const other = document.implementation.createHTMLDocument('popup')
+    // A live frame's document has a window; removing the frame takes it away.
+    let view: Window | null = window
+    Object.defineProperty(other, 'defaultView', { configurable: true, get: () => view })
+    const remote = other.createElement('button')
+    vi.spyOn(remote, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 40, 40))
+    other.body.append(remote)
+    const counts = new Map<Document, number>()
+    for (const owner of [document, other]) {
+      const add = owner.addEventListener.bind(owner)
+      const remove = owner.removeEventListener.bind(owner)
+      counts.set(owner, 0)
+      vi.spyOn(owner, 'addEventListener').mockImplementation((type, listener, options) => {
+        counts.set(owner, counts.get(owner)! + 1)
+        add(type, listener, options)
+      })
+      vi.spyOn(owner, 'removeEventListener').mockImplementation((type, listener, options) => {
+        counts.set(owner, counts.get(owner)! - 1)
+        remove(type, listener, options)
+      })
+    }
+    return {
+      other,
+      remote,
+      counts,
+      removeFrame() {
+        view = null
+      },
+    }
+  }
+  /** Starts a session on `element`; returns the causes of its end as they arrive. */
+  function down(element: Element, id: number, kind: string) {
+    const event = new PointerEvent('pointerdown', {
+      bubbles: true,
+      pointerId: id,
+      pointerType: kind,
+      isPrimary: true,
+      button: 0,
+      clientX: 30,
+      clientY: 30,
+    })
+    const session = beginPressSession(event, { target: element, retention: 69 })!
+    sessions.push(session)
+    const ends: string[] = []
+    session.subscribe(transition => {
+      if (transition.type === 'end')
+        ends.push(transition.reason ? `${transition.cause}:${transition.reason}` : transition.cause)
+    })
+    return ends
+  }
+
+  it('a session in a second document hears its own lift, and each document lets go of its listeners', () => {
+    const { other, remote, counts } = twoDocuments()
+    // A finger in this document, then a pen in the other one while it is still down.
+    const here = down(target, 1, 'touch')
+    const there = down(remote, 2, 'pen')
+    pointer('pointerup', remote, { id: 2, kind: 'pen' })
+    expect(there).toEqual(['up'])
+    expect(here).toEqual([])
+    // The first document's session ends after the second's: neither keeps a listener.
+    pointer('pointerup', target, { id: 1 })
+    expect(here).toEqual(['up'])
+    expect(counts.get(document)).toBe(0)
+    expect(counts.get(other)).toBe(0)
+  })
+
+  it("a cancel or an unmount mid-press releases that document's listeners only", () => {
+    const { other, remote, counts } = twoDocuments()
+    const here = down(target, 1, 'touch')
+    const there = down(remote, 2, 'pen')
+    pointer('pointercancel', remote, { id: 2, kind: 'pen' })
+    expect(there).toEqual(['cancel'])
+    expect(counts.get(other)).toBe(0)
+    expect(counts.get(document)).toBeGreaterThan(0)
+    // This document's control unmounts under the finger: its next input clears the session.
+    target.remove()
+    pointer('pointermove', document.body, { id: 1 })
+    expect(here).toEqual(['clear:detached'])
+    expect(counts.get(document)).toBe(0)
+  })
+
+  it("one window's blur, hiding or last lifted finger ends only that document's sessions", () => {
+    const { remote } = twoDocuments()
+    const here = down(target, 1, 'touch')
+    const there = down(remote, 2, 'pen')
+    window.dispatchEvent(new Event('blur'))
+    expect(here).toEqual(['clear:blur'])
+    expect(there).toEqual([])
+    const again = down(target, 3, 'touch')
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(again).toEqual(['clear:hidden'])
+    expect(there).toEqual([])
+  })
+
+  it("a session in a removed frame ends at the next touch-down anywhere", () => {
+    const { remote, removeFrame } = twoDocuments()
+    const there = down(remote, 2, 'pen')
+    removeFrame()
+    const here = down(target, 1, 'touch')
+    expect(there).toEqual(['clear:detached'])
+    expect(here).toEqual([])
+  })
 })

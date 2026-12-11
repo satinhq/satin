@@ -5,10 +5,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { GlassInteraction } from '../../../glass/dist/rendererContract.js'
 
 // Label animations are not under test here.
-vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {}, glassPressScale: () => 1 }))
+vi.mock('./pressHighlight.ts', () => ({ glassPressHighlight: () => {} }))
 const { GlassButton, GlassEffect } = await import('./GlassEffect.tsx')
 const { trackThumbContact } = await import('./ControlLens.tsx')
-const { OWN_CONTACT_ATTRIBUTE } = await import('../press/session/dispatcher.ts')
+const { onPressTouchDown } = await import('../press/session/dispatcher.ts')
+const { Toggle } = await import('../list-form/Toggle.tsx')
+const { Slider } = await import('../list-form/Slider.tsx')
 const { MaterialEffectContext } = await import('./liquidContext.ts')
 const { GlassRegionRegistry } = await import('../../../glass/dist/regionRegistry.js')
 const { Glass } = await import('../../../glass/dist/regions.js')
@@ -107,16 +109,25 @@ it('lets the innermost interactive glass take the touch', () => {
 it('leaves a thumb control its own touch; the glass around it presses only when it declines', () => {
   const thumbs: boolean[] = []
   const finger = { move() {}, up() {}, cancel() {}, yields: () => true }
+  const Thumb = ({ claims }: { claims: boolean }) => (
+    <div
+      data-testid={claims ? 'claims' : 'declines'}
+      ref={element => {
+        if (!element) return
+        // A thumb registers with the touch-down dispatcher and decides there.
+        return onPressTouchDown(element, event => {
+          if (claims) thumbs.push(!!trackThumbContact(event, element, finger))
+        })
+      }}
+    />
+  )
   const { inputs } = mount(
     <GlassEffect glass={Glass.regular.interactive()}>
-      <div
-        data-testid="claims"
-        {...{ [OWN_CONTACT_ATTRIBUTE]: 'true' }}
-        onPointerDown={event =>
-          thumbs.push(!!trackThumbContact(event.nativeEvent, event.currentTarget, finger))
-        }
-      />
-      <div data-testid="declines" {...{ [OWN_CONTACT_ATTRIBUTE]: 'true' }} />
+      <Thumb claims />
+      {/* An app handler that stops the touch between a declining thumb and its glass. */}
+      <div onPointerDown={event => event.stopPropagation()}>
+        <Thumb claims={false} />
+      </div>
     </GlassEffect>,
   )
   pointer('pointerdown', document.querySelector('[data-testid="claims"]')!)
@@ -126,4 +137,52 @@ it('leaves a thumb control its own touch; the glass around it presses only when 
   pointer('pointerdown', document.querySelector('[data-testid="declines"]')!)
   expect(pressed(inputs)).toBe(1)
   pointer('pointerup', document.querySelector('[data-testid="declines"]')!)
+})
+
+it("a Toggle's touch never presses the glass around it, whatever the page does with the event", () => {
+  const { inputs } = mount(
+    <GlassEffect glass={Glass.regular.interactive()}>
+      <div onPointerDown={event => event.stopPropagation()}>
+        <Toggle checked={false} onChange={() => {}} label="Wi-Fi" />
+      </div>
+    </GlassEffect>,
+  )
+  const toggle = document.querySelector('[role=switch]')!
+  pointer('pointerdown', toggle)
+  expect(pressed(inputs)).toBe(0)
+  pointer('pointerup', toggle)
+})
+
+it('a touch a Slider declines (off its thumb) presses the glass around it through a stopped event', () => {
+  const { inputs } = mount(
+    <GlassEffect glass={Glass.regular.interactive()}>
+      <div onPointerDown={event => event.stopPropagation()}>
+        <Slider value={0} onChange={() => {}} label="Volume" />
+      </div>
+    </GlassEffect>,
+  )
+  const slider = document.querySelector('[data-satin-slider]')!
+  vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 44))
+  // The thumb sits at the start of the track; a touch at x 250 is the track, not the thumb.
+  const touch = (type: string, clientX: number) =>
+    act(() => {
+      slider.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 6,
+          pointerType: 'touch',
+          isPrimary: true,
+          button: 0,
+          clientX,
+          clientY: 20,
+        }),
+      )
+    })
+  touch('pointerdown', 250)
+  expect(pressed(inputs)).toBe(1)
+  touch('pointerup', 250)
+  // On the thumb, the slider takes it and the glass stays still.
+  touch('pointerdown', 10)
+  expect(pressed(inputs)).toBe(1)
+  touch('pointerup', 10)
 })

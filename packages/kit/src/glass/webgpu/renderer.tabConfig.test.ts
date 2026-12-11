@@ -748,8 +748,9 @@ it('refreshes resting dock shape and tint when a chrome region track ends', asyn
     selected: 0,
     centres: [49.5, 132.5, 215.5, 298.5],
     width: 91.7,
-    height: 54,
+    height: 53.5,
     dockWidth: 348,
+    phone: true,
     dockHeight: 62,
     sharedLift: true,
   })
@@ -802,8 +803,9 @@ it('uses live appearance for press glow after an appearance change without reins
     selected: 0,
     centres: [49.5, 132.5, 215.5, 298.5],
     width: 91.7,
-    height: 54,
+    height: 53.5,
     dockWidth: 348,
+    phone: true,
     dockHeight: 62,
     sharedLift: true,
   })
@@ -883,8 +885,9 @@ it('does not overwrite a minimized dock circle when presentTabSelection runs', a
     selected: 0,
     centres: [49.5, 132.5, 215.5, 298.5],
     width: 91.7,
-    height: 54,
+    height: 53.5,
     dockWidth: 348,
+    phone: true,
     dockHeight: 62,
     sharedLift: true,
   })

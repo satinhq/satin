@@ -1,3 +1,4 @@
+import { afterResumeGeometry, resumeFromVisibility } from '../app/resumeGeometry.ts'
 import type { ReadingAnchor, ScrollSnapshotOffset } from './types.ts'
 
 export const SCROLL_POSITION_IDLE = 'satin:scroll-position-idle'
@@ -177,13 +178,9 @@ export function createReadingPosition(
     touching = touchDown || pointerDown
     scheduleIdle()
   }
-  const visibility = () => {
-    if (surface.ownerDocument.visibilityState === 'hidden') {
-      if (!hiddenRequest) capture(true)
-      hidden = true
-      return
-    }
-    if (!hidden) return
+  // Restores against the returning window's committed layout (see resumeGeometry.ts).
+  const resume = () => {
+    if (!hidden || surface.ownerDocument.visibilityState === 'hidden') return
     hidden = false
     hiddenRequest = false
     scrolling = false
@@ -197,6 +194,15 @@ export function createReadingPosition(
     restoreRequested()
     scheduleIdle()
   }
+  const visibility = () => {
+    if (surface.ownerDocument.visibilityState === 'hidden') {
+      if (!hiddenRequest) capture(true)
+      hidden = true
+      return
+    }
+    if (hidden) resumeFromVisibility(resume)
+  }
+  const stopResume = afterResumeGeometry('scroll', resume)
   surface.addEventListener('scroll', onScroll, { passive: true })
   surface.addEventListener('scrollend', idle)
   surface.addEventListener('pointerdown', onDown, { passive: true })
@@ -231,6 +237,19 @@ export function createReadingPosition(
     active,
     anchor: () => snapshot?.anchor,
     restore,
+    /** A content edit: hold a laid-out, eligible anchor where it was, clamped to the new range.
+     * Unlike restore, a no-op write starts no idle cycle. */
+    keep(anchor: ReadingAnchor) {
+      if (!canWrite()) return
+      const target = targets.get(anchor.id)
+      if (!target || !eligible(target)) return
+      const rect = target.getBoundingClientRect()
+      if (rect.height <= 0) return
+      const origin =
+        surface.getBoundingClientRect().top + surface.clientTop + scrollTopInset(surface)
+      const presented = configuration.presentationOffset() + refreshTranslation(content)
+      configuration.write(surface.scrollTop + rect.top - origin - presented - anchor.top)
+    },
     viewportChanged() {
       if (hidden || surface.ownerDocument.visibilityState === 'hidden') return
       const changed = width !== surface.clientWidth || height !== surface.clientHeight
@@ -270,6 +289,9 @@ export function createReadingPosition(
       surface.removeEventListener('touchend', onUp)
       surface.removeEventListener('touchcancel', onUp)
       surface.ownerDocument.removeEventListener('visibilitychange', visibility)
+      stopResume()
+      // A pending return fallback must not restore a disposed surface.
+      hidden = false
     },
   }
 }

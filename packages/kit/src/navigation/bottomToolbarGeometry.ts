@@ -12,3 +12,14 @@ export function bottomToolbarGeometry(phone: boolean, compact: boolean, safeBott
     contentInset: phone ? gap + height + 10 : safeBottom + 50.333333,
   }
 }
+
+/** Phone chrome is compact (the 44 pt landscape bars) when the window's height is compact, as on
+ * every iPhone in landscape. A landscape phone screen of regular height (the unfolded iPhone
+ * Duo) keeps the regular bars that go with its split layout. */
+export function compactPhoneChrome(
+  phone: boolean,
+  viewport: Readonly<{ width: number; height: number }>,
+  vertical: 'compact' | 'regular',
+) {
+  return phone && viewport.width > viewport.height && vertical === 'compact'
+}

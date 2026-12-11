@@ -22,13 +22,17 @@ export const TAB_INTERACTIVE_MOTION = Object.freeze({
   damping: 25.13,
   followSeconds: 0.08956192678895082,
 })
-// Calibrated 390 pt portrait phone four-tab bar (348 pt dock, 62 pt height).
+// Measured 390 pt portrait phone bars (iPhone 16e; 62 pt height).
 export const TAB_COMPACT_PHONE_MOTION = Object.freeze({
   ...TAB_MOTION,
   stiffness: 310,
   damping: 30.5,
-  followSeconds: 0.056,
+  // A dragged lens trails the finger by about as much as native's (iPhone 16e, slow and fast drags).
+  followSeconds: 0.08,
 })
+/** How long a lens that travelled and came to rest stays at its travelled height before it
+ * settles back to its held height: native rises about 2 pt for 0.3-0.4 s once a drag stops. */
+const TAB_TRAVEL_SETTLE_SECONDS = 0.22
 export const TAB_BAR_PRESS_SCALE = Object.freeze({
   scaleX: 0.04,
   scaleY: 0.042,
@@ -69,8 +73,9 @@ export type TabHeldGeometry = Readonly<{
   /** A quick tap on another tab: how far the travelling lens rises (pt) and how long it stays
    * up before fading (s). */
   tap?: Readonly<{ lift: number; holdSeconds: number; fadeSeconds: number }>
-  /** Height (pt) a held lens settles to once it has travelled and come to rest under the finger
-   * (a press on another tab, or the end of a drag). A lens that never moved keeps `height`. */
+  /** Height (pt) a held lens rises to for a moment once it has travelled and come to rest under
+   * the finger (a press on another tab, or the end of a drag), before it settles back to
+   * `height`. A lens that never moved keeps `height`. */
   travelledHeight?: number
 }>
 export type TabFrame = { centre: number; width: number; height: number }
@@ -305,6 +310,9 @@ export class TabMotion {
   private barPress = 0
   private glow = 0
   private travelLift = 0
+  /** Whether the held lens has moved since the press, and for how long it has rested since. */
+  private travelMoved = false
+  private travelRested = 0
   /** Rises while a finger holds the bar, so a quick tap never reaches it. */
   private heldMix = 0
   private unshaped = this.rest(0)
@@ -325,6 +333,8 @@ export class TabMotion {
     this.barPress = 0
     this.glow = 0
     this.travelLift = 0
+    this.travelMoved = false
+    this.travelRested = 0
     this.heldMix = 0
     this.interruptedSize = undefined
     this.selected = clamp(Math.round(index), 0, this.centres.length - 1)
@@ -356,6 +366,8 @@ export class TabMotion {
         ? { start: this.baseFrame(), target, at: now, releasedAt: now, pressed: true }
         : undefined
     this.travelLift = 0
+    this.travelMoved = false
+    this.travelRested = 0
     this.heldMix = 0
     this.pointer = {
       startX: x,
@@ -537,13 +549,22 @@ export class TabMotion {
           this.unshaped.centre + delta * (1 - Math.exp(-dt / this.parameters.followSeconds))
         if (dt > 0 && dt <= 0.1) this.heldMix += (1 - this.heldMix) * (1 - Math.exp(-dt / 0.15))
         else if (dt > 0.1) this.heldMix = 1
-        // A lens that travelled grows taller once it comes to rest under the finger.
+        // A lens that travelled rises briefly once it comes to rest under the finger, then
+        // settles back to its held height. A dragged lens rests only once it has caught up with
+        // the finger: one held back at the bar's end while the finger keeps going has not.
         const travelled = p.dragged || !!this.transition
-        const resting = Math.abs(this.velocity.centre) < 120
-        const travelGoal = travelled && resting ? 1 : 0
-        if (dt > 0 && dt <= 0.1)
-          this.travelLift += (travelGoal - this.travelLift) * (1 - Math.exp(-dt / 0.07))
-        else if (dt > 0.1) this.travelLift = travelGoal
+        const speed = Math.abs(this.velocity.centre)
+        const resting = speed < 15 && (!p.dragged || Math.abs(p.x - this.unshaped.centre) < 3)
+        // A long frame gap advances the rise by one 0.1 s step at most (about 1.5 pt).
+        const step = Math.min(dt, 0.1)
+        if (speed > 40) {
+          this.travelMoved = travelled
+          this.travelRested = 0
+        } else if (resting) this.travelRested += step
+        const travelGoal =
+          this.travelMoved && resting && this.travelRested < TAB_TRAVEL_SETTLE_SECONDS ? 1 : 0
+        if (step > 0)
+          this.travelLift += (travelGoal - this.travelLift) * (1 - Math.exp(-step / 0.07))
         const heldHeight =
           (this.heldGeometry?.height ?? 73) +
           ((this.heldGeometry?.travelledHeight ?? this.heldGeometry?.height ?? 73) -

@@ -2,7 +2,64 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
-## 0.3.2
+## 0.3.3
+
+### Changed
+
+- **Behavior change:** rows in a `List` or `Form` (`NavigationLink`, `Button`, `LabeledContent`, `Toggle` and `ListRow`) no longer re-render when the screen re-renders with props that are equal in content, even if they are new arrays, objects, elements or handlers written inline. Plain-data props, including those of elements passed as labels and accessories, are compared by content, so a new object with the same content counts as unchanged; an element you pass into such a row (a `leading` mark, a label) with equal props is not re-rendered either. A row's handlers (`onPress`, `onChange`, `prefetch` and its swipe and context menu actions) always run from the latest render; any other function, such as a custom style's `makeBody`, counts as a change when it is a new one. The same controls outside a list, and whatever a row presents (a sheet, a menu, an alert), re-render as before. If something inside a row reads a changing value during render without subscribing to it (a module variable, `Date.now()`), it is no longer refreshed by the screen re-rendering: pass the value as a prop, read it from state or context, or turn this off with `rowMemo={false}` on the `List`, `Form` or `Section`.
+- A `NavigationLink` row in a list stays highlighted while the screen it opened is shown, as on iOS: a quick tap lights it as the push starts, a held row stays lit through the push, and the highlight fades as you go back.
+- When a screen is pushed over a page with a large title, that title disappears as the page starts to move, as on iOS, instead of sliding away with the page. Popping back still slides it in.
+- In a back swipe, the page now trails the finger slightly, as on iOS, instead of running up to 70 pt ahead of it.
+- Lifting the finger slowly to cancel a back swipe no longer makes the page jump back 20-30 pt: it returns from where it is drawn, as on iOS.
+- A back swipe released after the finger paused no longer gets a push from the earlier movement, including the back swipe out of a zoom transition, in browsers without native back-swipe scrolling, and with a pen.
+- A back swipe released right after the finger paused no longer dips back 12-20 pt before it completes.
+- **Behavior change:** bottom tab bars now place their tabs and size the selected pill by one rule at every screen width, matched to iPhone 16e and to iPhones 402, 420 and 440 pt wide: with four or more items the pill is the bar's width divided by the number of items plus 5 pt (3 pt more for three tabs and a Search tab, and on narrower bars, such as five items on a 390 pt iPhone, wide enough for neighbouring pills to overlap by 20 pt: 84 pt there), and two or three tabs hug their labels with 94 pt pills (wider for long labels). The pill is 53.5 pt tall, the end pills sit 4 pt inside the bar and the tabs are spread evenly between them; icons and labels sit 1 pt higher. Every such bar resolves a tap or drag from where the finger lifts, with a few points of give near the middle between tabs, and lifts the same lens with the same motion. On the 440 pt iPhones a four-tab pill is now 104.5 pt instead of 107.5 pt. iPad and other browsers use the same rule.
+- On bottom tab bars, tab icons and labels now sit centred on the selected pill and on their tab's position, as on iPhone, instead of 1 pt to the right.
+- On every bottom tab bar, a touch beside the tab buttons, at either end of the bar or between two tabs, selects the nearest tab.
+- The arrow, Home and End keys in a tab bar step over disabled tabs instead of moving the selection lens onto them.
+- On bottom tab bars the lens that lifts over a held tab is about 1 pt larger, as on iPhone, and after a drag or a press on another tab it comes back to that size instead of standing taller and reaching into the content above the bar.
+- On every tab bar, the selected tab's icon and label are a purer, brighter blue, as on iPhone, and in dark mode the lens brightens them further while it is lifted over them (unless the tabs use your own tint colour). The held lens shows a soft white sheen along its edge and a broader rainbow fringe in dark mode, and a lighter edge in light mode.
+- On bottom tab bars a dragged lens now trails your finger by about as much as on iPhone, a little more than in 0.3.2, and when it comes to rest after moving it rises about 2 pt for a moment before settling back.
+- A back button that appears with a pushed screen no longer shows a slightly larger glass circle that snaps smaller about half a second later.
+- In a split layout (iPad, or an unfolded iPhone Duo), the back button takes a tap as soon as it appears, while the pushed screen is still sliding in, as on iOS. Before, taps there were ignored until the push finished. A tap that early first brings the pushed screen to the end of its slide and then goes back; iOS turns it around from where it is.
+- Navigating no longer re-renders every open screen and sidebar link; only links whose selection changed re-render. A screen that reads changing values during render without subscribing to them (a module variable, `Date.now()`) is no longer refreshed as a side effect of navigation.
+- Lists whose rows have swipe actions or a context menu cost much less to update: re-rendering rows with the same actions does no layout work, and a row's context menu is set up the first time it is touched or opened rather than when the row appears.
+- A list no longer re-measures every row's separator when a single row changes, such as a pressed row.
+- A WebView sized to its content no longer re-lays out the page or changes its height when an image finishes loading without changing the page's size.
+- The scroll indicator now stays visible for 1 second after scrolling stops and then fades out over a quarter second, matching iOS, instead of disappearing after half a second.
+
+### Fixed
+
+- Switching tabs no longer leaves the previous screen up for seconds when artwork on the new tab is slow to load or its server is unreachable: the tab appears within a fraction of a second, its glass shows the artwork's placeholder and updates when the artwork arrives or fails.
+- List labels and accessories now update when the order of fields they display changes.
+- Going back while a screen is still opening now clears the highlight on the row you tapped.
+- Swipe actions work in both directions when rows of different widths come back into view together.
+- A short slide onto another menu item now selects it even when the menu finishes opening after the hold.
+- When you open a screen or go back after scrolling far down a list, the glass now shows the content beneath it.
+- Touching the screen while a page is being pushed or popped (another tap, a press on a row, a finger left on the glass) no longer makes glass fail with a navigation error ("region registrations did not stabilize"). A navigation that another one replaces is dropped quietly, and one whose glass keeps changing under the touch still starts, drawing the change in the next frame.
+- In an iPad sidebar, the highlight of the selected row is now rounded on all four corners, as on iPadOS. Before, the first row of a section had flat bottom corners and the last row had flat top corners.
+- In plain and grouped lists, the pressed highlight of the first and last rows now has square corners and runs edge to edge, as on iOS, instead of having rounded corners.
+- In grouped lists, rows placed directly in the list, outside a section, now have square corners like the rest of the list.
+- In an iPad sidebar, a row you swipe keeps the same rounded shape as its highlight, also when it is the first or last row of a section.
+- When iOS resizes an installed app for its app-switcher pictures, the app no longer re-lays itself out for them: it keeps its layout and applies the window it returns to. A document that WebKit scrolled during those pictures is put back at the top, so an iPhone Duo app reopened after an abandoned swipe to the switcher no longer comes back with its navigation bars above the screen. This does not change the shorter window iOS can return on iPhone Duo after the switcher, which still shows as a black band at the top.
+- In every list style, a row placed directly in the list, outside any `Section`, now ends its group with the same gap as a section: `listSectionSpacing` applies, and the gap before a titled section is the shorter one, instead of a fixed 35 pt.
+- **Behavior change:** a plain `List` no longer puts a 35 pt gap between its sections (or between a section and rows placed directly in the list); as on iOS the rows run on without a gap, and a titled section's header sits 62 pt from the row above to the row below. A plain list with several sections becomes noticeably shorter. Grouped lists leave 37 pt between groups and 60 pt over a header, 2 pt more than inset grouped, as on iOS.
+- Opening a conversation whose bottom accessory (such as a composer) gets its height a moment late, from a late font, image or lazily rendered content, no longer animates the transcript as if a message had arrived.
+- With `maintainVisibleContentPosition`, a row being read that is hidden or not laid out yet no longer makes the view jump when content above it changes.
+- A lone symbol button in a bottom toolbar, such as a checkmark after a `ToolbarSpacer`, is a circle again next to a group of buttons. A group's capsule is now as tall as the bar: 44 pt in an iPhone's landscape bar, where it was 48 pt.
+- An unfolded iPhone Duo in landscape gets the regular 48 pt bottom toolbar that goes with its split layout, instead of the shorter iPhone landscape bar. iPhones whose landscape screen is of compact height (every other iPhone, and the folded Duo) keep the shorter bar.
+- At launch, the app's cover stays up while the glass for a heavy first screen is still being prepared (up to the existing 15 s limit), so the first screen shows the real glass instead of the fallback material followed by the glass popping in. A renderer that stops making progress still falls back after 2.5 s.
+- If the app ever shows the fallback material and the glass then comes back, the two cross-fade over 0.2 s instead of switching in one frame (instantly with Reduce Motion).
+- A glass button that appears after the app has opened, such as a toolbar shown once its data loads, fades its glass in over 0.2 s instead of showing its symbol without glass for a moment and then popping in. Its symbol is always shown. With Reduce Motion the glass appears at once.
+- In a split layout, hiding or showing the sidebar slides it out or in over about 0.4 s, as on iPad, with the detail column's leading edge following it, instead of switching in one frame. Toggling again mid-slide turns it around. With Reduce Motion it switches at once.
+- With a hardware keyboard, pressing Enter or Space on a button inside another `Pressable`, or in a popover or sheet that a `Pressable` opened, no longer also activates that `Pressable`. VoiceOver and Switch Control still activate a `Pressable` when they press its content.
+- The glow under your finger in an open menu now starts from the moment you touched, even when the page was busy, instead of from when the page got around to handling the touch.
+- Without WebGPU, a menu opened from a glass button, by a tap or a hold, no longer starts its opening animation from a shape larger than the button.
+- Glass around a `Toggle` or `Slider` now presses for a touch the control doesn't take (a slider's track, a toggle row's label) even when the app's own touch handler stops the event in between. While a menu is open, touching a `Toggle` or `Slider` outside it only closes the menu, without moving the control.
+- After holding a menu or context menu open, lifting your finger without moving no longer chooses the item that appeared under it, and that item is no longer highlighted. The menu stays open, as on iPhone; slide onto an item to highlight and choose it. Resting a still finger on a submenu item that appeared under it no longer opens the submenu; slide onto it first.
+- In a right-to-left page, a split view now lays out as on iPad: the sidebar on the right, the detail column on the left, the navigation bar's buttons and the sidebar and back symbols mirrored, and the sidebar sliding out to the right. Left-to-right layouts are unchanged, and navigation stacks outside a split view keep their left-to-right bars for now.
+
+## 0.3.2 - 2026-12-10
 
 ### Changed
 

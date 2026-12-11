@@ -67,7 +67,7 @@ function makeRuntime(
         dockHeight,
         tabBarSelectedIndex: selected,
         tabBarCentres: [49.5, 132.5, 215.5, 298.5],
-        ...(options?.phoneBar ? { tabBarPillWidth: 91.7, tabBarPillHeight: 54 } : {}),
+        ...(options?.phoneBar ? { tabBarPillWidth: 92, tabBarPillHeight: 53.5, tabBarPhone: true } : {}),
       },
       elements: { chrome: { dock }, scroller },
       onTabActivated: (index: number) => {

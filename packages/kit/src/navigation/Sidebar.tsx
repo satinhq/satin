@@ -1,7 +1,7 @@
-import { useContext, useLayoutEffect, type ReactNode } from 'react'
+import { useLayoutEffect, type ReactNode } from 'react'
 import { Pressable } from '../press/Pressable.tsx'
 import { ScrollSurface } from '../scroll/ScrollSurface.tsx'
-import { SplitContext } from './splitContext.ts'
+import { useOptionalSplitSelection } from './splitContext.ts'
 import { chooseSidebarInitialEntry } from './sidebarSelection.ts'
 
 /** One sidebar destination: its id, label, optional icon and disabled state. */
@@ -32,7 +32,7 @@ export function Sidebar({
   selection,
   initialSelection = 'first',
 }: SidebarProps) {
-  const split = useContext(SplitContext)
+  const split = useOptionalSplitSelection()
   useLayoutEffect(() => {
     if (split?.mode !== 'split' || !entries.length || !split.claimInitialSelection?.()) return
     if (selection !== undefined || split.entry || initialSelection === false) return

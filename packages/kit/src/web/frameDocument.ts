@@ -98,6 +98,8 @@ export function bindFrameDocument(
   let disposed = false
   let scheduled = 0
   let measuredWidth = 0
+  let appliedHeight: number | undefined
+  let appliedScale = 1
   const mutation = new MutationObserver(() => {
     mutation.disconnect()
     prepareLinks()
@@ -115,34 +117,48 @@ export function bindFrameDocument(
     scheduled = 0
     if (disposed || !frame.isConnected) return
     const width = frame.clientWidth
+    const widthChanged = width !== measuredWidth
     measuredWidth = width
     if (!width) return
     mutation.disconnect()
-    // Measure unscaled overflow at the current viewport width, not at a previous zoom.
-    if (options.fitsWidth) {
+    // Measure unscaled overflow at the current viewport width, not at a previous zoom. At the same
+    // width an unzoomed document stays unzoomed unless its content now overflows, and a zoomed
+    // one keeps its zoom unless its scaled content overflows: an image loading below the fold
+    // does not reset zoom and lay the email out again. A zoomed document whose natural width
+    // shrinks at the same width therefore stays zoomed out (accepted for email).
+    const overflows = () => Math.max(root.scrollWidth, body.scrollWidth) > width + 1
+    if (options.fitsWidth && (widthChanged || overflows())) {
       body.style.zoom = '1'
       body.style.width = 'auto'
+      appliedScale = 1
     }
     if (options.sizing === 'content') {
-      root.style.height = 'auto'
-      root.style.minHeight = '0'
-      body.style.height = 'auto'
-      body.style.minHeight = '0'
+      for (const style of [root.style, body.style]) {
+        if (style.height !== 'auto') style.height = 'auto'
+        if (Number.parseFloat(style.minHeight) !== 0) style.minHeight = '0'
+      }
     }
     const naturalWidth = Math.max(width, root.scrollWidth, body.scrollWidth)
-    const scale = options.fitsWidth ? Math.min(1, width / naturalWidth) : 1
+    const scale =
+      appliedScale < 1 ? appliedScale : options.fitsWidth ? Math.min(1, width / naturalWidth) : 1
     const computed = view.getComputedStyle(body)
     const marginX = (parseFloat(computed.marginLeft) || 0) + (parseFloat(computed.marginRight) || 0)
     const marginY = (parseFloat(computed.marginTop) || 0) + (parseFloat(computed.marginBottom) || 0)
-    if (scale < 1) {
+    if (scale < 1 && appliedScale === 1) {
       body.style.width = `${Math.max(0, naturalWidth - marginX)}px`
       body.style.zoom = String(scale)
+      appliedScale = scale
     }
     if (options.sizing === 'content') {
-      const height = Math.ceil(
-        Math.max(body.getBoundingClientRect().height, body.scrollHeight * scale) + marginY * scale,
-      )
-      setHeight(height)
+      const height =
+        Math.max(body.getBoundingClientRect().height, body.scrollHeight * scale) + marginY * scale
+      // Only a change of the applied (rounded-up) height re-renders the row and damages the
+      // glass backdrop; a sub-pixel change within the same pixel is skipped.
+      const applied = Math.ceil(height)
+      if (applied !== appliedHeight) {
+        appliedHeight = applied
+        setHeight(applied)
+      }
     }
     observeMutations()
   }

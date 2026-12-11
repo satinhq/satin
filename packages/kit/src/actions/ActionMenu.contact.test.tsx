@@ -57,7 +57,7 @@ function setup(overflow = false) {
     host.remove()
   })
   const rows = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-  let hit = rows[0]!
+  let hit: HTMLButtonElement | undefined = rows[0]!
   Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => hit })
   const send = (type: string, rowIndex = 0) => {
     const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
@@ -76,8 +76,9 @@ function setup(overflow = false) {
     rows,
     select,
     send,
+    /** The row under the finger from now on; -1 for none. */
     hit: (index: number) => {
-      hit = rows[index]!
+      hit = index < 0 ? undefined : rows[index]
     },
   }
 }
@@ -111,9 +112,16 @@ it('cancels without selection or a stuck highlight', () => {
 
 it('retains ownership when a context-menu opening contact slides directly into an action', () => {
   const fixture = setup()
+  // The hold is recognised over the content, below the menu (no row under the finger); the
+  // finger then slides up into Home and lifts there.
+  fixture.hit(-1)
+  act(() => {
+    fixture.controller.begin({ pointerId: 91, x: 30, y: 206 }, true)
+    fixture.controller.sample({ pointerId: 91, x: 30, y: 120, phase: 'move' })
+  })
   fixture.hit(1)
   act(() => {
-    fixture.controller.begin({ pointerId: 91, x: 30, y: 50 }, true)
+    fixture.controller.sample({ pointerId: 91, x: 30, y: 50, phase: 'move' })
     fixture.controller.sample({ pointerId: 91, x: 30, y: 50, phase: 'end' })
   })
   const under = document.createElement('button')

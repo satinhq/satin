@@ -100,6 +100,8 @@ function touch(
 const host = () => element.querySelector<HTMLElement>('[data-satin-navigator-host]')!
 const source = () => element.querySelector<HTMLElement>('[data-satin-native-scrub]')!
 
+const scrollAttachments: Array<[number, number]> = []
+
 function setup(actionRow: boolean | 'leading' = false, detail?: () => ReactNode) {
   const pops: FakePop[] = []
   const registry = createScreenRegistry(
@@ -144,8 +146,9 @@ function setup(actionRow: boolean | 'leading' = false, detail?: () => ReactNode)
         setProgress: progress => {
           log.push(`set ${progress.toFixed(3)}`)
         },
-        scrubFromScroll: () => {
+        scrubFromScroll: (_source, origin, adjustment) => {
           log.push('scroll-timeline')
+          scrollAttachments.push([origin, adjustment])
         },
         resolveInteractive: () => {
           log.push('release')
@@ -204,6 +207,46 @@ it('drives a contact that touched down on a retired source from touch input, and
   touch('touchmove', 45, now + 8)
   flushFrames()
   expect(pops[1]!.log).toEqual(['scroll-timeline'])
+})
+
+it('attaches the page to the source without the lag of a scroller still catching up with the finger', () => {
+  const { navigator, pops } = setup()
+  act(() => {
+    navigator.push('detail')
+    navigator.push('detail')
+  })
+  act(() => root.render(<NavigatorHost navigator={navigator} />))
+  const scrub = source()
+  Object.defineProperty(scrub, 'clientWidth', { value: 400, configurable: true })
+  scrollAttachments.length = 0
+  touch('touchstart', 4, now)
+  touch('touchmove', 45, now + 8)
+  touch('touchmove', 85, now + 16)
+  // iPhone 16e: the scroller had moved 10 pt at an 81 pt drag. Its own later movement is the page.
+  scrub.scrollLeft = 790
+  flushFrames()
+  expect(pops[0]!.log).toEqual(['scroll-timeline'])
+  expect(scrollAttachments).toEqual([[800, 0]])
+})
+
+it('holds a scroller already ahead of the finger back to it at attachment', () => {
+  const { navigator } = setup()
+  act(() => {
+    navigator.push('detail')
+    navigator.push('detail')
+  })
+  act(() => root.render(<NavigatorHost navigator={navigator} />))
+  const scrub = source()
+  Object.defineProperty(scrub, 'clientWidth', { value: 400, configurable: true })
+  scrollAttachments.length = 0
+  touch('touchstart', 4, now)
+  touch('touchmove', 45, now + 8)
+  scrub.scrollLeft = 700
+  flushFrames()
+  expect(scrollAttachments).toHaveLength(1)
+  // The page is held at the finger past recognition (41 pt), not at the scroller's 100 pt.
+  const [origin, adjustment] = scrollAttachments[0]!
+  expect(origin - scrub.scrollLeft + adjustment).toBe(41)
 })
 
 it('never starts a ScrollTimeline scrub while another pop is still releasing', () => {
@@ -587,7 +630,6 @@ it('lets the next eligible contact move a retired source before recognition atta
 
 vi.mock('../glass/pressHighlight.ts', () => ({
   glassPressHighlight: vi.fn(),
-  glassPressScale: () => 1,
 }))
 const { GlassButton } = await import('../glass/GlassEffect.tsx')
 const { glassPressHighlight } = await import('../glass/pressHighlight.ts')

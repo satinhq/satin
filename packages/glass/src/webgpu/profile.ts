@@ -18,18 +18,36 @@ let presented = false,
   sink: ((event: GlassTiming) => void) | undefined
 let sinkEnabled = () => true
 let lastProgressAt = 0
-// Only shader compilation, pending-compile heartbeats, and GPU PSO realization count as
-// launch-budget progress. Steady-state captures/uploads must not extend a wedged renderer's timeout.
+// Shader compilation, pending-compile heartbeats, and GPU PSO realization count as launch-budget
+// progress. Steady-state captures/uploads must not extend a wedged renderer's timeout.
 const PROGRESS_STAGES = new Set([
   'prewarm-pipeline',
   'prewarm-pipeline-pending',
   'launch-pipelines-prewarmed',
 ])
+// Until the first frame is presented, each finished piece of that frame's preparation (a page
+// capture, its upload, a region's foreground) is progress too: a heavy first screen keeps the
+// launch cover up while it is being prepared, instead of timing out into the fallback material.
+// A renderer that finishes nothing still expires, and the launch cap still bounds the wait.
+const FIRST_FRAME_PROGRESS_STAGES = new Set([
+  'renderer-start',
+  'dom-source',
+  'source-context',
+  'source-readback',
+  'source-worker-upload',
+  'foreground-capture',
+  'navigation-prepared',
+  'production-prepared',
+])
 export const glassNow = () => performance.timeOrigin + performance.now()
 /** Monotonic timestamp (`performance.now()`) of the last GPU shader compilation or realization progress event. */
 export const lastGlassProgressAt = () => lastProgressAt
 export function receiveGlassTiming(event: GlassTiming) {
-  if (PROGRESS_STAGES.has(event.stage)) lastProgressAt = performance.now()
+  if (
+    PROGRESS_STAGES.has(event.stage) ||
+    (!presented && FIRST_FRAME_PROGRESS_STAGES.has(event.stage) && !event.error)
+  )
+    lastProgressAt = performance.now()
   // The page's lag trace keeps every timing event of both realms (worker events arrive here too).
   if (lagTraceEnabled() && typeof document !== 'undefined')
     lagMark({

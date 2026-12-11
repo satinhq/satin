@@ -704,6 +704,48 @@ it('orders ProductionGlassRuntime.initialize() initial prepare() on explicit lau
   }
 })
 
+it('starts glass after a short bound when the launch artwork never settles', async () => {
+  const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts')
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: { status: 'loaded', ready: Promise.resolve(), [Symbol.iterator]: function* () {} },
+  })
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const prepare = vi.fn(() => Promise.resolve())
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as unknown as {
+    initialize: () => Promise<void>
+  }
+  Object.assign(runtime, {
+    attached: true,
+    // An image server that never answers: the launch's artwork never settles.
+    options: { appearance: 'light', launchContentReady: new Promise<void>(() => {}) },
+    client: { init: vi.fn(() => Promise.resolve()), attachLayer: vi.fn(() => Promise.resolve()) },
+    canvas: document.createElement('canvas'),
+    liftCanvas: document.createElement('canvas'),
+    mount: vi.fn(),
+    bind: vi.fn(),
+    prepare,
+    damageFrame: 0,
+    pendingDamage: new Map(),
+    pendingUnseenDamage: new Set(),
+    damaged: new Set(),
+    unseenDamage: new Set(),
+  })
+  try {
+    const started = runtime.initialize()
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(prepare).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    await started
+    expect(prepare).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+    if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts)
+  }
+})
+
 it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on pointerup/pointercancel, exempts held presentations & tab switches, and cleans up on teardown (REVIEW-20/22)', () => {
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
   vi.stubGlobal(
@@ -867,5 +909,144 @@ it('bounds touch deferral to SCROLL_IDLE_MS under a held finger, clears on point
     runtime.teardown()
     vi.clearAllTimers()
     vi.useRealTimers()
+  }
+})
+
+it('keeps retained glass across snapshot resizes of a hidden page and reconciles once on return', () => {
+  let visibility: DocumentVisibilityState = 'visible'
+  const visibilitySpy = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockImplementation(() => visibility)
+  const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => visibility === 'hidden')
+  const resizeTo = (width: number, height: number) => {
+    vi.stubGlobal('innerWidth', width)
+    vi.stubGlobal('innerHeight', height)
+  }
+  resizeTo(951, 648)
+  const materialCreates = vi.fn()
+  const schedulePrepare = vi.fn()
+  const dropRetained = vi.fn()
+  const runtime = Object.assign(Object.create(ProductionGlassRuntime.prototype), {
+    layoutWidth: 951,
+    layoutHeight: 648,
+    revision: 3,
+    resumeFrame: 0,
+    lifecycleCounts: { hidden: 0, visible: 0 },
+    preparedSignature: 'sig-3',
+    options: { appearance: 'dark', currentAppearance: () => 'dark' },
+    appRegions: { invalidateSources: vi.fn(), setAppearance: vi.fn() },
+    currentSpecs: () => [],
+    dropRetained,
+    schedulePrepare,
+    fire: vi.fn(),
+    ViewportMaterial: class {
+      constructor() {
+        materialCreates()
+      }
+      update() {}
+      dispose() {}
+    },
+  }) as ProductionGlassRuntime
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn(() => 1),
+  )
+  try {
+    visibility = 'hidden'
+    runtime.handleVisibility(new Event('visibilitychange'))
+    dropRetained.mockClear()
+    const hiddenRevision = runtime.revision
+    for (const [width, height] of [
+      [669, 930],
+      [466, 657],
+      [678, 445],
+      [951, 648],
+    ] as const) {
+      resizeTo(width, height)
+      runtime.handleViewportResize()
+    }
+    expect(materialCreates).not.toHaveBeenCalled()
+    expect(dropRetained).not.toHaveBeenCalled()
+    expect(runtime.revision).toBe(hiddenRevision)
+    // Back at the original window: no resize cover, no extra source refresh.
+    visibility = 'visible'
+    runtime.handleVisibility(new Event('visibilitychange'))
+    expect(materialCreates).not.toHaveBeenCalled()
+    expect(schedulePrepare).not.toHaveBeenCalledWith('viewport-resize')
+
+    // A window that really changed while hidden is applied by the return itself.
+    visibility = 'hidden'
+    runtime.handleVisibility(new Event('visibilitychange'))
+    resizeTo(466, 657)
+    runtime.handleViewportResize()
+    expect(materialCreates).not.toHaveBeenCalled()
+    visibility = 'visible'
+    runtime.handleVisibility(new Event('visibilitychange'))
+    expect(materialCreates).toHaveBeenCalledTimes(1)
+    expect(schedulePrepare).toHaveBeenCalledWith('viewport-resize')
+  } finally {
+    visibilitySpy.mockRestore()
+    hiddenSpy.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('reconciles a size held while hidden in its own return when the owner commits first (focus before visibilitychange)', () => {
+  let visibility: DocumentVisibilityState = 'visible'
+  const visibilitySpy = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockImplementation(() => visibility)
+  const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => visibility === 'hidden')
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  const materialCreates = vi.fn()
+  const schedulePrepare = vi.fn()
+  const runtime = Object.assign(Object.create(ProductionGlassRuntime.prototype), {
+    layoutWidth: 951,
+    layoutHeight: 648,
+    revision: 3,
+    resumeFrame: 0,
+    lifecycleCounts: { hidden: 0, visible: 0 },
+    preparedSignature: 'sig-3',
+    options: { appearance: 'dark', currentAppearance: () => 'dark' },
+    appRegions: { invalidateSources: vi.fn(), setAppearance: vi.fn() },
+    currentSpecs: () => [],
+    dropRetained: vi.fn(),
+    schedulePrepare,
+    fire: vi.fn(),
+    ViewportMaterial: class {
+      constructor() {
+        materialCreates()
+      }
+      update() {}
+      dispose() {}
+    },
+  }) as ProductionGlassRuntime
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn(() => 1),
+  )
+  try {
+    visibility = 'hidden'
+    runtime.handleVisibility(new Event('visibilitychange'))
+    vi.stubGlobal('innerWidth', 867)
+    vi.stubGlobal('innerHeight', 587)
+    runtime.handleViewportResize()
+    // Device order: the page is visible and the geometry owner commits at focus, running its
+    // readers before glass has seen visibilitychange.
+    visibility = 'visible'
+    ;(runtime as unknown as { reconcileHeldViewport(): void }).reconcileHeldViewport()
+    expect(materialCreates).not.toHaveBeenCalled()
+    expect(schedulePrepare).not.toHaveBeenCalledWith('viewport-resize')
+    // Glass's own return then applies the held size and schedules its prepare.
+    runtime.handleVisibility(new Event('visibilitychange'))
+    expect(materialCreates).toHaveBeenCalledTimes(1)
+    expect(schedulePrepare).toHaveBeenCalledWith('viewport-resize')
+  } finally {
+    visibilitySpy.mockRestore()
+    hiddenSpy.mockRestore()
+    vi.unstubAllGlobals()
   }
 })

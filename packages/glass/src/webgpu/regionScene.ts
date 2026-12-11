@@ -1651,8 +1651,11 @@ export class RegionScene {
       return
     }
     const kind = glassContactKind(region.material)
-    const pose = contact?.pose(at, this.reducedMotion) ?? GLASS_CONTACT_REST
     const shownAt = this.pressPresentationAt(at)
+    // The pose as presented, as light and growth are; the live contact stays at the frame's own
+    // time.
+    contact?.pose(at, this.reducedMotion)
+    const pose = contact?.copy().pose(shownAt, this.reducedMotion) ?? GLASS_CONTACT_REST
     const light = seamedLight(
       contact?.light.sample(this.appearance, shownAt),
       state.lightSeam,

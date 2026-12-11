@@ -1,8 +1,10 @@
 import { readLayoutViewport } from '../../app/viewport.ts'
 import { imageCaptureRevision } from '../../image/resource.ts'
 import { reportGlassError } from '../errors.ts'
-import { isUnstyledFlag, mirrorRevision, rewrittenAttributes } from './mirrorExtents.ts'
+import { ancestorChanged, mirrorRevision } from './mirrorExtents.ts'
 import type { MirrorCaptureRange, MirrorLayout } from './Scene.tsx'
+
+export { ancestorChanged }
 
 /** Reusing a whole mirror measurement.
  *
@@ -40,38 +42,6 @@ function watchFonts() {
   if (fontsWatched || typeof document === 'undefined' || !document.fonts) return
   fontsWatched = true
   document.fonts.addEventListener('loadingdone', () => fontRevision++)
-}
-
-/** Style properties that move or fade a subtree as one, without changing any box inside it. */
-const MOTION = ['transform', 'translate', 'opacity', 'will-change']
-let scratch: HTMLElement | undefined
-function withoutMotion(style: string | null) {
-  scratch ??= document.createElement('div')
-  // Parse through CSSOM: setAttribute would violate hash-only style-src even
-  // on this detached scratch element.
-  scratch.style.cssText = style ?? ''
-  for (const property of MOTION) scratch.style.removeProperty(property)
-  return scratch.style.cssText
-}
-/** What changed on an ancestor in this batch of records, if anything a descendant could show. */
-export function ancestorChanged(records: readonly MutationRecord[]): string | false {
-  const rewritten = rewrittenAttributes(records)
-  for (const record of records) {
-    const change = !rewritten.has(record) && ancestorRecordChanged(record)
-    if (change) return change
-  }
-  return false
-}
-function ancestorRecordChanged(record: MutationRecord): string | false {
-  if (isUnstyledFlag(record)) return false
-  const target = record.target as Element
-  const now = target.getAttribute(record.attributeName!)
-  if (record.attributeName === 'style' && withoutMotion(record.oldValue) === withoutMotion(now))
-    return false
-  return `${target.tagName.toLowerCase()}[${record.attributeName}] ${record.oldValue ?? ''} -> ${now ?? ''}`.slice(
-    0,
-    160,
-  )
 }
 
 export const ancestorsOf = (host: HTMLElement) => {

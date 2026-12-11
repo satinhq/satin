@@ -7,6 +7,10 @@ import { usePrimaryScrollIndicator } from './PrimaryScrollIndicator.tsx'
 import { createScrollSurfaceRegistry } from './registry.ts'
 import { installScrollIndicator } from './scrollIndicator.ts'
 
+// Native iOS 27 (Simulator, stock List and ScrollView): the indicator stays fully visible for
+// 1.0 s after the last movement, then fades.
+const NATIVE_HOLD_MS = 1000
+
 const releases: (() => void)[] = []
 let resized: () => void
 let animation: FrameRequestCallback | undefined
@@ -206,7 +210,7 @@ it.each(['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'hidden'])(
       window.dispatchEvent(event)
     } else pointer(scroller, end)
     document.removeEventListener(end, swallow, true)
-    vi.advanceTimersByTime(501)
+    vi.advanceTimersByTime(NATIVE_HOLD_MS + 1)
     expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
   },
 )
@@ -222,7 +226,7 @@ it('keeps a held touch when a focused text field blurs', () => {
   vi.advanceTimersByTime(1200)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('true')
   pointer(window, 'pointerup')
-  vi.advanceTimersByTime(501)
+  vi.advanceTimersByTime(NATIVE_HOLD_MS + 1)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
 })
 
@@ -237,7 +241,7 @@ it('tracks only the initiating touch id including text-node targets', () => {
   vi.advanceTimersByTime(1200)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('true')
   pointer(window, 'pointerup', 7)
-  vi.advanceTimersByTime(501)
+  vi.advanceTimersByTime(NATIVE_HOLD_MS + 1)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
 })
 
@@ -248,6 +252,21 @@ it.each(['wheel', 'mouse', 'failsafe'])('does not retain a stuck touch after %s'
   if (ending === 'wheel') scroller.dispatchEvent(new Event('wheel'))
   else if (ending === 'mouse') pointer(scroller, 'pointerdown', 2, 'mouse')
   vi.advanceTimersByTime(31_000)
+  expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
+})
+
+it('holds the indicator for the native interval after scrolling stops, then hides it', () => {
+  const { scroller, track } = fixture()
+  pointer(scroller, 'pointerdown')
+  scroll(scroller)
+  pointer(window, 'pointerup')
+  vi.advanceTimersByTime(NATIVE_HOLD_MS - 100)
+  expect(track.dataset.satinScrollIndicatorVisible).toBe('true')
+  // Momentum after the lift is still scrolling; the hold restarts at its last movement.
+  scroll(scroller)
+  vi.advanceTimersByTime(NATIVE_HOLD_MS - 100)
+  expect(track.dataset.satinScrollIndicatorVisible).toBe('true')
+  vi.advanceTimersByTime(101)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
 })
 
@@ -263,7 +282,7 @@ it('shows the parent only when nested input actually chains into parent scrollin
   scroll(scroller)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('true')
   pointer(window, 'pointerup')
-  vi.advanceTimersByTime(501)
+  vi.advanceTimersByTime(NATIVE_HOLD_MS + 1)
   expect(track.dataset.satinScrollIndicatorVisible).toBe('false')
 })
 
