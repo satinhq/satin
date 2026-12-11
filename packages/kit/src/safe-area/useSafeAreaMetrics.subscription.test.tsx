@@ -3,6 +3,7 @@ import { act, Profiler } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useSafeAreaInsets } from '../public/environment.tsx'
+import { installViewportPolicy } from '../app/viewport.ts'
 import {
   flushSafeAreaMetrics,
   readSafeAreaMetrics,
@@ -305,4 +306,119 @@ it('flushes layout viewport changes synchronously before paint and cancels pendi
   // Consumers commit synchronously without waiting for rAF, and the redundant rAF is cancelled.
   expect(frames.size).toBe(0)
   expect([...samples.values()].every(s => s.layoutViewport.width === 952 && s.layoutViewport.height === 648)).toBe(true)
+})
+
+for (const [from, to] of [
+  [
+    [951, 648],
+    [466, 657],
+  ],
+  [
+    [466, 657],
+    [951, 648],
+  ],
+] as const) {
+  it(`holds React geometry through a hidden snapshot burst and commits ${from.join('x')} to ${to.join('x')} once the return settles`, () => {
+    setup()
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+    Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+    let visibility: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    const size = (width: number, height: number) => {
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('innerHeight', height)
+      viewport.width = width
+      viewport.height = height
+    }
+    size(from[0], from[1])
+    const commits = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    act(() =>
+      root!.render(
+        <Profiler id="layout" onRender={commits}>
+          <Probe id={0} />
+        </Profiler>,
+      ),
+    )
+    const stopPolicy = installViewportPolicy(host, 'adaptive', flushSafeAreaMetrics)
+    try {
+      const original = samples.get(0)!
+      expect(original.layoutViewport).toEqual({ width: from[0], height: from[1] })
+      commits.mockClear()
+      visibility = 'hidden'
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      for (const snapshot of [[669, 930], [466, 657], [678, 445], [951, 648], to] as const) {
+        size(snapshot[0], snapshot[1])
+        act(() => {
+          window.dispatchEvent(new Event('resize'))
+          viewport.dispatchEvent(new Event('resize'))
+        })
+        flush()
+      }
+      expect(commits).not.toHaveBeenCalled()
+      expect(samples.get(0)).toBe(original)
+      frames.clear()
+      visibility = 'visible'
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      // The previous layout stays until the returning window has been still for two frames.
+      expect(samples.get(0)).toBe(original)
+      expect(commits).not.toHaveBeenCalled()
+      flush()
+      flush()
+      expect(samples.get(0)!.layoutViewport).toEqual({ width: to[0], height: to[1] })
+      expect(document.documentElement.dataset.satinViewportFit).toBe(to[0] < 668 ? 'auto' : 'cover')
+    } finally {
+      stopPolicy()
+      delete (navigator as { standalone?: boolean }).standalone
+    }
+  })
+}
+
+it('a return to the same window keeps the very same committed geometry', () => {
+  setup()
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+  Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+  let visibility: DocumentVisibilityState = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  vi.stubGlobal('innerWidth', 951)
+  vi.stubGlobal('innerHeight', 648)
+  viewport.width = 951
+  viewport.height = 648
+  mount()
+  const host = document.createElement('div')
+  const stopPolicy = installViewportPolicy(host, 'adaptive', flushSafeAreaMetrics)
+  try {
+    const original = samples.get(0)!
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    for (const [width, height] of [
+      [669, 930],
+      [466, 657],
+      [951, 648],
+    ] as const) {
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('innerHeight', height)
+      viewport.width = width
+      viewport.height = height
+      window.dispatchEvent(new Event('resize'))
+      flush()
+    }
+    visibility = 'visible'
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    flush()
+    flush()
+    flush()
+    expect(samples.get(0)).toBe(original)
+  } finally {
+    stopPolicy()
+    delete (navigator as { standalone?: boolean }).standalone
+  }
 })

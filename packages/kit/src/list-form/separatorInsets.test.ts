@@ -58,6 +58,98 @@ it('retains in-flow separator alignment through lift and replacement of the row 
   stop()
 })
 
+it('re-measures only the row whose label a change touched', async () => {
+  const container = document.createElement('div')
+  container.innerHTML = [1, 2, 3]
+    .map(
+      index =>
+        `<div data-satin-section-item><div data-satin-row><span data-satin-row-label>Row ${index}</span></div></div>`,
+    )
+    .join('')
+  document.body.append(container)
+  const reads = new Map<Element, number>()
+  for (const item of container.querySelectorAll<HTMLElement>('[data-satin-section-item]')) {
+    item.getBoundingClientRect = () => {
+      reads.set(item, (reads.get(item) ?? 0) + 1)
+      return new DOMRect(20, 0, 400, 52)
+    }
+    item.querySelector<HTMLElement>('[data-satin-row-label]')!.getBoundingClientRect = () =>
+      new DOMRect(40, 0, 100, 20)
+  }
+  let resize!: (entries: { target: Element }[]) => void
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: typeof resize) {
+        resize = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const stop = observeSeparatorInsets(container)
+  const [first, second, third] = container.querySelectorAll<HTMLElement>(
+    '[data-satin-section-item]',
+  )
+  reads.clear()
+  // A pressed row restyles its label: only that row is measured again.
+  second!.querySelector<HTMLElement>('[data-satin-row-label]')!.style.opacity = '0.5'
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect([reads.get(first!), reads.get(second!), reads.get(third!)]).toEqual([
+    undefined,
+    1,
+    undefined,
+  ])
+  reads.clear()
+  resize([{ target: third! }])
+  expect([reads.get(first!), reads.get(second!), reads.get(third!)]).toEqual([
+    undefined,
+    undefined,
+    1,
+  ])
+  reads.clear()
+  resize([{ target: container }])
+  expect([reads.get(first!), reads.get(second!), reads.get(third!)]).toEqual([1, 1, 1])
+  stop()
+})
+
+it('measures a row skipped during a lift again when the lift ends', async () => {
+  const container = document.createElement('div')
+  container.innerHTML =
+    '<div data-satin-section-item><div data-satin-row><span data-satin-row-label>Note</span></div></div>'
+  document.body.append(container)
+  const item = container.firstElementChild as HTMLElement
+  const row = item.firstElementChild as HTMLElement
+  const label = row.firstElementChild as HTMLElement
+  item.getBoundingClientRect = () => new DOMRect(20, 0, 400, 52)
+  let labelLeft = 40
+  label.getBoundingClientRect = () => new DOMRect(labelLeft, 0, 100, 20)
+  let resize!: () => void
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const stop = observeSeparatorInsets(container)
+  const inset = () => item.style.getPropertyValue('--satin-row-separator-inset')
+  row.dataset.satinContextLift = 'row'
+  labelLeft = 60
+  resize()
+  expect(inset()).toBe('20px')
+  // The label's layout changed while lifted; ending the lift fires no resize.
+  delete row.dataset.satinContextLift
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(inset()).toBe('40px')
+  stop()
+})
+
 describe('label-aligned list separators', () => {
   it('aligns standalone button separators to content and preserves a row label with a trailing button', () => {
     const container = document.createElement('div')

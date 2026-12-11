@@ -1,5 +1,6 @@
 import type { ViewportMaterial } from './viewportMaterial.ts'
 import { invalidateLayoutViewportCache, readLayoutViewport } from '../../app/viewport.ts'
+import { afterResumeGeometry, geometryHeld } from '../../app/resumeGeometry.ts'
 import { PhotoRecovery } from './photoRecovery.ts'
 import { PadSearchBarMotion } from '../../search/padSearchBarMotion.ts'
 import { toolbarMaterialOwner } from '../toolbarMaterialContext.ts'
@@ -184,6 +185,10 @@ const movesOwnGlass = (record: MutationRecord, target: Element) =>
  *
  * Source preparation (productionPrepare.ts) and navigation glass (productionNavigation.ts) are
  * functions over this runtime; members they use carry no access modifier. None of it is public API. */
+/** Longest wait for the launch's first-screen artwork before glass captures (its normal ready time
+ * is well under 200 ms). Kept below the glass readiness watchdog (2.5 s without progress). */
+const LAUNCH_CONTENT_WAIT_MS = 1000
+
 export class ProductionGlassRuntime {
   private static shared?: Promise<ProductionGlassRuntime>
   client = new WebGPUClient()
@@ -328,12 +333,23 @@ export class ProductionGlassRuntime {
   /** Active inter-tile yield handle for a yielding background capture, if any. Calling
    * `cancelBackgroundYield` cancels the pending yield immediately so urgent callers, touches,
    * scrolls, or lifecycle hides never wait behind a background tile turn. */
-  activeYield?: { cancel: (why: string) => void; reason: PrepareReason }
+  activeYield?: {
+    cancel: (why: string) => void
+    reason: PrepareReason
+    /** The capture finishes across scroll frames instead of being cancelled by them. */
+    outlivesScroll?: () => boolean
+  }
   cancelBackgroundYield(why: string) {
-    // A large title's background recapture is a short repair a touch alone does not invalidate;
-    // cancelled, its retry waited for the scene to be idle again, so the whole next scroll kept
-    // the old title pixels. A scroll still cancels it.
-    if (why === 'touch' && this.activeYield?.reason === 'large-title-idle') return
+    // A large title's background recapture is a short repair that a touch does not invalidate,
+    // and that a scroll does not either when nothing it captures follows the scroll offset (no
+    // pinned top, window growth or sticky content): cancelled, its retry
+    // waited for the scene to be idle again, and for the whole next scroll the bar's glass kept
+    // the old title (iPhone 16e: no title refracted in a bar button for 0.3-0.5 s). Its few
+    // remaining tiles finish across the first frames of the scroll instead.
+    if (this.activeYield?.reason === 'large-title-idle') {
+      if (why === 'touch') return
+      if (why === 'scroll' && this.activeYield.outlivesScroll?.()) return
+    }
     this.activeYield?.cancel(why)
   }
   isSceneInMotion() {
@@ -457,6 +473,8 @@ export class ProductionGlassRuntime {
   private deferredPrepareReason?: PrepareReason
   resumePending = false
   lifecycleHidden = false
+  private viewportResizeHeld = false
+  private stopResume?: () => void
   resumeAt = 0
   private resumeFrame = 0
   private initialViewport = readLayoutViewport()
@@ -467,7 +485,22 @@ export class ProductionGlassRuntime {
 
   private viewportResized = () => this.handleViewportResize()
 
-  handleViewportResize() {
+  /** Once the returning window's geometry is committed, apply a size held while hidden. */
+  private reconcileHeldViewport() {
+    // Glass that has not seen its own return yet reconciles in that transition instead, where a
+    // prepare can be scheduled.
+    if (!this.viewportResizeHeld || geometryHeld() || this.lifecycleHidden) return
+    this.viewportResizeHeld = false
+    this.handleViewportResize(true)
+  }
+
+  handleViewportResize(returning = false) {
+    // App-switcher pictures resize the page; keep the planes for the person's window. The end
+    // of the hold reconciles with the live size once.
+    if (!returning && (this.lifecycleHidden || geometryHeld())) {
+      this.viewportResizeHeld = true
+      return
+    }
     const live = readLayoutViewport()
     if (this.layoutWidth === live.width && this.layoutHeight === live.height) return
     this.layoutWidth = live.width
@@ -578,7 +611,21 @@ export class ProductionGlassRuntime {
     this.liftAttached = true
     this.initialPreparePending = true
     this.bind()
-    await Promise.all([waitForLoadingFonts(), this.options.launchContentReady?.catch(() => {})])
+    // The first capture follows the launch's first-screen artwork, for at most a short bound:
+    // artwork still pending is captured as its placeholder and recaptured when it lands, while
+    // waiting out the launch's own deadline would let the readiness watchdog give up on glass.
+    let launchWait: ReturnType<typeof setTimeout> | undefined
+    const launchContent = this.options.launchContentReady?.catch(() => {})
+    await Promise.all([
+      waitForLoadingFonts(),
+      launchContent &&
+        Promise.race([
+          launchContent,
+          new Promise<void>(resolve => {
+            launchWait = setTimeout(resolve, LAUNCH_CONTENT_WAIT_MS)
+          }),
+        ]).finally(() => clearTimeout(launchWait)),
+    ])
     this.initialPreparePending = false
     if (!this.attached) return
     cancelAnimationFrame(this.damageFrame)
@@ -636,6 +683,7 @@ export class ProductionGlassRuntime {
       dockWidth: geometry.dockWidth,
       dockHeight: geometry.dockHeight,
       placement: geometry.tabBarPlacement,
+      phone: geometry.tabBarPhone,
       selected: geometry.tabBarSelectedIndex ?? 0,
       sharedLift: true,
       reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -750,6 +798,7 @@ export class ProductionGlassRuntime {
           dockWidth: geometry.dockWidth,
           dockHeight: geometry.dockHeight,
           placement: geometry.tabBarPlacement,
+          phone: geometry.tabBarPhone,
           selected: geometry.tabBarSelectedIndex ?? 0,
           sharedLift: true,
           reducedMotion: media.matches,
@@ -840,6 +889,8 @@ export class ProductionGlassRuntime {
       this.options.elements.contentHost.closest<HTMLElement>('[data-satin-scene-paint-layer]') ??
       this.options.elements.contentHost
     this.loadTarget.addEventListener('load', this.sourceLoaded, true)
+    // Artwork captured while still loading is recaptured when it lands or fails.
+    this.loadTarget.addEventListener('error', this.sourceLoaded, true)
     this.loadTarget.addEventListener(GLASS_SOURCE_DAMAGE_EVENT, this.sourceLoaded, true)
     // Class/style/src changes can repaint the source without a childList change; the
     // damage key keeps a no-op mutation to one layout measurement.
@@ -947,6 +998,7 @@ export class ProductionGlassRuntime {
       top <= 0 ? this.prepareScrollToTop(element as HTMLElement) : undefined,
     )
     window.addEventListener('resize', this.viewportResized)
+    this.stopResume = afterResumeGeometry('renderer', () => this.reconcileHeldViewport())
     const initialRect = host.getBoundingClientRect()
     let lastBorderWidth = initialRect.width
     let lastBorderHeight = initialRect.height
@@ -1799,6 +1851,9 @@ export class ProductionGlassRuntime {
     }
     this.lifecycleCounts.visible++
     this.resumeAt = glassNow()
+    // The geometry owner may already have committed the returning window (its readers run on the
+    // first sign of the return); otherwise it calls back once it has.
+    if (this.viewportResizeHeld && !geometryHeld()) this.reconcileHeldViewport()
     if (this.contentInstall !== undefined) {
       this.contentInstall = this.nextTransport()
       this.fire({ type: 'content-begin', revision: this.contentInstall })
@@ -2299,6 +2354,7 @@ export class ProductionGlassRuntime {
       geometry.tabBarPillHeight,
       geometry.dockWidth,
       geometry.tabBarPlacement,
+      geometry.tabBarPhone,
     )?.releaseHysteresisPt
     // With release hysteresis (the calibrated phone bar) a tap also resolves from where it lifts.
     const byPosition = dragged || !!hysteresis
@@ -2327,6 +2383,11 @@ export class ProductionGlassRuntime {
     if (!effectiveCancelled) this.commitTabSelection(index)
   }
   selectTabAnimated(index: number) {
+    // A disabled tab is never selected (TabView refuses it), so the lens does not travel there.
+    const button = this.options?.elements?.chrome?.dock?.querySelector?.<HTMLButtonElement>(
+      `[data-tab-index="${index}"]`,
+    )
+    if (button?.disabled) return
     if (index !== this.domSelectedTabIndex) {
       this.pendingTabCommitIndex = index
       this.pendingTabTransitionManaged = false
@@ -2651,6 +2712,8 @@ export class ProductionGlassRuntime {
     if (this.navigationInput) document.removeEventListener('scroll', this.navigationInput, true)
     this.navigationInput = undefined
     window.removeEventListener('resize', this.viewportResized)
+    this.stopResume?.()
+    this.stopResume = undefined
     this.viewportMaterial?.dispose()
     this.viewportMaterial = undefined
     this.resize?.disconnect()
@@ -2659,6 +2722,7 @@ export class ProductionGlassRuntime {
     this.unsubscribeScrollJump = undefined
     this.releasePinnedTops()
     this.loadTarget?.removeEventListener('load', this.sourceLoaded, true)
+    this.loadTarget?.removeEventListener('error', this.sourceLoaded, true)
     this.loadTarget?.removeEventListener(GLASS_SOURCE_DAMAGE_EVENT, this.sourceLoaded, true)
     this.loadTarget = undefined
     this.unsubscribeNativeScroll?.()

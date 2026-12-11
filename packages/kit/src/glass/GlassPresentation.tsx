@@ -8,7 +8,9 @@ import { SymbolImage, SymbolSelectionContext } from '../symbols/Symbol.tsx'
 import { focusFromFramework } from '../focus/programmaticFocus.ts'
 import type { TabBarItem, TabItemFrame } from './TabBar.tsx'
 import { sidebarCssTokens } from '../settings/tokens.ts'
-import { intrinsicTabGeometry } from './tabBarModel.ts'
+import { DOCK_BORDER_PX, tabBarGeometry } from './tabBarModel.ts'
+import { nearestTab } from './lens/tabMotion.ts'
+import { PHONE_TAB_SELECTION_HEIGHT } from './webgpu/interactionProfiles.ts'
 import type { GlassRegionRegistry } from './regionRegistry.ts'
 import { recordMotionEventCost } from '../motionProbe.ts'
 import { glassFailureCode } from './webgpu/errorCode.ts'
@@ -399,67 +401,66 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
   const compactTabs = compactPhoneTabs || shortPadDock
   const shortDockCenterY = (compactPhoneTabs ? barLayout.bar.height : dockHeight) / 2
   const intrinsicTabs = Boolean(consumer?.tabs?.intrinsicWidth) && !compactTabs
-  const intrinsicGeometry = useMemo(
-    () => (intrinsicTabs ? intrinsicTabGeometry(dockWidth, tabCount) : undefined),
-    [intrinsicTabs, dockWidth, tabCount],
+  // Every full-height bottom bar of tabs follows native's layout rule at any width (phones,
+  // and iPad and other browsers as the closest match).
+  const phoneBar =
+    hasConsumerTabs && !compactTabs && !topFrames && dockHeight === GLASS_DOCK_HEIGHT_PX
+  const searchTab = Boolean(consumer?.tabs?.items.some(item => item.role === 'search'))
+  const phoneGeometry = useMemo(
+    () =>
+      phoneBar
+        ? tabBarGeometry({
+            width: dockWidth,
+            count: tabCount,
+            intrinsic: intrinsicTabs,
+            search: searchTab,
+          })
+        : undefined,
+    [phoneBar, dockWidth, tabCount, intrinsicTabs, searchTab],
   )
-  // Calibrated 390 pt portrait phone four-tab bar (348 pt dock, 62 pt height);
-  // other widths, tab counts and split search docks still need a native measurement.
-  const calibratedPhoneBar =
-    !calibratedMax &&
-    hasConsumerTabs &&
-    !compactTabs &&
-    !topFrames &&
-    !intrinsicGeometry &&
-    dockHeight === GLASS_DOCK_HEIGHT_PX &&
-    dockWidth === 348 &&
-    tabCount === 4
   const compactItemWidth = (dockWidth - 8 - 4 * (tabCount - 1)) / tabCount
   const tabBarCentres = useMemo(
     () =>
       topFrames
         ? topFrames.map(frame => frame.x + frame.width / 2)
-        : intrinsicGeometry
-          ? intrinsicGeometry.centres
-          : calibratedPhoneBar
-            ? Array.from(
-                { length: tabCount },
-                (_, index) => 8 + ((dockWidth - 16) / tabCount) * (index + 0.5),
+        : phoneGeometry
+          ? phoneGeometry.centres
+          : calibratedMax || hasConsumerTabs
+            ? Array.from({ length: tabCount }, (_, index) =>
+                compactTabs
+                  ? 4 + compactItemWidth / 2 + (compactItemWidth + 4) * index
+                  : 10.5 + ((dockWidth - 20) / tabCount) * (index + 0.5),
               )
-            : calibratedMax || hasConsumerTabs
-              ? Array.from({ length: tabCount }, (_, index) =>
-                  compactTabs
-                    ? 4 + compactItemWidth / 2 + (compactItemWidth + 4) * index
-                    : 10.5 + ((dockWidth - 20) / tabCount) * (index + 0.5),
-                )
-              : undefined,
+            : undefined,
     [
       calibratedMax,
-      calibratedPhoneBar,
       hasConsumerTabs,
       dockWidth,
       tabCount,
       compactTabs,
       compactItemWidth,
-      intrinsicGeometry,
+      phoneGeometry,
       topFrames,
     ],
   )
   const tabBarPillWidths = useMemo(() => topFrames?.map(frame => frame.width), [topFrames])
-  // Calibrated 398 pt / 4-tab geometry; other tab counts still need a native measurement.
   const tabBarPillWidth = topFrames
     ? topFrames[0].width
-    : intrinsicGeometry
-      ? intrinsicGeometry.selectionWidth
+    : phoneGeometry
+      ? phoneGeometry.selectionWidth
       : compactTabs
         ? compactItemWidth
         : calibratedMax
           ? (dockWidth - 20) / tabCount + 13
-          : calibratedPhoneBar
-            ? 91.7
-            : undefined
+          : undefined
   const tabBarPillHeight =
-    compactTabs || topFrames ? 36 : calibratedMax || calibratedPhoneBar ? 54 : undefined
+    compactTabs || topFrames
+      ? 36
+      : phoneGeometry
+        ? PHONE_TAB_SELECTION_HEIGHT
+        : calibratedMax
+          ? 54
+          : undefined
   const tabBarPillCenterY = compactTabs
     ? shortDockCenterY
     : topFrames
@@ -528,6 +529,8 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
     tabBarOpacity,
     tabBarPillHeight,
     tabBarPillCenterY,
+    tabBarPhone: phoneBar,
+    tabBarTinted: Boolean(consumer?.tabs?.tint),
     tabBarSelectedIndex: tabBarVisible ? selectedTab : undefined,
     width,
   }
@@ -1330,6 +1333,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
               <div
                 className="satin-lens-tab-items"
                 data-satin-custom-icons={consumer?.tabs ? true : undefined}
+                data-satin-tab-phone={phoneGeometry ? true : undefined}
                 style={
                   topFrames
                     ? {
@@ -1342,12 +1346,17 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                       ? {
                           // Keep the measured phone row offset. Centre other short rows.
                           top: shortPadDock ? (dockHeight - 36) / 2 : undefined,
-                          left:
-                            intrinsicTabs || calibratedPhoneBar ? 8 : compactTabs ? 4 : undefined,
-                          width:
-                            dockWidth -
-                            (intrinsicTabs || calibratedPhoneBar ? 16 : compactTabs ? 8 : 20),
-                          gap: compactTabs ? 4 : undefined,
+                          // A measured phone bar's row spans the whole bar so every touch on
+                          // it reaches a tab; its cells sit on the measured positions. Those are
+                          // from the bar's outer edge, like the lens; the row is placed inside the
+                          // dock's border, so it starts one border width to the left.
+                          left: phoneGeometry ? -DOCK_BORDER_PX : compactTabs ? 4 : undefined,
+                          width: phoneGeometry ? dockWidth : dockWidth - (compactTabs ? 8 : 20),
+                          boxSizing: phoneGeometry ? 'border-box' : undefined,
+                          paddingInline: phoneGeometry
+                            ? `${phoneGeometry.row.x}px ${dockWidth - phoneGeometry.row.x - phoneGeometry.row.width}px`
+                            : undefined,
+                          gap: phoneGeometry ? phoneGeometry.row.gap : compactTabs ? 4 : undefined,
                           gridTemplateColumns: `repeat(${tabCount}, minmax(0, 1fr))`,
                         }
                       : undefined
@@ -1362,14 +1371,22 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                     })
                     return
                   }
-                  const button = (event.target as Element).closest<HTMLButtonElement>(
-                    '[role="tab"]',
-                  )
-                  if (!button || button.disabled) return
-                  const index = Number(button.dataset.tabIndex)
                   const rect = dockFrameRef.current!.getBoundingClientRect()
                   const x = event.clientX - rect.left
                   const y = event.clientY - rect.top
+                  // On a bottom bar a touch beside the buttons (the bar's ends, the space between
+                  // cells) goes to the nearest tab. The iPad top bar is left as it was.
+                  const centres =
+                    tabBarPlacement === 'top' ? undefined : geometryRef.current?.tabBarCentres
+                  const button =
+                    (event.target as Element).closest<HTMLButtonElement>('[role="tab"]') ??
+                    (centres
+                      ? event.currentTarget.querySelector<HTMLButtonElement>(
+                          `[data-tab-index="${nearestTab(x, centres)}"]`,
+                        )
+                      : null)
+                  if (!button || button.disabled) return
+                  const index = Number(button.dataset.tabIndex)
                   if (!runtimeRef.current?.tabPointerDown(x, index, y)) return
                   tabPointer.current = event.pointerId
                   tabContactPointer.current = event.pointerId
@@ -1427,7 +1444,7 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                   )
                   if (!button || button.disabled) return
                   const current = Number(button.dataset.tabIndex)
-                  const next =
+                  let next =
                     event.key === 'ArrowRight'
                       ? (current + 1) % tabNames.length
                       : event.key === 'ArrowLeft'
@@ -1439,6 +1456,15 @@ export function GlassPresentation({ consumer }: { consumer?: GlassPresentationCo
                             : undefined
                   if (next === undefined) return
                   event.preventDefault()
+                  // Arrow keys step over disabled tabs, as a tab list does.
+                  const enabled = (index: number) =>
+                    !event.currentTarget.querySelector<HTMLButtonElement>(
+                      `[data-tab-index="${index}"]`,
+                    )?.disabled
+                  const step = event.key === 'ArrowLeft' || event.key === 'End' ? -1 : 1
+                  for (let tries = 0; tries < tabNames.length && !enabled(next); tries++)
+                    next = (next + step + tabNames.length) % tabNames.length
+                  if (!enabled(next)) return
                   event.currentTarget
                     .querySelector<HTMLButtonElement>(`[data-tab-index="${next}"]`)
                     ?.focus()

@@ -879,10 +879,17 @@ body[data-satin-document='true'] {
   :is([data-satin-pressable='true'], [data-satin-file-picker])[data-satin-press-feedback='row'] {
   --satin-row-highlight: #3a3a3c;
 }
-[data-satin-press-feedback='row'][data-satin-row-feedback='pressed'] {
+[data-satin-press-feedback='row']:is(
+    [data-satin-row-feedback='pressed'],
+    [data-satin-row-feedback='selected']
+  ) {
   background-color: var(--satin-row-highlight);
 }
-[data-satin-press-feedback='row'][data-satin-row-feedback='releasing'] {
+/* A row that pushed a screen fades as the pop uncovers it (native: gone as the pop ends). */
+[data-satin-press-feedback='row']:is(
+    [data-satin-row-feedback='releasing'],
+    [data-satin-row-feedback='deselecting']
+  ) {
   animation: satin-row-release 340ms ease both;
 }
 @keyframes satin-row-release {
@@ -996,8 +1003,8 @@ body[data-satin-document='true'] {
   --satin-inset-right: 0px;
   --satin-inset-left: 0px;
   --satin-safe-frame-width: var(--satin-sidebar-width);
-  left: var(--satin-sidebar-inset);
-  right: auto;
+  inset-inline-start: var(--satin-sidebar-inset);
+  inset-inline-end: auto;
   width: var(--satin-sidebar-width);
   top: 0;
 }
@@ -1014,9 +1021,43 @@ body[data-satin-document='true'] {
 [data-satin-navigation-layout='split'] > [data-satin-pane='detail'] {
   --satin-inset-left: 0px;
   --satin-safe-frame-width: calc(100% - var(--satin-inset-right));
-  left: calc(var(--satin-sidebar-width) + 2 * var(--satin-sidebar-inset));
+  inset-inline-start: calc(var(--satin-sidebar-width) + 2 * var(--satin-sidebar-inset));
   width: calc(100% - var(--satin-sidebar-width) - 2 * var(--satin-sidebar-inset));
   top: 0;
+}
+/* Right to left, the sidebar is on the right, against any right safe-area inset (the unfolded
+   iPhone Duo's status column): it keeps that inset, and the detail column gives up its right
+   inset only while the sidebar is between it and that edge. */
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  > [data-satin-route-content]
+  > [data-satin-pane='sidebar'],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  > [data-satin-pane='sidebar'] {
+  --satin-inset-right: inherit;
+  --satin-safe-frame-width: calc(var(--satin-sidebar-width) - var(--satin-inset-right));
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  [data-satin-detail-content]
+  > [data-satin-pane='detail'],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  > [data-satin-route-content]
+  > [data-satin-pane='detail'],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  > [data-satin-pane='detail'] {
+  --satin-inset-left: inherit;
+  --satin-inset-right: 0px;
+  --satin-safe-frame-width: calc(100% - var(--satin-inset-left));
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'][data-satin-sidebar-hidden='true']
+  [data-satin-detail-content]
+  > [data-satin-pane='detail'],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'][data-satin-sidebar-hidden='true']
+  > [data-satin-route-content]
+  > [data-satin-pane='detail'],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'][data-satin-sidebar-hidden='true']
+  > [data-satin-pane='detail'] {
+  --satin-inset-right: inherit;
+  --satin-safe-frame-width: calc(100% - var(--satin-inset-left) - var(--satin-inset-right));
 }
 [data-satin-navigation-layout='split'] [data-satin-navigation-title-layer] {
   background: transparent;
@@ -1110,7 +1151,8 @@ body[data-satin-document='true'] {
 }
 [data-satin-split-placeholder='true'] {
   position: absolute;
-  inset: 0 0 0 calc(var(--satin-sidebar-width) + 20px);
+  inset-block: 0;
+  inset-inline: calc(var(--satin-sidebar-width) + 20px) 0;
   display: grid;
   place-items: center;
   color: #767676;
@@ -1223,6 +1265,7 @@ body[data-satin-document='true'] {
 [data-satin-detail-row] + [data-satin-detail-row]::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   top: 0;
   left: 20px;
   right: 20px;
@@ -1244,7 +1287,7 @@ body[data-satin-document='true'] {
 }
 [data-satin-sidebar-toggle] {
   position: absolute;
-  right: var(--satin-sidebar-toggleTrailing);
+  inset-inline-end: var(--satin-sidebar-toggleTrailing);
   top: 0;
   width: var(--satin-sidebar-toggleSize);
   height: var(--satin-sidebar-toggleSize);
@@ -1264,7 +1307,7 @@ body[data-satin-document='true'] {
 [data-satin-navigation-layout='split']
   > [data-satin-pane='sidebar']
   [data-satin-navigation-title-stage] {
-  transform: translateX(var(--satin-sidebar-titleOffset));
+  transform: translateX(calc(var(--satin-sidebar-titleOffset) * var(--satin-inline-sign, 1)));
 }
 [data-satin-sidebar-hidden='true'] > [data-satin-route-content] > [data-satin-pane='sidebar'],
 [data-satin-sidebar-hidden='true'] > [data-satin-pane='sidebar'] {
@@ -1272,8 +1315,59 @@ body[data-satin-document='true'] {
 }
 [data-satin-sidebar-hidden='true'] > [data-satin-route-content] > [data-satin-pane='detail'],
 [data-satin-sidebar-hidden='true'] > [data-satin-pane='detail'] {
-  left: 0;
+  inset-inline-start: 0;
   width: 100%;
+}
+/* While the sidebar slides out or in, --satin-sidebar-reveal (1 shown, 0 hidden) places both
+   columns (navigation/sidebarMotion.ts): the sidebar moves by its whole span, and the detail
+   column's leading edge stays on the sidebar's trailing edge while its trailing edge stays put. */
+[data-satin-sidebar-motion] {
+  --satin-sidebar-span: calc(var(--satin-sidebar-width) + 2 * var(--satin-sidebar-inset));
+}
+/* +1 left to right, -1 right to left: physical movement toward the inline start. */
+[data-satin-navigator-host] {
+  --satin-inline-sign: 1;
+  --satin-inset-inline-start: var(--satin-inset-left);
+  --satin-inset-inline-end: var(--satin-inset-right);
+}
+[data-satin-navigator-host][data-satin-layout-direction='rtl'] {
+  --satin-inline-sign: -1;
+  --satin-inset-inline-start: var(--satin-inset-right);
+  --satin-inset-inline-end: var(--satin-inset-left);
+}
+/* Right to left, the sidebar and back symbols point the other way, as natively. */
+[data-satin-layout-direction='rtl'] [data-satin-sidebar-toggle] [data-satin-sidebar-symbol],
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  [data-satin-navigation-back-ink='true']
+  > svg {
+  scale: -1 1;
+}
+[data-satin-sidebar-motion] > [data-satin-route-content] > [data-satin-pane='sidebar'],
+[data-satin-sidebar-motion] > [data-satin-pane='sidebar'] {
+  visibility: visible;
+  translate: calc(
+      (var(--satin-sidebar-reveal, 1) - 1) * var(--satin-sidebar-span) * var(--satin-inline-sign, 1)
+    )
+    0;
+}
+[data-satin-sidebar-motion] > [data-satin-route-content] > [data-satin-pane='detail'],
+[data-satin-sidebar-motion] > [data-satin-pane='detail'] {
+  inset-inline-start: calc(var(--satin-sidebar-reveal, 1) * var(--satin-sidebar-span));
+  width: calc(100% - var(--satin-sidebar-reveal, 1) * var(--satin-sidebar-span));
+}
+[data-satin-navigator-host][data-satin-sidebar-motion]
+  > [data-satin-navigation-chrome][data-satin-pane='detail']
+  [data-satin-navigation-toolbar-slot='bottom'] {
+  inset-inline-start: calc(
+    var(--satin-sidebar-reveal, 1) * var(--satin-sidebar-span) +
+      (1 - var(--satin-sidebar-reveal, 1)) * var(--satin-inset-inline-start)
+  );
+}
+[data-satin-sidebar-hidden='true'] > [data-satin-split-placeholder='true'] {
+  inset-inline-start: 0;
+}
+[data-satin-sidebar-motion] > [data-satin-split-placeholder='true'] {
+  inset-inline-start: calc(var(--satin-sidebar-reveal, 1) * (var(--satin-sidebar-width) + 20px));
 }
 /* Each column owns its system item and the app lanes around it. The 12 pt
    separation is measured between native split-view toolbar glass controls. */
@@ -1292,8 +1386,8 @@ body[data-satin-document='true'] {
   --satin-toolbar-system-leading: calc(var(--satin-sidebar-toggleSize) + 12px);
 }
 [data-satin-pane='detail'] > [data-satin-sidebar-toggle] {
-  left: var(--satin-settings-menu-toolbar-trailing);
-  right: auto;
+  inset-inline-start: var(--satin-settings-menu-toolbar-trailing);
+  inset-inline-end: auto;
 }
 [data-satin-system-toolbar='leading'] [data-satin-navigation-back-button='true'] {
   left: calc(var(--satin-settings-back-button-inline-inset) + var(--satin-toolbar-system-leading));
@@ -2177,6 +2271,11 @@ body[data-satin-document='true'] {
   transform: translateY(-0.5px);
 }
 
+/* The measured 390 pt phone bars sit their ink 1 pt higher, as on iPhone 16e. */
+.satin-lens-tab-items[data-satin-tab-phone] .satin-lens-tab-item {
+  transform: translateY(-1.5px);
+}
+
 .satin-lens-tab-item small {
   color: var(--tab-unselected-label, #737378);
   font-size: 10px;
@@ -3010,7 +3109,8 @@ body[data-satin-document='true'] {
   --satin-toolbar-member-trail: 7px;
   --satin-toolbar-member-pad: 5px;
   --satin-toolbar-member-inline: 8px;
-  --satin-toolbar-member-height: 38px;
+  /* The capsule (members plus 5 pt padding) is as tall as the bar: 38 pt members in a 48 pt bar. */
+  --satin-toolbar-member-height: calc(var(--satin-bottom-toolbar-height, 48px) - 10px);
 }
 [data-satin-navigation-toolbar-slot]
   > [data-satin-toolbar-item='item']:not([data-satin-toolbar-item='item'] + *):has(
@@ -3570,12 +3670,14 @@ body[data-satin-document='true'] {
 [data-satin-section-item='true']:not([data-satin-last-row='true'])::after {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   bottom: 0;
-  inset-inline-start: calc(
-    var(--satin-row-separator-inset, 20px) + var(--satin-edit-leading-inset, 0px)
+  inset-inline-start: max(
+    0px,
+    calc(var(--satin-row-separator-inset, 20px) + var(--satin-edit-leading-inset, 0px))
   );
-  inset-inline-end: var(--satin-settings-separator-trailing, 20px);
-  height: var(--satin-list-separator-height, 1px);
+  inset-inline-end: max(0px, var(--satin-settings-separator-trailing, 20px));
+  height: min(var(--satin-list-separator-height, 1px), 100%);
   background: var(--satin-list-separator, #e8e8e8);
   pointer-events: none;
 }
@@ -3822,6 +3924,7 @@ body[data-satin-document='true'] {
 [data-satin-toggle='true']::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 8px 0;
   border-radius: 14px;
   background: var(--satin-list-toggle-off, #c5c5c7);
@@ -4059,6 +4162,7 @@ body[data-satin-document='true'] {
 [data-satin-stepper='true']::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 6px 0;
   z-index: -1;
   border-radius: 18px;
@@ -4091,6 +4195,7 @@ body[data-satin-document='true'] {
 [data-satin-stepper='true'] button + button::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   left: 0;
   top: 10px;
   bottom: 10px;
@@ -4109,6 +4214,7 @@ body[data-satin-document='true'] {
 [data-satin-stepper='true'] button:active:not(:disabled)::after {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 6px 0;
   z-index: -1;
   border-radius: 16px;
@@ -4130,6 +4236,7 @@ body[data-satin-document='true'] {
 [data-satin-segmented='true']::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 0;
   border-radius: 16px;
   background: var(--satin-list-control, var(--satin-segmented-track));
@@ -4237,6 +4344,26 @@ body[data-satin-document='true'] {
 }
 [data-satin-section-item='true']:only-child [data-satin-row='true']:not([data-satin-context-lift]) {
   border-radius: var(--satin-settings-group-radius, 25px);
+}
+/* Only a card has corners. Plain and grouped rows run edge to edge, and a split sidebar row's
+   press and selection fill is its own capsule at every position (native: r26, 52 pt). */
+:is([data-satin-list='plain'], [data-satin-list='grouped'])
+  [data-satin-section-item='true']
+  [data-satin-row='true']:not([data-satin-context-lift]) {
+  border-radius: 0;
+}
+[data-satin-pane='sidebar']
+  [data-satin-list='sidebar']
+  [data-satin-row='true']:not([data-satin-context-lift]) {
+  border-radius: var(--satin-sidebar-rowRadius);
+}
+/* Its item, and the swipe plate that inherits the item's corners, take the same capsule. */
+[data-satin-pane='sidebar']
+  [data-satin-list='sidebar']
+  [data-satin-section-rows='true']
+  > [data-satin-section-item],
+[data-satin-pane='sidebar'] [data-satin-list='sidebar'] [data-satin-list-direct-row] {
+  border-radius: var(--satin-sidebar-rowRadius);
 }
 
 /* Cached segmented control: x40, width360, height31; row padding15 pt. */
@@ -4466,12 +4593,12 @@ body[data-satin-document='true'] {
 /* Native scrub retirement clamps its offset in motion.ts. It never changes touch-action on
    this content ancestor, nor changes overflow and rebuilds the scrolled layer. */
 [data-satin-detail-scrub='true'] [data-satin-detail-content] > [data-satin-pane='detail'] {
-  left: 0;
+  inset-inline-start: 0;
   top: 0;
   width: 100%;
 }
 [data-satin-sidebar-hidden='true'] [data-satin-detail-content] > [data-satin-pane='detail'] {
-  left: 0;
+  inset-inline-start: 0;
   width: 100%;
 }
 /* Presentations use the shared material renderer; the dialog owns modal semantics. */
@@ -5046,6 +5173,10 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
 [data-satin-list-title='true'][data-satin-large-title-collapsed='true'] {
   opacity: 0;
 }
+/* A push covering this page takes its large title away as it starts to move (iOS 27). */
+[data-satin-large-title-pushed-away] {
+  opacity: 0 !important;
+}
 [data-satin-scroll-title='true'],
 [data-satin-screen-title='true'] {
   margin: 0 20px 8.666667px;
@@ -5124,7 +5255,8 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
 }
 /* The primary's indicator is drawn in the screen frame over the content insets; WebKit's own spans
    the whole scroll frame, under the bars. Native: 3 pt wide, 3 pt from the edge, black 35% (light),
-   white 50% (dark), fading out after scrolling stops. */
+   white 50% (dark). It appears at full strength with the first movement and, after the hold in
+   scrollIndicator.ts, fades out over 0.25 s ease-in-out (iOS 27 Simulator, List and ScrollView). */
 [data-satin-scroll-indicator-owned='true'] {
   scrollbar-width: none;
 }
@@ -5140,7 +5272,7 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
   pointer-events: none;
   contain: strict;
   opacity: 0;
-  transition: opacity 0.3s ease-out;
+  transition: opacity 0.25s ease-in-out;
 }
 [data-satin-scroll-indicator-owner='primary'] > [data-satin-scroll-indicator-track='true'] {
   display: block;
@@ -5821,6 +5953,11 @@ html[data-satin-glass-appearance='dark'] [data-satin-navigation-chrome] {
 [data-satin-navigation-toolbar-slot='bottom'] [data-satin-toolbar-button][data-satin-icon-only] {
   width: var(--satin-bottom-toolbar-height, 48px);
   height: var(--satin-bottom-toolbar-height, 48px);
+}
+/* A lone item keeps its own box (a symbol's circle) beside a taller neighbour. The item wrapper
+   is display: contents, so its content is the flex item. */
+[data-satin-navigation-toolbar-slot='bottom'] > [data-satin-toolbar-item='item'] > * {
+  align-self: center;
 }
 [data-satin-button-style='bordered'],
 [data-satin-button-style='borderedProminent'] {
@@ -6684,10 +6821,14 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   content: '';
   display: block;
   position: absolute;
+  --satin-mirror-paint: contained;
   bottom: 0;
-  inset-inline: calc(var(--satin-row-separator-inset, 20px) + var(--satin-edit-leading-inset, 0px))
-    var(--satin-settings-separator-trailing, 20px);
-  height: var(--satin-list-separator-height, 1px);
+  inset-inline: max(
+      0px,
+      calc(var(--satin-row-separator-inset, 20px) + var(--satin-edit-leading-inset, 0px))
+    )
+    max(0px, var(--satin-settings-separator-trailing, 20px));
+  height: min(var(--satin-list-separator-height, 1px), 100%);
   background: var(--satin-list-separator, #e8e8e8);
   pointer-events: none;
 }
@@ -6716,17 +6857,29 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   border-end-start-radius: var(--satin-settings-group-radius, 25px);
   border-end-end-radius: var(--satin-settings-group-radius, 25px);
 }
+/* A run of direct rows is an implicit section: it takes the same spacing to the next group. */
 [data-satin-list-direct-row][data-satin-row-group-end] {
-  margin-block-end: 35px;
+  margin-block-end: var(--satin-list-section-spacing, var(--satin-list-section-default-gap, 35px));
+}
+[data-satin-list-direct-row][data-satin-row-group-end][data-satin-next-header] {
+  margin-block-end: var(--satin-list-section-spacing, var(--satin-list-section-header-gap, 18px));
 }
 [data-satin-list-direct-row] > [data-satin-row] {
   border-radius: inherit;
 }
-[data-satin-list='plain'] > [data-satin-list-direct-row] {
-  border-radius: 0;
+[data-satin-list='plain'] > [data-satin-list-direct-row],
+[data-satin-list='grouped'] > [data-satin-list-direct-row] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
-[data-satin-list='plain'] > [data-satin-scroll-content] > [data-satin-list-direct-row] {
-  border-radius: 0;
+[data-satin-list='plain'] > [data-satin-scroll-content] > [data-satin-list-direct-row],
+[data-satin-list='grouped'] > [data-satin-scroll-content] > [data-satin-list-direct-row] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 
 /* Opaque React section components retain the same following-header spacing. */
@@ -7133,18 +7286,18 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
    sidebar is hidden. Compact stacks retain the full-width bottom bar. */
 [data-satin-navigation-chrome][data-satin-pane='sidebar']
   [data-satin-navigation-toolbar-slot='bottom'] {
-  left: var(--satin-sidebar-inset);
-  right: auto;
+  inset-inline-start: var(--satin-sidebar-inset);
+  inset-inline-end: auto;
   width: var(--satin-sidebar-width);
 }
 [data-satin-navigation-chrome][data-satin-pane='detail']
   [data-satin-navigation-toolbar-slot='bottom'] {
-  left: calc(var(--satin-sidebar-width) + 2 * var(--satin-sidebar-inset));
+  inset-inline-start: calc(var(--satin-sidebar-width) + 2 * var(--satin-sidebar-inset));
 }
 [data-satin-sidebar-hidden='true']
   [data-satin-navigation-chrome][data-satin-pane='detail']
   [data-satin-navigation-toolbar-slot='bottom'] {
-  left: var(--satin-inset-left);
+  inset-inline-start: var(--satin-inset-inline-start);
 }
 
 /* iPad NavigationSplitView without top tabs has a 60 pt navigation bar; its
@@ -7549,7 +7702,7 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   white-space: nowrap;
 }
 /* native reference: two/three portrait tabs use equal intrinsic columns, at least 86 pt.
-   Labels measure at 10 pt medium with 16 pt on each side. Four/five tabs and
+   Labels measure at 10 pt medium with 15.33 pt on each side (402-440 pt iPhones). Four/five tabs and
    bottom accessories keep the full dock; a Search role alone does not. CSS measures
    localized labels once through the existing layout slot; no new observer or per-frame work is needed. */
 [data-satin-tab-size-probe='portrait'] {
@@ -7561,7 +7714,7 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
 }
 [data-satin-tab-size-probe='portrait'] > span {
   min-width: 86px;
-  padding-inline: 16px;
+  padding-inline: 15.333px;
 }
 [data-satin-tab-size-probe='portrait'] small {
   font:
@@ -8906,6 +9059,7 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 [data-satin-color-well]::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 3px;
   border-radius: 50%;
   background: var(--satin-list-cell, var(--satin-system-background));
@@ -8917,6 +9071,17 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 }
 [data-satin-color-well][data-disabled] {
   opacity: 0.5;
+}
+/* Native iOS 27 group gaps by list style, for sections and runs of direct rows alike: grouped
+   is 2 pt wider than inset grouped (37 pt, 60 pt cell to cell over a header); plain has none
+   between groups and 62.3 pt cell to cell over a header. */
+[data-satin-list='grouped'] {
+  --satin-list-section-default-gap: 37px;
+  --satin-list-section-header-gap: 20px;
+}
+[data-satin-list='plain'] {
+  --satin-list-section-default-gap: 0px;
+  --satin-list-section-header-gap: 23.7px;
 }
 /* Compact is a minimum allocation, not a universal replacement for footer/header space. */
 [data-satin-list-section-spacing='compact'] {
@@ -9074,6 +9239,7 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 [data-satin-reorder-lifted]::before {
   content: '';
   position: absolute;
+  --satin-mirror-paint: contained;
   inset: 0;
   z-index: -1;
   box-shadow: 0 0 36px rgb(0 0 0 / 0.23);
@@ -9235,6 +9401,41 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
 [data-satin-navigation-toolbar-slot='trailing']:has(> [data-satin-toolbar-item='search']) {
   gap: 12px;
   right: calc(max(var(--satin-inset-right, 0px), 10px) + var(--satin-toolbar-system-trailing, 0px));
+}
+/* A right-to-left split view mirrors its navigation bars: the back button and leading items on
+   the right, trailing items on the left. Compact stacks keep their left-to-right bars (their
+   push motion and back swipe are not mirrored yet). */
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'] [data-satin-navigation-back-button='true'] {
+  left: auto;
+  right: var(--satin-settings-back-button-inline-inset, 16px);
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'] [data-satin-system-toolbar='leading'] [data-satin-navigation-back-button='true'] {
+  left: auto;
+  right: calc(var(--satin-settings-back-button-inline-inset) + var(--satin-toolbar-system-leading));
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'] [data-satin-navigation-toolbar-slot='leading'] {
+  left: auto;
+  right: calc(var(--satin-settings-menu-toolbar-trailing) + var(--satin-toolbar-system-leading));
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split']
+  [data-satin-navigation-chrome]
+  [data-satin-entry-back-visible='true']
+  > [data-satin-navigation-toolbar-slot='leading'] {
+  left: auto;
+  right: calc(
+    var(--satin-settings-back-button-inline-inset) + var(--satin-settings-back-button-size) +
+      var(--satin-settings-menu-toolbar-trailing) + var(--satin-toolbar-system-leading)
+  );
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'] [data-satin-navigation-toolbar-slot='trailing'] {
+  right: auto;
+  left: calc(
+    var(--satin-settings-menu-toolbar-trailing) + var(--satin-toolbar-system-trailing, 0px)
+  );
+}
+[data-satin-layout-direction='rtl'][data-satin-navigation-layout='split'] [data-satin-navigation-toolbar-slot='trailing']:has(> [data-satin-toolbar-item='search']) {
+  right: auto;
+  left: calc(max(var(--satin-inset-left, 0px), 10px) + var(--satin-toolbar-system-trailing, 0px));
 }
 [data-satin-navigation-toolbar-slot='trailing'] > [data-satin-toolbar-item='search'] {
   order: 1;
@@ -9446,6 +9647,29 @@ html[data-satin-material-recovery] :is(canvas[data-satin-webgpu], canvas[data-sa
 }
 html[data-satin-material-recovery-show] :is(canvas[data-satin-webgpu], canvas[data-satin-glass-lift], canvas[data-satin-fallback-owned]) {
   visibility: visible !important;
+}
+/* The material glass fades in over the fallback material, which fades out under it: the
+   hand-over is a cross-fade, never a one-frame swap (materialRuntime.ts waits it out). */
+html[data-satin-material-recovery-show] :is(canvas[data-satin-webgpu], canvas[data-satin-glass-lift], canvas[data-satin-fallback-owned]) {
+  animation: satin-material-recovery-in var(--satin-material-recovery-fade, 200ms) ease-out both;
+}
+html[data-satin-material-recovery-show] [data-satin-fallback-material] {
+  animation: satin-material-recovery-out var(--satin-material-recovery-fade, 200ms) ease-in both;
+}
+@keyframes satin-material-recovery-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes satin-material-recovery-out {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-satin-material-recovery-show] :is(canvas[data-satin-webgpu], canvas[data-satin-glass-lift], canvas[data-satin-fallback-owned], [data-satin-fallback-material]) {
+    animation: none;
+  }
 }
 
   [data-satin-webview-catcher] {

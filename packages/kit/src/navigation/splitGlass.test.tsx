@@ -342,3 +342,41 @@ it('releases pointer capture and discards held pointer input when the pane moves
   expect(held.setProgress).toHaveBeenCalledTimes(progressWrites)
   expect(held.cancelInteractive).toHaveBeenCalledTimes(1)
 })
+
+/** Runs the sidebar slide to rest, with the detail column resizing (a resize per frame). */
+function slideToRest() {
+  for (let frame = 0; frame < 60 && host().dataset.satinSidebarMotion; frame++) {
+    now += 1000 / 60
+    flushFrames()
+    act(() => window.dispatchEvent(new Event('resize')))
+  }
+  expect(host().dataset.satinSidebarMotion).toBeUndefined()
+}
+
+it('keeps a moving push on its binding while the sidebar slides, then lets it finish', () => {
+  const { navigator, automatic } = setup()
+  act(() => navigator.push('detail', {}))
+  const push = automatic.at(-1)!
+  expect(push.bindings).toEqual([1046])
+  toggleSidebar()
+  expect(host().dataset.satinSidebarMotion).toBe('hiding')
+  slideToRest()
+  // Not released and bound again on every frame the column resized.
+  expect(push.bindings).toEqual([1046])
+  act(() => push.finish())
+  expect(navigator.getState().entries.at(-1)!.screenId).toBe('detail')
+  // The next transition binds at the column's width at rest.
+  act(() => navigator.push('next', {}))
+  expect(automatic.at(-1)!.bindings).toEqual([1366])
+})
+
+it('cancels a held swipe once when the sidebar starts sliding, not on every frame', () => {
+  const { pops } = setup()
+  beginSwipe(320)
+  const held = pops[0]!
+  toggleSidebar()
+  slideToRest()
+  expect(held.cancelInteractive).toHaveBeenCalledExactlyOnceWith(0)
+  expect(held.bindings).toEqual([1046])
+  expect(held.releases).not.toHaveBeenCalled()
+})

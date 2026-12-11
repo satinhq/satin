@@ -34,6 +34,14 @@ export type ScrollViewProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
         axis?: 'vertical'
         refreshable?: TaskAction
         defaultScrollAnchor?: 'top' | 'bottom'
+        /**
+         * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+         * - `true`: the target stays put when content above it is inserted, removed or resized.
+         *   Use it for a thread that loads older messages at its very top.
+         * - `false` or unset: the offset stays put, so edits above move what is in view. The
+         *   browser does not keep visible content in place by itself.
+         * A hidden or not yet laid-out target never moves the reader.
+         */
         maintainVisibleContentPosition?: boolean
         scrollPosition?: ScrollPositionBinding
         onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void

@@ -348,3 +348,52 @@ it('uses the list leading aperture and list symbol point size for Button symbols
   expect(html).toContain('data-satin-row-leading="true"')
   expect(html.match(/Favorite/g)).toHaveLength(1)
 })
+
+it('updates only the symbols inside the element that changed', async () => {
+  let scheduled: FrameRequestCallback | undefined
+  const weights = new Map<string, string>([
+    ['a', '400'],
+    ['b', '400'],
+  ])
+  const computed = vi
+    .spyOn(window, 'getComputedStyle')
+    .mockImplementation(
+      element =>
+        ({
+          fontWeight: weights.get((element as Element).closest<HTMLElement>('[data-list]')!.dataset.list!),
+        }) as CSSStyleDeclaration,
+    )
+  const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+    scheduled = callback
+    return 1
+  })
+  try {
+    act(() =>
+      root.render(
+        <>
+          <div data-list="a">
+            <SymbolImage name="star" />
+          </div>
+          <div data-list="b">
+            <SymbolImage name="star" />
+          </div>
+        </>,
+      ),
+    )
+    const [a, b] = [...container.querySelectorAll<HTMLElement>('[data-list]')]
+    computed.mockClear()
+    weights.set('a', '600')
+    await act(async () => {
+      a!.style.fontWeight = '600'
+      await Promise.resolve()
+    })
+    act(() => scheduled!(0))
+    expect(a!.querySelector('svg')?.getAttribute('data-satin-symbol-weight')).toBe('semibold')
+    expect(b!.querySelector('svg')?.getAttribute('data-satin-symbol-weight')).toBe('regular')
+    // Only the symbol inside the changed element read its style again.
+    expect(computed.mock.calls.map(([element]) => (element as Element).closest<HTMLElement>('[data-list]')!.dataset.list)).toEqual(['a'])
+  } finally {
+    computed.mockRestore()
+    raf.mockRestore()
+  }
+})

@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { SensoryButton } from '../haptics/SensoryButton.tsx'
 import { ControlLens, trackThumbContact, type ControlLensHandle } from '../glass/ControlLens.tsx'
+import { onPressTouchDown } from '../press/session/dispatcher.ts'
 import { CONTROL_LIFT, controlLensSize } from '../glass/lens/controlLift.ts'
 import { requestGlassSourceDamage } from '../glass/sourceDamage.ts'
 import {
@@ -86,6 +87,16 @@ function ToggleControl({
   const thumb = useRef<HTMLSpanElement>(null)
   const latest = useRef({ checked, onChange })
   latest.current = { checked, onChange }
+  const labelRef = useRef<HTMLLabelElement>(null)
+  /** Touch-downs the switch took: an ancestor's own handlers (row actions) do not press too. */
+  const taken = useRef(new WeakSet<Event>()).current
+  const touchDown = useRef<(event: PointerEvent) => void>(() => {})
+  // The switch takes its touch at the touch-down, before the glass around it is offered one.
+  useLayoutEffect(() => {
+    const element = labelRef.current
+    if (!element) return
+    return onPressTouchDown(element, event => touchDown.current(event))
+  }, [])
   const [contact] = useState(() => new ToggleContact(checked, now()))
   const [lensActive, setLensActive] = useState(false)
   const frame = useRef(0)
@@ -184,21 +195,22 @@ function ToggleControl({
     [contactOwner],
   )
 
-  function begin(event: ReactPointerEvent<HTMLLabelElement>) {
-    if (disabled || event.button !== 0 || contact.active) return
+  function begin(event: PointerEvent) {
+    const labelElement = labelRef.current
+    if (disabled || !event.isPrimary || event.button !== 0 || contact.active || !labelElement)
+      return
     // In a row only the switch itself drags; the label keeps its tap.
     if (row && !(event.target instanceof Element && event.target.closest('[data-satin-toggle]')))
       return
     // Ancestor row actions must not press with the switch. WebKit still owns native pan-y.
-    event.stopPropagation()
+    taken.add(event)
     // A sheet switch owns its whole contact, including vertical travel.
-    const ownsVertical = !!event.currentTarget.closest('[data-satin-presentation="sheet"]')
-    const labelElement = event.currentTarget
+    const ownsVertical = !!labelElement.closest('[data-satin-presentation="sheet"]')
     const pointerId = event.pointerId
     let ended = false
     // The finger arrives through the one contact path of interactive glass. A scroll that claims
     // the touch before the thumb drags cancels it; a dragging thumb (or a sheet's) keeps it.
-    const finger = trackThumbContact(event.nativeEvent, labelElement, {
+    const finger = trackThumbContact(event, labelElement, {
       move(x, y, moved) {
         const at = time(moved)
         if (contact.move(pointerId, x, y, at) === 'vertical') finish(at)
@@ -251,6 +263,11 @@ function ToggleControl({
     schedule()
   }
 
+  // The touch-down handler sees the committed render's props, never a render React discarded.
+  useLayoutEffect(() => {
+    touchDown.current = begin
+  })
+
   const switchVisual = (
     <ControlLens kind="toggle" active={lensActive} handle={lens}>
       <span ref={thumb} data-satin-toggle-thumb="true" />
@@ -277,8 +294,10 @@ function ToggleControl({
       data-satin-toggle={row ? undefined : 'true'}
       data-satin-horizontal-drag={!row && !disabled ? 'both' : undefined}
       data-checked={checked}
-      data-satin-glass-own-contact="true"
-      onPointerDown={begin}
+      ref={labelRef}
+      onPointerDown={(event: ReactPointerEvent<HTMLLabelElement>) => {
+        if (taken.has(event.nativeEvent)) event.stopPropagation()
+      }}
       onPress={() => {
         onChange(!checked)
       }}

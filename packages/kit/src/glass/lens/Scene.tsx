@@ -42,7 +42,8 @@ import {
   REFERENCE_CONTENT_HEIGHT_PX,
   type ReferenceBackgroundMode,
 } from './referenceBackground.ts'
-import { canTrackMirrorExtents, scanMirrorTree } from './mirrorExtents.ts'
+import { canTrackMirrorExtents, scanMirrorTree, type MirrorPaint } from './mirrorExtents.ts'
+import { mirrorPaint, mirrorSubtreeSkippable } from './mirrorPaint.ts'
 import { reportGlassError } from '../errors.ts'
 
 export * from './geometry.ts'
@@ -144,6 +145,8 @@ export function measureMirrorLayout(
   includeCoveredRoot = false,
   capture: 'viewport' | 'plane' = 'viewport',
   captureRange?: MirrorCaptureRange,
+  /** Bounded exactly as a whole-tree scan: see MirrorScanOptions.exact. */
+  exact = false,
 ): MirrorLayout | undefined {
   // WebKit can advance a compositor transform between synchronous layout reads.
   // Accept only a snapshot whose common origin stayed fixed throughout the read.
@@ -157,6 +160,8 @@ export function measureMirrorLayout(
     includeCoveredRoot,
     capture,
     captureRange,
+    false,
+    exact,
   )
   const after = contentHost.getBoundingClientRect()
   if (
@@ -210,6 +215,7 @@ export function measureMirrorLayoutRelative(
   includeCoveredRoot = false,
   capture: 'viewport' | 'plane' = 'viewport',
   captureRange?: MirrorCaptureRange,
+  exact = false,
 ): MirrorLayout | undefined {
   const unit = (value: number) => Math.round(value * 64) / 64
   const read = () => {
@@ -220,6 +226,7 @@ export function measureMirrorLayoutRelative(
       capture,
       captureRange,
       true,
+      exact,
     )
     return {
       ...layout,
@@ -296,6 +303,7 @@ function measureMirrorLayoutSnapshot(
   capture: 'viewport' | 'plane' = 'viewport',
   captureRange?: MirrorCaptureRange,
   relativeOrigins = false,
+  exact = false,
 ): MirrorLayout {
   const hostRect = contentHost.getBoundingClientRect()
   const elements = [...contentHost.querySelectorAll<HTMLElement>('[data-mirror-kind]')]
@@ -307,6 +315,7 @@ function measureMirrorLayoutSnapshot(
       capture,
       captureRange,
       relativeOrigins,
+      exact,
     )
   const nodes = elements.map((element, index): MirrorNode => {
     const rect = element.getBoundingClientRect()
@@ -630,6 +639,7 @@ function measureConsumerMirror(
   capture: 'viewport' | 'plane' = 'viewport',
   captureRange?: MirrorCaptureRange,
   relativeOrigins = false,
+  exact = false,
 ): MirrorLayout {
   const layout = measureConsumerNodes(
     host,
@@ -639,6 +649,7 @@ function measureConsumerMirror(
     captureRange,
     true,
     relativeOrigins,
+    exact,
   )
   const audit = mirrorAudit()
   if (!audit || !captureRange) return layout
@@ -650,6 +661,7 @@ function measureConsumerMirror(
     captureRange,
     false,
     relativeOrigins,
+    exact,
   )
   audit.scans++
   const bounded = JSON.stringify(layout.nodes)
@@ -669,6 +681,12 @@ function measureConsumerNodes(
   captureRange: MirrorCaptureRange | undefined,
   bounded: boolean,
   relativeOrigins = false,
+  /** A navigation atlas band (webgpu/productionNavigation.ts) must draw exactly what a whole-tree
+   * scan draws: an element outside the range also costs what its own positioned pseudo-elements
+   * paint beyond its box, and subtrees holding fixed or sticky elements are never skipped. Other
+   * windowed captures keep the cheaper rule (an element outside the range costs its rectangle);
+   * they rasterise a paint margin and are re-captured on scroll. */
+  exact = false,
 ): MirrorLayout {
   const bounds = host.getBoundingClientRect()
   const nodes: MirrorNode[] = []
@@ -736,17 +754,25 @@ function measureConsumerNodes(
     chains.set(parent, chain)
     return chain
   }
-  const measureElement = (element: HTMLElement, ranged?: DOMRect) => {
+  const measureElement = (element: HTMLElement, ranged?: DOMRect, known?: MirrorPaint) => {
     while (afterPaint.length && !afterPaint.at(-1)!.element.contains(element))
       nodes.push(afterPaint.pop()!.node)
-    // A windowed capture reads one rectangle for an element outside its range (the raster's
-    // paint margin included) and nothing else: no style, no ancestor walk, no text range.
-    // Subtrees that cannot reach the range are not visited at all (scanMirrorTree).
+    // A windowed capture reads, for an element outside its range (the raster's paint margin
+    // included), its rectangle and what its own pseudo-elements paint beyond it, and nothing
+    // else: no other style, no ancestor walk, no text range. Subtrees that cannot reach the range
+    // are not visited at all (scanMirrorTree).
     if (ranged && captureRange) {
       const rangedTop = ranged.top - bounds.top + host.scrollTop
-      const outside = (range: { top: number; bottom: number }) =>
-        rangedTop + ranged.height < range.top - 64 || rangedTop > range.bottom + 64
-      if (captureRange.bands ? captureRange.bands.every(outside) : outside(captureRange)) return
+      const outside = (above: number, below: number) => (range: { top: number; bottom: number }) =>
+        rangedTop + ranged.height + below < range.top - 64 || rangedTop - above > range.bottom + 64
+      const missed = (above: number, below: number) =>
+        captureRange.bands
+          ? captureRange.bands.every(outside(above, below))
+          : outside(above, below)(captureRange)
+      if (missed(0, 0)) {
+        const paint = exact ? (known ?? mirrorPaint(element, ranged)) : undefined
+        if (!paint || missed(paint.above, paint.below)) return
+      }
     }
     if (element.closest('dialog') && topLayerDialogOf(element) !== hostDialog) return
     // Navigation title layers are foreground chrome, even when exposed to AX.
@@ -925,7 +951,14 @@ function measureConsumerNodes(
       top: captureRange.top - 64 + viewportTop,
       bottom: captureRange.bottom + 64 + viewportTop,
     }
-    scanMirrorTree(host, window, bounded, measureElement)
+    scanMirrorTree(
+      host,
+      window,
+      bounded,
+      measureElement,
+      exact ? mirrorPaint : undefined,
+      exact ? mirrorSubtreeSkippable : undefined,
+    )
   } else
     for (const element of presentationContent
       ? outsideNestedScrolls(host)

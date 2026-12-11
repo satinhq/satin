@@ -32,6 +32,8 @@ import {
   useId,
   useState,
   type AriaAttributes,
+  type ComponentType,
+  type ForwardedRef,
   type ReactNode,
   type Ref,
   type RefAttributes,
@@ -45,6 +47,7 @@ import * as Rows from '../list-form/ListForm.tsx'
 import * as Fields from '../text-input/TextField.tsx'
 import { TextEditor as Editor } from '../text-input/TextEditor.tsx'
 import { Pressable, type PressableProps } from '../press/Pressable.tsx'
+import { PushHighlightContext } from '../press/pushHighlight.ts'
 import { glassRadius } from '../glass/regions.ts'
 import { GlassButton } from '../glass/GlassEffect.tsx'
 import { resolveButtonBorderShape, type ButtonBorderShape } from './buttonBorderShape.ts'
@@ -53,7 +56,7 @@ import { ToolbarConfirmationContext, ToolbarContext } from './toolbar.tsx'
 import { useScreenContentNavigation } from './screenChrome.tsx'
 import { useNavigation } from './runtime.tsx'
 import { NavigationPaneContext, NavigatorContext } from '../navigation/navigationContext.tsx'
-import { SplitContext } from '../navigation/splitContext.ts'
+import { useSplitSelected } from '../navigation/splitContext.ts'
 import { sameRouteParams } from '../navigation/routeCodec.ts'
 import type { RowActionsProps } from '../actions/types.ts'
 import { ListContext, ListRowContentContext } from '../list-form/listContext.ts'
@@ -64,6 +67,20 @@ import {
   type ListItemID,
 } from '../list-form/editing.tsx'
 import type { Routes, RouteProps, RegisteredRoutes } from './routes.tsx'
+import { RowMemoContext, rowBody, useRowProps, type RowCallbacks } from '../list-form/rowMemo.ts'
+
+/** The event callbacks each row primitive routes to the latest closure (list-form/rowMemo.ts);
+ * every other function it compares by identity. */
+const BUTTON_CALLBACKS: RowCallbacks = {
+  props: ['onPress', 'prefetch'],
+  actions: ['swipeActions', 'contextMenu'],
+}
+const LINK_CALLBACKS: RowCallbacks = {
+  props: ['prefetch'],
+  actions: ['swipeActions', 'contextMenu'],
+}
+const VALUE_ROW_CALLBACKS: RowCallbacks = { props: [], actions: ['swipeActions', 'contextMenu'] }
+const TOGGLE_CALLBACKS: RowCallbacks = { props: ['onChange'], actions: [] }
 
 /** The `swipeActions` and `contextMenu` props of a row in a `List`. */
 export type RowInteractionProps = RowActionsProps
@@ -86,12 +103,31 @@ export type FormProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
   scrollEdgeEffectHidden?: ScrollEdgeEffectHidden
   scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection
   defaultScrollAnchor?: 'top' | 'bottom'
+  /**
+   * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+   * - `true`: the target stays put when content above it is inserted, removed or resized.
+   *   Use it for a thread that loads older messages at its very top.
+   * - `false` or unset: the offset stays put, so edits above move what is in view. The
+   *   browser does not keep visible content in place by itself.
+   * A hidden or not yet laid-out target never moves the reader.
+   */
   maintainVisibleContentPosition?: boolean
   scrollPosition?: ScrollPositionBinding
   onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void
   searchable?: Searchable
   listSectionSpacing?: 'default' | 'compact' | number
   scrollContentBackground?: 'hidden' | 'visible'
+  /**
+   * Rows keep their last render while their props are equal by content, so a screen that
+   * rebuilds its rows inline (fresh arrays, objects, elements and closures) on every render does
+   * not re-render them. A row's handlers (`onPress`, `onChange`, `prefetch`, its actions) always
+   * run from the latest render; any other function counts as a change when it is a new one.
+   * Plain-data props, including those of elements passed as labels and accessories, are compared
+   * by content, so a new object with the same content counts as unchanged. `false` re-renders every
+   * row whenever the screen re-renders, as plain React does. A `Section` can set it for its rows.
+   * On by default.
+   */
+  rowMemo?: boolean
 }
 
 /** How a `List` draws its rows and sections. `insetGrouped` is the default. */
@@ -148,6 +184,7 @@ export function List({
   children,
   selection,
   onSelectionChange,
+  rowMemo,
   ...props
 }: ListProps): ReactElement {
   const chrome = useScreenContentNavigation()
@@ -155,7 +192,7 @@ export function List({
     child => isValidElement(child) && child.type === 'h1',
   )
   const title = !authoredTitle && chrome.titleDisplay !== 'none' ? chrome.title : undefined
-  return (
+  const list = (
     <ListContext value={true}>
       <Rows.List
         {...props}
@@ -168,6 +205,8 @@ export function List({
       </Rows.List>
     </ListContext>
   )
+  // Always here, so turning rowMemo on or off never remounts the rows.
+  return <RowMemoContext value={rowMemo ?? true}>{list}</RowMemoContext>
 }
 
 function selectionBinding<ID extends ListItemID>(
@@ -224,8 +263,12 @@ export type ButtonProps = AriaAttributes &
  * @example
  * <Button symbol="plus" onPress={addNote}>New Note</Button>
  */
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  {
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(props, ref) {
+  // Content-equal props keep the last render in a list (list-form/rowMemo.ts).
+  return <ButtonBody rowProps={useRowProps(props, BUTTON_CALLBACKS)} forwardedRef={ref} />
+})
+const ButtonBody = rowBody<ButtonProps, ForwardedRef<HTMLButtonElement>>(function ButtonBody({
+  rowProps: {
     children,
     symbol,
     role,
@@ -239,8 +282,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     contextMenu,
     ...rest
   },
-  ref,
-) {
+  forwardedRef: ref,
+}) {
   const list = useContext(ListContext)
   const toolbar = useContext(ToolbarContext)
   const confirmation = useContext(ToolbarConfirmationContext)
@@ -461,34 +504,38 @@ export type NavigationLinkProps<R extends Routes = RegisteredRoutes> = [
  * @example
  * <NavigationLink to="note" params={{ id: note.id }}>{note.title}</NavigationLink>
  */
-export function NavigationLink<R extends Routes = RegisteredRoutes>({
-  to,
-  params,
-  children,
-  swipeActions,
-  contextMenu,
-  symbol,
-  ...props
-}: NavigationLinkProps<R>) {
+export function NavigationLink<R extends Routes = RegisteredRoutes>(props: NavigationLinkProps<R>) {
+  // Content-equal props keep the last render in a list (list-form/rowMemo.ts).
+  return <NavigationLinkRow rowProps={useRowProps(props, LINK_CALLBACKS)} />
+}
+function NavigationLinkBody<R extends Routes = RegisteredRoutes>({
+  rowProps: { to, params, children, swipeActions, contextMenu, symbol, ...props },
+}: {
+  rowProps: NavigationLinkProps<R>
+}) {
   const list = useContext(ListContext)
   const navigation = useNavigation<Routes>()
   const pane = useContext(NavigationPaneContext)
-  const split = useContext(SplitContext)
   const navigator = useContext(NavigatorContext)
   const listSelection = useContext(ListSelectionContext)
   const item = useContext(ListItemContext)
   const selectionIdentity = navigator?.registry.resolve(to)?.splitSelection
   // The first detail entry owns sidebar selection, even while its detail stack pushes deeper.
   // Without an explicit grouping identity, distinguish destinations by route AND parameters.
-  const selected =
-    !listSelection &&
-    pane === 'sidebar' &&
-    split?.mode === 'split' &&
-    Boolean(split.entry) &&
-    (selectionIdentity === undefined
-      ? split.entry?.screenId === to && sameRouteParams(split.entry.params, params)
-      : split.identity ===
-        (typeof selectionIdentity === 'function' ? selectionIdentity(params) : selectionIdentity))
+  // Each link subscribes to its own selected state: a navigation re-renders only the links whose
+  // selection changed.
+  const selected = useSplitSelected(
+    split =>
+      split.mode === 'split' &&
+      Boolean(split.entry) &&
+      (selectionIdentity === undefined
+        ? split.entry?.screenId === to && sameRouteParams(split.entry.params, params)
+        : split.identity ===
+          (typeof selectionIdentity === 'function'
+            ? selectionIdentity(params)
+            : selectionIdentity)),
+    !listSelection && pane === 'sidebar',
+  )
   const configuration = useControlStyle({
     disabled: 'disabled' in props ? Boolean(props.disabled) : undefined,
   })
@@ -497,28 +544,33 @@ export function NavigationLink<R extends Routes = RegisteredRoutes>({
     // Split selection returns void; only an explicit false rejects navigation. Unlike an
     // arbitrary Button action, a destination link also selects its identified List row.
     if (accepted !== false && pane === 'sidebar' && listSelection) item?.select()
+    // Whether it pushed (press/pushHighlight.ts).
+    return accepted !== false
   }
   return list ? (
-    <Rows.NavigationRow
-      {...props}
-      {...{ swipeActions, contextMenu }}
-      buttonProps={{ 'aria-current': selected ? 'page' : undefined }}
-      label={children}
-      leading={
-        symbol ? (
-          <SymbolImage
-            name={symbol}
-            style={{
-              fontSize: 21.7,
-              color: `var(--satin-sidebar-selected-ink, ${configuration.tint ?? 'var(--satin-tint)'})`,
-            }}
-          />
-        ) : (
-          props.leading
-        )
-      }
-      onPress={onPress}
-    />
+    // A row outside a sidebar stays highlighted while the screen it pushes covers it.
+    <PushHighlightContext value={pane !== 'sidebar'}>
+      <Rows.NavigationRow
+        {...props}
+        {...{ swipeActions, contextMenu }}
+        buttonProps={{ 'aria-current': selected ? 'page' : undefined }}
+        label={children}
+        leading={
+          symbol ? (
+            <SymbolImage
+              name={symbol}
+              style={{
+                fontSize: 21.7,
+                color: `var(--satin-sidebar-selected-ink, ${configuration.tint ?? 'var(--satin-tint)'})`,
+              }}
+            />
+          ) : (
+            props.leading
+          )
+        }
+        onPress={onPress}
+      />
+    </PushHighlightContext>
   ) : (
     <Pressable
       {...props}
@@ -533,6 +585,9 @@ export function NavigationLink<R extends Routes = RegisteredRoutes>({
     </Pressable>
   )
 }
+const NavigationLinkRow = rowBody(
+  NavigationLinkBody as unknown as ComponentType<{ rowProps: NavigationLinkProps<Routes> }>,
+)
 /** A row title and its secondary line. */
 export type RowLabelProps = { children: ReactNode; detail: ReactNode }
 /** A row title with a secondary `detail` line under it. The framework owns its layout. */
@@ -550,12 +605,15 @@ export type LabeledContentProps = RowInteractionProps & {
   'aria-label'?: string
 }
 /** A row with a label and a trailing value in secondary text. */
-export function LabeledContent({
-  'aria-label': accessibilityLabel,
-  ...props
-}: LabeledContentProps) {
-  return <Rows.ValueRow {...props} accessibilityLabel={accessibilityLabel} />
+export function LabeledContent(props: LabeledContentProps) {
+  // Content-equal props keep the last render in a list (list-form/rowMemo.ts).
+  return <LabeledContentBody rowProps={useRowProps(props, VALUE_ROW_CALLBACKS)} />
 }
+const LabeledContentBody = rowBody<LabeledContentProps>(function LabeledContentBody({
+  rowProps: { 'aria-label': accessibilityLabel, ...props },
+}) {
+  return <Rows.ValueRow {...props} accessibilityLabel={accessibilityLabel} />
+})
 /** Toggle's controlled value, label and control properties. */
 export type ToggleProps = {
   isOn: boolean
@@ -579,15 +637,21 @@ export type ToggleProps = {
  * <Toggle label="Show Completed" isOn={showCompleted} onChange={setShowCompleted} />
  * <Toggle label="Date" subtitle="Today" isOn={hasDate} onChange={setHasDate} />
  */
-export function Toggle({
-  isOn,
-  toggleStyle: requestedStyle,
-  style: cssStyle,
-  controlSize,
-  tint,
-  disabled,
-  ...props
-}: ToggleProps) {
+export function Toggle(props: ToggleProps) {
+  // Content-equal props keep the last render in a list (list-form/rowMemo.ts).
+  return <ToggleBody rowProps={useRowProps(props, TOGGLE_CALLBACKS)} />
+}
+const ToggleBody = rowBody<ToggleProps>(function ToggleBody({
+  rowProps: {
+    isOn,
+    toggleStyle: requestedStyle,
+    style: cssStyle,
+    controlSize,
+    tint,
+    disabled,
+    ...props
+  },
+}) {
   const list = useContext(ListContext)
   const configuration = useControlStyle({
     toggleStyle: requestedStyle,
@@ -644,7 +708,7 @@ export function Toggle({
       </ControlStyleBody>
     </Pressable>
   )
-}
+})
 /** A button-style or custom Toggle draws its subtitle under the label, like the switch row. */
 function toggleLabel(props: Pick<ToggleProps, 'label' | 'subtitle'>, descriptionId: string) {
   if (props.subtitle === undefined) return props.label

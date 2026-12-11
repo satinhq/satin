@@ -56,6 +56,12 @@ function captureFailure(node: MirrorNode, reason: string, cause: unknown, fallba
   reportGlassError('presentation', error, 'backdrop capture', reason, { fallback })
   return error
 }
+/** How long a capture waits for page artwork that is still loading. Bundled artwork decodes well
+ * inside it; an image that has not arrived by then is captured as its box (its backdrop material),
+ * and its load or error event recaptures the source. An image server that never answers must not
+ * hold a capture, and with it a tab switch or the first glass frame, until the network gives up. */
+export const PENDING_IMAGE_WAIT_MS = 100
+const pendingImage = Symbol('pending image')
 /** Decode every icon and image first (shared decode cache), so each raster is one synchronous pass. */
 const reportedPhotoFailures = new Set<ImageKey>()
 async function decodeIcons(
@@ -89,7 +95,21 @@ async function decodeIcons(
         const ready = typeof url === 'string' ? decodedGlassImage(url) : url
         // Page artwork can fail offline or be corrupt. Its CSS background has
         // already been measured in paint order; omit only the unavailable pixels.
-        const image = await ready
+        let wait: ReturnType<typeof setTimeout> | undefined
+        const image = nodes.every(node => node.kind === 'image')
+          ? await Promise.race([
+              ready,
+              new Promise<typeof pendingImage>(resolve => {
+                wait = setTimeout(() => resolve(pendingImage), PENDING_IMAGE_WAIT_MS)
+              }),
+            ]).finally(() => clearTimeout(wait))
+          : await ready
+        if (image === pendingImage) {
+          // Still loading: its box now, its pixels when it lands. A late outcome is not this
+          // capture's failure.
+          void Promise.resolve(ready).catch(() => {})
+          return
+        }
         if (image) icons.set(url, image)
         else if (nodes.every(node => node.kind === 'image') && nodes.some(node => node.imageSource))
           throw Error('Image could not decode; using its backdrop material')

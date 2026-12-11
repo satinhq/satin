@@ -61,6 +61,13 @@ export const pageBackground = (appearance: Appearance) =>
 export const glyphVibrancy = (appearance: Appearance) =>
   appearance === 'light' ? [13 / 255, 10 / 255] : [-4 / 255, 0]
 
+/** The tab bar lens's ink: green and blue offsets, then a lift added to every channel while the
+ * lens is lifted. In dark mode native brightens the held selected ink by about 34 levels
+ * (21 166 255 at rest, 56 200 255 held); in light mode it barely changes (0 131 248 at rest,
+ * 0 131-135 249-255 held). An author tint keeps its colour: no lift. */
+export const tabGlyphVibrancy = (appearance: Appearance, lift = true) =>
+  appearance === 'light' ? [2 / 255, 4 / 255, 0] : [-4 / 255, 0, lift ? 34 / 255 : 0]
+
 /** Composite shader uniform (struct P in raster.ts): sample frame, source extents, navigation
  * pose (the live pose, or the tab-drag fallback) and the eight route-atlas slots. */
 export function compositeUniforms(
@@ -605,7 +612,11 @@ export function sharedLiftUniforms(
       ? [1, inkBand.top / sampleHeight, sampleHeight / inkBand.height]
       : 0,
     uDockShape: contentGlyphs ? [0, -1e6, 0, 0] : shapeUniform(spec, first),
-    uGlyphVibrancy: lift.glyphVibrancy ?? glyphVibrancy(appearance),
+    uGlyphVibrancy:
+      lift.glyphVibrancy ??
+      (lift.profile === 'tabBar'
+        ? tabGlyphVibrancy(appearance, spec.tabSelection?.inkLift !== false)
+        : glyphVibrancy(appearance)),
   }
 }
 

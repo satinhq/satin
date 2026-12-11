@@ -21,7 +21,12 @@ import {
   retireNativeScrubSource,
 } from './nativeScrubSource.ts'
 import { createNavigationReleaseStatistics } from './releaseDecision.ts'
-import { createReleaseVelocityTracker } from './releaseVelocity.ts'
+import {
+  advanceRest,
+  createReleaseVelocityTracker,
+  restedVelocity,
+  restOf,
+} from './releaseVelocity.ts'
 import type { ScreenRegistry } from './registry.ts'
 import type { InteractiveScrubFrameLoop } from './scrubFrameLoop.ts'
 import { navigatorTransitionRuntime, type NavigatorStore } from './store.ts'
@@ -298,6 +303,7 @@ export function createBackSwipeContact(
     time: number,
   ) => {
     const deltaX = x - arbitration.startX
+    advanceRest(arbitration, arbitration.currentX, x, time, true)
     arbitration.previousX = arbitration.currentX
     arbitration.currentX = x
     arbitration.currentY = y
@@ -358,6 +364,7 @@ export function createBackSwipeContact(
       // Seed the new binding before React commits it; do not flash a zero
       // pose while waiting for its ScrollTimeline attachment.
       controller.setProgress(arbitration.progress)
+      arbitration.seededPose = true
       recordMotionPreparation(() => ({
         kind: 'push-contact-acquired',
         at: event.timeStamp,
@@ -430,8 +437,15 @@ export function createBackSwipeContact(
       const inFlight = navigator[navigatorTransitionRuntime]
         .descriptors()
         .some(transition => transition.controller !== controller)
+      // A contact held through a settling push already shows the page at the finger
+      // (seededPose). The scroller trails the finger once it catches up, so attaching to it
+      // would either snap the page back or keep it ahead for the whole swipe; touch input
+      // drives that contact instead.
       arbitration.scrubOwner =
-        arbitration.nativeSourceLive && !inFlight && inFlightPose === undefined
+        arbitration.nativeSourceLive &&
+        !inFlight &&
+        inFlightPose === undefined &&
+        !arbitration.seededPose
           ? 'scroll-timeline'
           : 'frame-loop'
       const owner = arbitration.scrubOwner
@@ -445,7 +459,9 @@ export function createBackSwipeContact(
             ? 'source-retired-at-contact'
             : inFlight
               ? 'transition-in-flight'
-              : 'source-live-at-contact',
+              : arbitration.seededPose
+                ? 'seeded-at-push-contact'
+                : 'source-live-at-contact',
       }))
     }
     if (nativeNavigation && arbitration.scrubOwner === 'scroll-timeline') {
@@ -456,10 +472,19 @@ export function createBackSwipeContact(
           return
         const dx = arbitration.currentX - arbitration.startX
         arbitration.scrubAttached = true
+        // The scroller can still be catching up with the finger here: on iPhone 16e it had moved
+        // 10 pt at an 81 pt drag, then trailed the finger by about 27 pt, as the native page does.
+        // A lag measured now would stay added to the page for the whole swipe (it ran 46-67 pt
+        // ahead of native), so only a scroller already ahead of the finger is corrected.
         current.scrubFromScroll?.(
           source,
           source.clientWidth * 2,
-          dx - (arbitration.recognitionOffset ?? 0) - (source.clientWidth * 2 - source.scrollLeft),
+          Math.min(
+            0,
+            dx -
+              (arbitration.recognitionOffset ?? 0) -
+              (source.clientWidth * 2 - source.scrollLeft),
+          ),
         )
       })
     } else
@@ -593,6 +618,13 @@ export function createBackSwipeContact(
     const geometry = hostGeometryRef.current
     if (touch && geometry) {
       const lastMovementX = arbitration.currentX
+      advanceRest(
+        arbitration,
+        arbitration.currentX,
+        touch.clientX - geometry.left,
+        event.timeStamp,
+        false,
+      )
       arbitration.currentX = touch.clientX - geometry.left
       arbitration.currentY = touch.clientY - geometry.top
       arbitration.progress = Math.min(
@@ -655,25 +687,31 @@ export function createBackSwipeContact(
           if (source && source.scrollLeft !== source.clientWidth * 2)
             retireNativeScrubSource(source, source.clientWidth * 2)
         }
-        // The controller hands off attached native scroll tracks in this task, from the
-        // further-along of their pose and the lift, on a clock that starts when the release tracks are installed.
+        // The controller hands off attached native scroll tracks in this task: from the drawn
+        // pose or a capped lift, on a clock that starts at installation or, for a settling
+        // release, a little later (releaseInteractive in motion.ts).
         // Custom controllers without reconciliation retain the raw fallback.
         if (controller.resolveInteractive)
           controller.resolveInteractive(
             arbitration.velocityPointsPerSecond,
             arbitration.progress,
             cancelled,
-            arbitration.releaseStatistics.snapshot(),
+            {
+              ...arbitration.releaseStatistics.snapshot(),
+              ...restOf(arbitration, event.timeStamp),
+            },
             event.timeStamp,
           )
         else if (completes)
           controller.completeInteractive(arbitration.velocityPointsPerSecond, arbitration.progress)
         else controller.cancelInteractive(arbitration.velocityPointsPerSecond, arbitration.progress)
       } else
+        // Decided from the finger's own speed (completes); the page is pushed only with the speed
+        // a finger that rested before lifting still has.
         scrubFrameLoopRef.current?.resolve(
           completes ? 'complete' : 'cancel',
           arbitration.progress,
-          arbitration.velocityPointsPerSecond,
+          restedVelocity(arbitration.velocityPointsPerSecond, restOf(arbitration, event.timeStamp)),
           event.timeStamp,
         )
     }

@@ -8,7 +8,6 @@ vi.mock('./pressHighlight.ts', () => ({
   glassPressHighlight: (_target: unknown, phase: string) => {
     phases.push(phase)
   },
-  glassPressScale: () => 1,
 }))
 const { GlassEffect } = await import('./GlassEffect.tsx')
 const { MaterialEffectContext } = await import('./liquidContext.ts')

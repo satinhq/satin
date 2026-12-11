@@ -13,7 +13,7 @@ import { glassNow, glassTiming } from './profile.ts'
 import type { MeasuredSource } from './measuredSource.ts'
 /** A compositor transform may advance between synchronous DOM reads. Reject that
  * snapshot and retry at a bounded frame boundary before anything is rasterized. */
-export async function measureProductionSource(
+export function measureProductionSource(
   host: HTMLElement,
   moving = false,
   capture: 'viewport' | 'plane' = 'viewport',
@@ -22,23 +22,49 @@ export async function measureProductionSource(
   reuse = false,
   /** Wait only for motion that moves `host` itself (a capture that glass is waiting for). */
   ownMotionOnly = false,
-): Promise<MeasuredSource> {
+) {
+  return measureSource(host, moving, capture, captureRange, reuse, ownMotionOnly, false)
+}
+
+/** A moving route measured in a range derived at each measurement attempt, so a source that
+ * scrolls between attempts is measured where it is when it is read. The result names the range
+ * it covered. */
+export function measureMovingSourceInRange(host: HTMLElement, rangeOf: () => MirrorCaptureRange) {
+  return measureSource(host, true, 'viewport', rangeOf, false, false, true)
+}
+
+async function measureSource(
+  host: HTMLElement,
+  moving: boolean,
+  capture: 'viewport' | 'plane',
+  captureRange: MirrorCaptureRange | (() => MirrorCaptureRange) | undefined,
+  reuse: boolean,
+  ownMotionOnly: boolean,
+  /** Bounded exactly as a whole-tree measurement (lens/Scene.tsx measureConsumerNodes). */
+  exact: boolean,
+): Promise<MeasuredSource & { covered?: MirrorCaptureRange }> {
   const started = glassNow()
   let reused = false
+  let covered: MirrorCaptureRange | undefined
   // A route inside a running navigation transform moves on every read; its own layout
   // is still stable, so it is measured relative to itself (two identical readings).
-  const read = () =>
-    withZoomAtRest(
+  const range = () => (typeof captureRange === 'function' ? captureRange() : captureRange)
+  const read = (attempt = range()) => {
+    covered = attempt
+    return withZoomAtRest(
       host,
       () =>
-        measureMirrorLayout(host, 'root', true, capture, captureRange) ??
+        measureMirrorLayout(host, 'root', true, capture, attempt, exact) ??
         (moving
-          ? measureMirrorLayoutRelative(host, 'root', true, capture, captureRange)
+          ? measureMirrorLayoutRelative(host, 'root', true, capture, attempt, exact)
           : undefined),
     )
+  }
   const measure = () => {
     if (!reuse || moving) return read()
-    const kept = measureOrReuse(host, capture, captureRange, read)
+    const attempt = range()
+    covered = attempt
+    const kept = measureOrReuse(host, capture, attempt, () => read(attempt))
     reused = kept.reused
     return kept.layout
   }
@@ -78,6 +104,7 @@ export async function measureProductionSource(
   )
   return {
     layout,
+    covered,
     searchAnchor: searchBackdropAnchor(host),
     keyboardAnchor: keyboardBackdropAnchor(host),
     top: zoomRestRect(host)?.y ?? host.getBoundingClientRect().top,

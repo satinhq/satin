@@ -47,8 +47,9 @@ const GLYPH_EDGE_RAMP = 10
  * custom icons), and the glyph drops 7 pt to the minimized circle's centre. Landscape items put
  * the glyph beside the label, already on the row's centre line. */
 const PORTRAIT_GLYPH_DROP = 7
-function glyphBaseline(rowLayout: boolean, customIcons: boolean) {
-  return rowLayout ? 0 : customIcons ? -0.5 : -1.25
+/** Where the tab ink rests vertically before a minimize moves it (CSS `translateY`, pt). */
+export function glyphBaseline(rowLayout: boolean, customIcons: boolean, measuredPhone = false) {
+  return rowLayout ? 0 : measuredPhone ? -1.5 : customIcons ? -0.5 : -1.25
 }
 /** The bar and its Search member are one glass field. At this spacing they join below a
  * 6 pt gap: native shows one shared seam frame as they part (owner's iPhone recording, Apple
@@ -275,7 +276,8 @@ export class WorkerMinimize {
       )
       const custom = !!dock.querySelector('[data-satin-custom-icons]')
       const rowLayout = isRowLayout(dock)
-      const baseline = glyphBaseline(rowLayout, custom)
+      const measuredPhone = !!dock.querySelector('[data-satin-tab-phone]')
+      const baseline = glyphBaseline(rowLayout, custom, measuredPhone)
       const drop = rowLayout ? 0 : PORTRAIT_GLYPH_DROP
       // Each glyph's own centre and half extent: a landscape item centres its glyph and label
       // together, so the glyph sits left of the item's centre and the pair is wider than a glyph.

@@ -36,8 +36,10 @@ export function observeSeparatorInsets(container: HTMLElement): () => void {
     observed.clear()
     for (const element of next) observed.add(element)
   }
-  const update = () => {
-    for (const label of labels) {
+  /** Measures the given labels (all of them by default), every read before any write. */
+  const update = (only?: readonly HTMLElement[]) => {
+    const measured: { item: HTMLElement; value: string }[] = []
+    for (const label of only ?? labels) {
       // Pending growth and the lifted top-layer row both leave the section's layout space.
       // Those rectangles no longer share a layout coordinate space. Keep the last
       // in-flow inset instead of feeding the preview's scale back into the list.
@@ -54,13 +56,30 @@ export function observeSeparatorInsets(container: HTMLElement): () => void {
         window.devicePixelRatio || 1,
         Number.isFinite(editInset) ? editInset : 0,
       )
-      const value = `${inset}px`
+      measured.push({ item, value: `${inset}px` })
+    }
+    for (const { item, value } of measured) {
       if (item.style.getPropertyValue('--satin-row-separator-inset') !== value) {
         item.style.setProperty('--satin-row-separator-inset', value)
       }
     }
   }
-  const observer = new ResizeObserver(update)
+  /** Labels whose row a change touched: a change to one row re-measures that row, not the list. */
+  const touched = (targets: Iterable<Node>) => {
+    const elements = [...targets].filter(target => target instanceof Element)
+    return labels.filter(label => {
+      const item = label.closest('[data-satin-section-item]')
+      return elements.some(
+        target =>
+          target.contains(label) || label.contains(target) || (item !== null && item === target),
+      )
+    })
+  }
+  const observer = new ResizeObserver((entries?: ResizeObserverEntry[]) => {
+    const targets = entries?.map(entry => entry.target) ?? [container]
+    if (targets.includes(container)) update()
+    else update(touched(targets))
+  })
   discover()
   update()
   // Text/value updates keep the same leading label. Only element replacement needs
@@ -73,25 +92,29 @@ export function observeSeparatorInsets(container: HTMLElement): () => void {
     ) {
       discover()
       update()
-    } else if (
-      records.some(
-        record =>
-          record.type === 'attributes' &&
-          record.target instanceof Element &&
-          labels.some(label => record.target.contains(label) || label.contains(record.target)),
-      )
-    ) {
+    } else {
       // A leading accessory or margin can move a label without resizing it.
-      update()
+      const affected = touched(
+        records.filter(record => record.type === 'attributes').map(record => record.target),
+      )
+      if (affected.length) update(affected)
     }
   })
   contentObserver.observe(container, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['style', 'class', 'hidden'],
+    // A row skipped during a lift or an edit animation is measured again when it ends.
+    attributeFilter: [
+      'style',
+      'class',
+      'hidden',
+      'data-satin-edit-animating',
+      'data-satin-context-lift',
+      'data-satin-context-pending',
+    ],
   })
-  const directionObserver = new MutationObserver(update)
+  const directionObserver = new MutationObserver(() => update())
   directionObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['dir'],

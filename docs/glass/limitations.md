@@ -16,6 +16,17 @@ behind a separate scroller: cards scrolling over a stationary sky image may not
 show the sky through the glass. This is a rendering limitation, not a CORS or tint
 setting. Moving the image into the scroller changes how it moves, so it isn't a fix.
 
+## Style changes glass can miss
+
+To keep long lists fast, glass remembers where the content behind it sits and reads it again only when something says it moved: a change inside the scrolling area, a class, style or data attribute on one of its parents, a new stylesheet or a change in a sheet's rule count, a new window size, appearance or text size. A few changes give no such signal. After one of them, glass can keep showing the content where it was until the next change in that area, such as a scroll or a row update.
+
+| Change | What to do instead |
+| --- | --- |
+| Editing a stylesheet in place without adding or removing a rule: `replaceSync` with as many rules as before, or setting a property on an existing rule | Swap the class on the scroller or one of its parents, or add the rule instead of editing it. |
+| A sibling selector from outside the scroller (`.panel.open ~ .content .row`) that moves rows when the sibling changes | Put the state on a parent of the scroller, not on a sibling. |
+| A media or container query that changes the layout while neither the window nor the scroller changes size (a container query on a panel that resizes inside a fixed-size scroller) | Toggle a class on a parent of the scroller with the same condition. |
+| A vertical `writing-mode` set with a `style` attribute rather than a stylesheet | Set the writing mode in a stylesheet rule. |
+
 ## Without WebGPU
 
 Satin draws glass with WebGPU, which Safari on iOS 27 provides. If WebGPU is unavailable or fails in a way it can't recover from, a released app switches to a lighter material that blurs and tints the content behind it but doesn't refract. Shapes, motion and controls stay the same.

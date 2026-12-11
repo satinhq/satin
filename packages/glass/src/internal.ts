@@ -334,8 +334,8 @@ export {
 export {
   composePressGlowTint,
   NATIVE_HELD_PHONE_COMPACT,
-  NATIVE_HELD_TAB,
   NATIVE_HELD_TOP_TAB,
+  PHONE_TAB_SELECTION_HEIGHT,
   tabHeldGeometry,
 } from './webgpu/interactionProfiles.ts'
 export {

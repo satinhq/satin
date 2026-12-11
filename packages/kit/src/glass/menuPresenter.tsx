@@ -76,11 +76,11 @@ import { useDarkAppearance, useGlassDarkAppearance } from '../app/appearance.ts'
 import { GlassEffect, GlassLayer, type GlassEffectProps } from './GlassEffect.tsx'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { GLASS_MENU_MORPH } from './lens/interactivePress.ts'
-import { glassPressScale } from './pressHighlight.ts'
 import { reportGlassError } from './errors.ts'
 import { glassFailureCode } from './webgpu/errorCode.ts'
 import { traceStage, traceStageStart } from './webgpu/profile.ts'
 import { isPlainMenuSource, type GlassRegion, type MenuSourceKind } from './regions.ts'
+import { RowMemoContext } from '../list-form/rowMemo.ts'
 /** The props a custom `Menu` trigger receives. Forward all of them to the element that opens the
  * menu. */
 export type MenuTriggerProps = Pick<
@@ -917,7 +917,6 @@ export function useMenuPresenter({
     const aperture = snapshot?.aperture ?? (glass && !isContext ? glassAperture(glass) : undefined)
     const rect = aperture ? DOMRect.fromRect(aperture) : glass?.getBoundingClientRect()
     contextRestRect.current = isContext ? rect : undefined
-    const grown = glass ? glassPressScale(glass) : 1
     const radius =
       aperture?.radius ?? (glass ? parseFloat(getComputedStyle(glass).borderTopLeftRadius) || 0 : 0)
     const from =
@@ -925,7 +924,7 @@ export function useMenuPresenter({
       (isContext
         ? contextMenuSeed(rect)
         : menuTriggerHasGlass(glass)
-          ? menuTriggerGeometry(rect, radius, grown)
+          ? menuTriggerGeometry(rect, radius)
           : menuLabelTrigger(rect))
     const memberRect =
       member &&
@@ -1080,124 +1079,129 @@ export function useMenuPresenter({
   }, [closing, fading, readReturnTarget])
   const presentation = shown
     ? createPortal(
-        <ToolbarMaterialPortal>
-          {context && (
-            <div ref={dimLayer} popover="manual" data-satin-menu-top-layer="true">
-              {!preparing && presented && <div data-satin-context-backdrop="true" />}
-            </div>
-          )}
-          <div
-            ref={topLayer}
-            popover="manual"
-            data-satin-menu-top-layer="true"
-            data-satin-context-backdrop-active={context || undefined}
-          >
-            {context && preview !== undefined && (
-              <div
-                ref={previewBox}
-                data-satin-context-preview="true"
-                aria-hidden="true"
-                style={{ borderRadius: MENU_CORNER_RADIUS[phone ? 'phone' : 'pad'] }}
-              >
-                {preview}
+        // A menu or context menu presented from a row is not a row (list-form/rowMemo.ts).
+        <RowMemoContext value={false}>
+          <ToolbarMaterialPortal>
+            {context && (
+              <div ref={dimLayer} popover="manual" data-satin-menu-top-layer="true">
+                {!preparing && presented && <div data-satin-context-backdrop="true" />}
               </div>
             )}
-            <GlassLayer
-              attachment="fixed"
-              depth={1000}
-              style={{
-                left: position.left,
-                top: position.top,
-                pointerEvents: closing || preparing || !placed ? 'none' : 'auto',
-                visibility: placed && !preparing && (!morphs || presented) ? undefined : 'hidden',
-              }}
+            <div
+              ref={topLayer}
+              popover="manual"
+              data-satin-menu-top-layer="true"
+              data-satin-context-backdrop-active={context || undefined}
             >
-              <div
-                ref={panel}
-                inert={closing || preparing || undefined}
-                data-satin-menu-panel="true"
-                data-satin-menu-fading={fading || undefined}
-                style={fading ? { animationDuration: `${GLASS_MENU_MORPH.close.ms}ms` } : undefined}
-                data-satin-menu-phase={
-                  emergeFrom ? (closing ? 'closing' : presented ? 'open' : 'pending') : undefined
-                }
-                data-satin-menu-rows={
-                  emergeFrom
-                    ? inkDom || liquid?.backend === 'fallback'
-                      ? 'dom'
-                      : 'glass'
-                    : undefined
-                }
-                onKeyDown={event => {
-                  if (event.key === 'Tab') close()
+              {context && preview !== undefined && (
+                <div
+                  ref={previewBox}
+                  data-satin-context-preview="true"
+                  aria-hidden="true"
+                  style={{ borderRadius: MENU_CORNER_RADIUS[phone ? 'phone' : 'pad'] }}
+                >
+                  {preview}
+                </div>
+              )}
+              <GlassLayer
+                attachment="fixed"
+                depth={1000}
+                style={{
+                  left: position.left,
+                  top: position.top,
+                  pointerEvents: closing || preparing || !placed ? 'none' : 'auto',
+                  visibility: placed && !preparing && (!morphs || presented) ? undefined : 'hidden',
                 }}
               >
-                <MenuStack
-                  actions={(upward ? nearestFirst(actions) : actions).map(menuAction)}
-                  select={action => {
-                    close()
-                    action.onPress?.()
+                <div
+                  ref={panel}
+                  inert={closing || preparing || undefined}
+                  data-satin-menu-panel="true"
+                  data-satin-menu-fading={fading || undefined}
+                  style={
+                    fading ? { animationDuration: `${GLASS_MENU_MORPH.close.ms}ms` } : undefined
+                  }
+                  data-satin-menu-phase={
+                    emergeFrom ? (closing ? 'closing' : presented ? 'open' : 'pending') : undefined
+                  }
+                  data-satin-menu-rows={
+                    emergeFrom
+                      ? inkDom || liquid?.backend === 'fallback'
+                        ? 'dom'
+                        : 'glass'
+                      : undefined
+                  }
+                  onKeyDown={event => {
+                    if (event.key === 'Tab') close()
                   }}
-                  idiom={phone ? 'phone' : 'pad'}
-                  closing={closing}
-                  cornerRadius={MENU_CORNER_RADIUS[phone ? 'phone' : 'pad']}
-                  readBounds={() => readAvailable()}
-                  backRef={submenuBack}
                 >
-                  {rootRows => (
-                    <Surface
-                      touchLight
-                      role="menu"
-                      id={id}
-                      aria-label={typeof label === 'string' ? label : 'Actions'}
-                      shape={{
-                        kind: 'roundedRectangle',
-                        cornerRadius: MENU_CORNER_RADIUS[phone ? 'phone' : 'pad'],
-                      }}
-                      emerge={
-                        emergeFrom && {
-                          from: emergeFrom,
-                          returnTo,
-                          sourceRegionId,
-                          sourceSnapshot,
-                          sourceKind,
-                          recognitionEpoch: context ? recognitionEpoch.current : undefined,
-                          content: contentMenu || undefined,
-                          anchor: memberCenter,
-                          closing,
-                          fading,
-                          generation: transition,
-                          ready: (prepared && open) || closing,
-                          inkDom,
-                          idiom: phone ? 'phone' : 'pad',
+                  <MenuStack
+                    actions={(upward ? nearestFirst(actions) : actions).map(menuAction)}
+                    select={action => {
+                      close()
+                      action.onPress?.()
+                    }}
+                    idiom={phone ? 'phone' : 'pad'}
+                    closing={closing}
+                    cornerRadius={MENU_CORNER_RADIUS[phone ? 'phone' : 'pad']}
+                    readBounds={() => readAvailable()}
+                    backRef={submenuBack}
+                  >
+                    {rootRows => (
+                      <Surface
+                        touchLight
+                        role="menu"
+                        id={id}
+                        aria-label={typeof label === 'string' ? label : 'Actions'}
+                        shape={{
+                          kind: 'roundedRectangle',
+                          cornerRadius: MENU_CORNER_RADIUS[phone ? 'phone' : 'pad'],
+                        }}
+                        emerge={
+                          emergeFrom && {
+                            from: emergeFrom,
+                            returnTo,
+                            sourceRegionId,
+                            sourceSnapshot,
+                            sourceKind,
+                            recognitionEpoch: context ? recognitionEpoch.current : undefined,
+                            content: contentMenu || undefined,
+                            anchor: memberCenter,
+                            closing,
+                            fading,
+                            generation: transition,
+                            ready: (prepared && open) || closing,
+                            inkDom,
+                            idiom: phone ? 'phone' : 'pad',
+                          }
                         }
-                      }
-                      onEmergeSettled={finishClose}
-                      onEmergeInk={phase => setInkDom(phase === 'open-settled')}
-                      data-satin-general-menu="true"
-                      data-satin-keep-keyboard="true"
-                      data-satin-menu-idiom={phone ? 'phone' : 'pad'}
-                      style={{ maxWidth: position.maxWidth }}
-                    >
-                      <div
-                        data-satin-menu-scroll="true"
-                        style={{ maxHeight: position.maxHeight - (phone ? 20 : 14) }}
+                        onEmergeSettled={finishClose}
+                        onEmergeInk={phase => setInkDom(phase === 'open-settled')}
+                        data-satin-general-menu="true"
+                        data-satin-keep-keyboard="true"
+                        data-satin-menu-idiom={phone ? 'phone' : 'pad'}
+                        style={{ maxWidth: position.maxWidth }}
                       >
-                        {/* While the glass draws the rows they are not targets: native menu items
+                        <div
+                          data-satin-menu-scroll="true"
+                          style={{ maxHeight: position.maxHeight - (phone ? 20 : 14) }}
+                        >
+                          {/* While the glass draws the rows they are not targets: native menu items
                         answer only once the menu has presented (UIKit animations disable
                         interaction by default), and focus/VoiceOver must not land on invisible
                         rows. */}
-                        <div data-satin-menu-ink="true" inert={rowsInGlass || undefined}>
-                          {rootRows}
+                          <div data-satin-menu-ink="true" inert={rowsInGlass || undefined}>
+                            {rootRows}
+                          </div>
                         </div>
-                      </div>
-                    </Surface>
-                  )}
-                </MenuStack>
-              </div>
-            </GlassLayer>
-          </div>
-        </ToolbarMaterialPortal>,
+                      </Surface>
+                    )}
+                  </MenuStack>
+                </div>
+              </GlassLayer>
+            </div>
+          </ToolbarMaterialPortal>
+        </RowMemoContext>,
         portalHost ?? document.body,
       )
     : null

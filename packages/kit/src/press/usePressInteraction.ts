@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -34,9 +35,48 @@ import {
   type LivePressSession,
 } from './session/registry.ts'
 import type { PressTransition } from './session/pressSession.ts'
+import { PushHighlightContext } from './pushHighlight.ts'
 
 const PRESS_KEYS = new Set<PressKey>(['Enter', ' '])
+/** Controls that activate on their own: the click of a focused one inside a pressable is that
+ * control's. */
+const NESTED_CONTROL =
+  'button, a[href], input, select, textarea, summary, [role="button"], [role="link"], ' +
+  '[role="checkbox"], [role="switch"], [role="radio"], [role="menuitem"], ' +
+  '[role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="slider"], ' +
+  '[role="tab"], [contenteditable]:not([contenteditable="false"]), [data-satin-pressable]'
 const CLICK_SESSION_TIMEOUT_MS = 1_000
+/** A row that pushes stays lit until the pushed screen covers it; a push that never does (it was
+ * not accepted, or it lands elsewhere) lets the highlight go after this. */
+const PUSH_COVER_TIMEOUT_MS = 2_000
+/** A quick tap's highlight waits for the pushed screen to start moving. With no pushed screen
+ * after this many frames, or a pushed screen that has not moved after PUSH_COVER_TIMEOUT_MS (a
+ * push without motion), it lights then. A push can prepare for more than a second. */
+const PUSH_MOTION_FRAMES = 60
+
+const SCREEN = '[data-satin-screen-container="true"]'
+const navigatorOf = (element: Element | null | undefined) =>
+  element?.closest<HTMLElement>('[data-satin-navigator-host="true"]') ?? null
+/** The screens of `screen`'s own navigator other than it (nested navigators' screens excluded),
+ * in stack order. */
+function otherScreens(screen: Element | null | undefined) {
+  const host = navigatorOf(screen)
+  if (!screen || !host) return []
+  return [...host.querySelectorAll(SCREEN)].filter(
+    other =>
+      other !== screen &&
+      !other.contains(screen) &&
+      !screen.contains(other) &&
+      navigatorOf(other) === host,
+  )
+}
+/** How a screen's motion layer is drawn now: a pushed screen moves (or fades) in by it. */
+function motionOf(screen: Element) {
+  const layer = screen.firstElementChild
+  if (!layer) return ''
+  const style = getComputedStyle(layer)
+  return `${style.transform}|${style.opacity}`
+}
 
 const epochNow = () => performance.timeOrigin + performance.now()
 
@@ -70,6 +110,10 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
   const retention = feedback === 'row' ? 0 : PRESSABLE_RETENTION_OFFSET_PX
   const [rowFeedback, setRowFeedback] = useState<RowFeedbackState>('idle')
   const rowFeedbackRef = useRef<RowFeedbackState>('idle')
+  /** This row's press pushes the screen that will cover it (PushHighlightContext). */
+  const holdsOnPush = useContext(PushHighlightContext) && feedback === 'row'
+  const holdsOnPushRef = useRef(holdsOnPush)
+
   const rowDelayRef = useRef<number | undefined>(undefined)
   const rowFrameRef = useRef<number | undefined>(undefined)
   const elementRef = useRef<T | null>(null)
@@ -224,11 +268,132 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     if (!lift) return
     if (lift.fire) acceptPrefetch()
     else cancelPrefetch()
-    updateRowFeedback(lift.fire ? 'release' : 'cancel')
+    // A row that pushes keeps (or, after a quick tap, gains) its highlight through the push.
+    const holds = lift.fire && !nativeActivation && holdsOnPushRef.current
+    if (!holds) updateRowFeedback(lift.fire ? 'release' : 'cancel')
     renderPressState('idle')
-    if (lift.fire && !nativeActivation) onPressRef.current?.()
+    if (!lift.fire || nativeActivation) return
+    const result: unknown = onPressRef.current?.()
+    if (!holds) return
+    // Only a push that was accepted holds it (an edit-mode selection or a refused push does not).
+    if (result !== true) updateRowFeedback('release')
+    else if (rowFeedbackRef.current === 'pressed') updateRowFeedback('select')
+    else {
+      // A quick tap never lit: the highlight comes in the frame the pushed screen first moves (the
+      // push prepares for some frames first), not on the lift.
+      clearRowDelay()
+      const screen = elementRef.current?.closest(SCREEN)
+      const before = new Set(otherScreens(screen))
+      let entering: Element | undefined
+      let initial: string | undefined
+      let frames = 0
+      const started = performance.now()
+      const step = () => {
+        rowFrameRef.current = undefined
+        entering ??= otherScreens(screen).find(other => !before.has(other))
+        if (
+          entering &&
+          (!entering.isConnected || entering.getAttribute('data-satin-transition') === 'exiting')
+        ) {
+          updateRowFeedback('cancel')
+          return
+        }
+        const motion = entering ? motionOf(entering) : undefined
+        if (motion !== undefined && initial === undefined) initial = motion
+        frames++
+        const gaveUp = entering
+          ? performance.now() - started >= PUSH_COVER_TIMEOUT_MS
+          : frames >= PUSH_MOTION_FRAMES
+        if ((initial !== undefined && motion !== initial) || gaveUp) {
+          flushSync(() => updateRowFeedback('select'))
+          return
+        }
+        rowFrameRef.current = window.requestAnimationFrame(step)
+      }
+      rowFrameRef.current = window.requestAnimationFrame(step)
+    }
   }
   const activateLiftRef = useRef(activateLift)
+
+  // A selected row stays lit while the screen it pushed covers it, and fades as that screen is
+  // popped: its own screen is uncovered when the pop starts. Read from the screen's attribute, and
+  // only while selected, so no row renders for its screen's lifecycle.
+  const updateRowFeedbackRef = useRef(updateRowFeedback)
+  useLayoutEffect(() => {
+    holdsOnPushRef.current = holdsOnPush
+    updateRowFeedbackRef.current = updateRowFeedback
+  })
+  /** The screen that covered this selected row: while it is still there, covering the row again
+   * (a cancelled back swipe) lights it again. */
+  const coverRef = useRef<Element | undefined>(undefined)
+  useEffect(() => {
+    if (rowFeedback !== 'selected' && rowFeedback !== 'deselecting') {
+      coverRef.current = undefined
+      return
+    }
+    const selected = rowFeedback === 'selected'
+    const screen = elementRef.current?.closest<HTMLElement>(SCREEN)
+    const host = navigatorOf(screen)
+    if (!selected && !coverRef.current) return
+    const observer = screen ? new MutationObserver(() => check()) : undefined
+    const watchCoverage = () =>
+      observer?.observe(screen!, { attributes: true, attributeFilter: ['data-satin-covered'] })
+    let coveredSince = false
+    const check = () => {
+      const covered = screen?.dataset.satinCovered === 'true'
+      if (!selected) {
+        // The pop completed (the screen that covered the row is gone): nothing more to do.
+        if (!coverRef.current?.isConnected) {
+          coverRef.current = undefined
+          observer?.disconnect()
+        } else if (covered) updateRowFeedbackRef.current('select')
+        return
+      }
+      if (covered) {
+        if (!coveredSince) {
+          // Once covered, only the screen's own coverage matters.
+          observer?.disconnect()
+          watchCoverage()
+          coveredSince = true
+        }
+        // The topmost other screen of the row's own navigator: the one pushed over it.
+        coverRef.current ??= otherScreens(screen).at(-1)
+      } else {
+        // Back can finish a push and start its pop in one React commit. In that case the
+        // screen never reports coverage. Follow the entering screen through that reversal.
+        if (!coveredSince)
+          coverRef.current ??= otherScreens(screen).find(
+            other => other.getAttribute('data-satin-transition') === 'entering',
+          )
+        const cover = coverRef.current
+        if (
+          coveredSince ||
+          (cover &&
+            (!cover.isConnected || cover.getAttribute('data-satin-transition') === 'exiting'))
+        )
+          updateRowFeedbackRef.current('deselect')
+      }
+    }
+    watchCoverage()
+    // Watch for arrival and reversal before coverage, and removal while fading.
+    if (host)
+      observer?.observe(host, {
+        childList: true,
+        subtree: true,
+        ...(selected && { attributes: true, attributeFilter: ['data-satin-transition'] }),
+      })
+    check()
+    // A push that never covers the row (it was refused, or it lands elsewhere) lets it go.
+    const timer = selected
+      ? window.setTimeout(() => {
+          if (!coveredSince) updateRowFeedbackRef.current('release')
+        }, PUSH_COVER_TIMEOUT_MS)
+      : undefined
+    return () => {
+      observer?.disconnect()
+      window.clearTimeout(timer)
+    }
+  }, [rowFeedback])
 
   const hear = (transition: PressTransition) => {
     const session = sessionRef.current?.session
@@ -396,6 +561,9 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
 
   const handleKeyDown = (event: KeyboardEvent<T>) => {
     if (disabled || !PRESS_KEYS.has(event.key as PressKey)) return
+    // Keys activate the focused control only: a key on a control inside this one, or on
+    // content it renders through a portal, reaches it through React's tree and is not its own.
+    if (event.target !== event.currentTarget) return
     const result = beginKeyboardActivation(keyboardSessionRef.current, event.key as PressKey)
     keyboardSessionRef.current = result.session
     if (!result.started) return
@@ -408,7 +576,7 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
   }
 
   const handleKeyUp = (event: KeyboardEvent<T>) => {
-    if (!PRESS_KEYS.has(event.key as PressKey)) return
+    if (!PRESS_KEYS.has(event.key as PressKey) || event.target !== event.currentTarget) return
     const result = releaseKeyboardActivation(keyboardSessionRef.current, event.key as PressKey)
     if (!result) return
     keyboardSessionRef.current = result.session
@@ -425,6 +593,17 @@ export function usePressInteraction<T extends HTMLButtonElement | HTMLInputEleme
     // through React's tree, not the page's: that content is not part of the control, so it does
     // not activate it, as a touch there does not press it.
     if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return
+    // Nor does the click of a focused control inside it (a nested button's Enter or Space). An
+    // assistive activation (VoiceOver, Switch Control) that lands on an unfocused descendant, an
+    // icon or a decorative link, is still this control's.
+    const control = event.target instanceof Element ? event.target.closest(NESTED_CONTROL) : null
+    if (
+      control &&
+      control !== event.currentTarget &&
+      event.currentTarget.contains(control) &&
+      control.contains(control.ownerDocument.activeElement)
+    )
+      return
     const keyboardClick = resolveClickActivation(keyboardSessionRef.current)
     keyboardSessionRef.current = keyboardClick.session
     if (!keyboardClick.fire) {

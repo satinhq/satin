@@ -6,6 +6,7 @@ import { Row, NavigationRow, ButtonRow, ValueRow } from '../list-form/ListForm.t
 import { setFocusVisibleOptionSupportForTesting } from '../focus/programmaticFocus.ts'
 import { resetPointerClickSuppression } from '../press/activation.ts'
 import { ContextMenu } from './RowActions.tsx'
+import { CONTEXT_STILL_MS } from './contextMotion.ts'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { MenuStack } from '../glass/MenuStack.tsx'
@@ -63,6 +64,7 @@ afterEach(() => {
   node?.remove()
   resetPointerClickSuppression()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 function render(content: React.ReactNode) {
   node = document.createElement('div')
@@ -176,15 +178,24 @@ it('fires a full swipe on release and springs a surviving row back to rest', () 
     width: 400,
     height: 52,
   } as DOMRect)
+  // The drag runs on its own clock (16 ms a sample): a wall-clock stall between dispatches must
+  // not outlast the row's hold timer.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const origin = performance.now()
+  let sample = 0
   const send = (type: string, x: number) =>
     act(() => {
       releasing = type === 'touchend'
       try {
         host.dispatchEvent(
-          Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
-            changedTouches: [{ identifier: 9, clientX: x, clientY: 26 }],
-            touches: type === 'touchend' ? [] : [{}],
-          }),
+          Object.defineProperty(
+            Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+              changedTouches: [{ identifier: 9, clientX: x, clientY: 26 }],
+              touches: type === 'touchend' ? [] : [{}],
+            }),
+            'timeStamp',
+            { value: origin + sample++ * 16 },
+          ),
         )
       } finally {
         releasing = false
@@ -195,6 +206,7 @@ it('fires a full swipe on release and springs a surviving row back to rest', () 
   expect(select).not.toHaveBeenCalled()
   animate.mockClear()
   send('touchend', 10)
+  vi.useRealTimers()
   expect(select).toHaveBeenCalledTimes(1)
   const index = animate.mock.contexts.findIndex(element => element === content)
   const frames = animate.mock.calls[index][0] as Keyframe[]
@@ -480,7 +492,11 @@ it.each(['pointerleave', 'lostpointercapture', 'pointercancel', 'pointerup'])(
   'ends a pending arbitrary-content hold on %s',
   eventName => {
     vi.useFakeTimers()
-    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }))
     try {
       render(
         <ContextMenu actions={[{ id: 'a', label: 'A', onPress() {} }]}>
@@ -520,7 +536,11 @@ it.each(['pointerleave', 'lostpointercapture', 'pointercancel', 'pointerup'])(
 
 it('does not full-swipe execute a leaf inherited from a disabled submenu', () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   const select = vi.fn()
   try {
     render(
@@ -549,18 +569,27 @@ it('does not full-swipe execute a leaf inherited from a disabled submenu', () =>
       width: 400,
       height: 52,
     } as DOMRect)
+    // The drag runs on its own clock (16 ms a sample), as in the full-swipe test above.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const origin = performance.now()
+    let sample = 0
     const send = (type: string, x: number) =>
       act(() =>
         host.dispatchEvent(
-          Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
-            changedTouches: [{ identifier: 9, clientX: x, clientY: 26 }],
-            touches: type === 'touchend' ? [] : [{}],
-          }),
+          Object.defineProperty(
+            Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+              changedTouches: [{ identifier: 9, clientX: x, clientY: 26 }],
+              touches: type === 'touchend' ? [] : [{}],
+            }),
+            'timeStamp',
+            { value: origin + sample++ * 16 },
+          ),
         ),
       )
     send('touchstart', 390)
     send('touchmove', 10)
     send('touchend', 10)
+    vi.useRealTimers()
     expect(select).not.toHaveBeenCalled()
     expect(host.inert).not.toBe(true)
   } finally {
@@ -592,7 +621,11 @@ it.each([
       }
     }
     vi.stubGlobal('PointerEvent', TestPointer)
-    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    }))
     const original = HTMLElement.prototype.setPointerCapture,
       originalHas = HTMLElement.prototype.hasPointerCapture
     HTMLElement.prototype.hasPointerCapture = () => false
@@ -643,7 +676,11 @@ it.each([
 it('keeps a horizontal drag from mounting an unused context menu', () => {
   vi.useFakeTimers()
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   try {
     const action = { id: 'pin', label: 'Pin', onPress() {} }
     render(
@@ -690,7 +727,11 @@ it('keeps a horizontal drag from mounting an unused context menu', () => {
 
 it('regrabs the presented row and pill poses instead of the old spring destination', () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   try {
     render(
       <Row
@@ -790,6 +831,114 @@ it('keeps a recognized context hold selecting when WebKit cancels its pointer st
   }
 })
 
+it('mounts a row menu only when asked for, and opens it from the assistive action', () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  const select = vi.fn()
+  try {
+    render(<Row label="Note" contextMenu={[{ id: 'pin', label: 'Pin', onPress: select }]} />)
+    // A closed menu has no presenter: nothing is portalled and the trigger is collapsed.
+    const more = [
+      ...node.querySelectorAll<HTMLButtonElement>('[data-satin-action-access] button'),
+    ].find(button => button.textContent === 'More actions')!
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[role=menu]')).toBeNull()
+    act(() => more.click())
+    expect(document.querySelector('[data-satin-action-id="pin"]')?.textContent).toContain('Pin')
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each([
+  [
+    'right-click',
+    (row: HTMLElement) =>
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+  ],
+  [
+    'the ContextMenu key',
+    (row: HTMLElement) =>
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true }),
+      ),
+  ],
+  [
+    'Shift+F10',
+    (row: HTMLElement) =>
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'F10',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+  ],
+])('opens a row menu that has not mounted from %s', (_name, request) => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  try {
+    render(<Row label="Note" contextMenu={[{ id: 'pin', label: 'Pin', onPress() {} }]} />)
+    expect(document.querySelector('[data-satin-action-id="pin"]')).toBeNull()
+    act(() => {
+      request(node.querySelector<HTMLElement>('[data-satin-row]')!)
+    })
+    expect(document.querySelector('[data-satin-action-id="pin"]')?.textContent).toContain('Pin')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('mounts a row menu for a held touch and prepares it at the stillness threshold', () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  class TouchPointer extends Event {
+    pointerId = 21
+    pointerType = 'touch'
+    isPrimary = true
+    button = 0
+    clientX = 80
+    clientY = 220
+  }
+  vi.stubGlobal('PointerEvent', TouchPointer)
+  try {
+    render(<Row label="Note" contextMenu={[{ id: 'pin', label: 'Pin', onPress() {} }]} />)
+    const row = node.querySelector<HTMLElement>('[data-satin-row]')!
+    act(() => row.dispatchEvent(new TouchPointer('pointerdown', { bubbles: true })))
+    act(() =>
+      row.dispatchEvent(
+        Object.assign(new Event('touchstart', { bubbles: true, cancelable: true }), {
+          changedTouches: [{ identifier: 9, clientX: 80, clientY: 220 }],
+          touches: [{ identifier: 9, clientX: 80, clientY: 220 }],
+        }),
+      ),
+    )
+    // A contact alone mounts nothing: scrolls and swipes never pay for a menu.
+    expect(document.querySelector('[data-satin-general-menu]')).toBeNull()
+    act(() => vi.advanceTimersByTime(CONTEXT_STILL_MS - 1))
+    expect(document.querySelector('[data-satin-general-menu]')).toBeNull()
+    // At the stillness threshold the preparation mounts the menu and starts the context backdrop.
+    act(() => vi.advanceTimersByTime(2))
+    expect(document.querySelector('[data-satin-general-menu]')).not.toBeNull()
+    expect(document.querySelector('[data-satin-context-backdrop-active]')).not.toBeNull()
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
 function phoneRow(host: HTMLElement, sampleInterval = 0) {
   host.querySelector<HTMLElement>('[data-satin-row-action-content]')!.getAnimations = () => []
   vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
@@ -841,7 +990,11 @@ function phoneRow(host: HTMLElement, sampleInterval = 0) {
 
 it('closes an open phone-width row from a fresh touch at the native reverse bracket', () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   const select = vi.fn()
   try {
     render(
@@ -872,7 +1025,11 @@ it('closes an open phone-width row from a fresh touch at the native reverse brac
 
 it("keeps an open row's tray while a new contact drags it back, until the row passes rest", () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   try {
     render(
       <Row
@@ -913,7 +1070,11 @@ it("keeps an open row's tray while a new contact drags it back, until the row pa
 
 it('grows the action again when a new contact drags an open row further, on the touch path', () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   try {
     render(
       <Row
@@ -955,7 +1116,11 @@ it('grows the action again when a new contact drags an open row further, on the 
 
 it('stops native momentum after release so the next contact starts from a centred source', () => {
   vi.stubGlobal('PointerEvent', class extends Event {})
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   vi.stubGlobal('ScrollTimeline', class {})
   vi.stubGlobal('CSS', { supports: () => true })
   vi.stubGlobal('requestAnimationFrame', () => 1)
@@ -1209,7 +1374,8 @@ it('lifts a bubble again, from its hold, when it is pressed during the last dism
   }
 })
 
-it('carries one held contact through a submenu row into its child and selects the leaf once', () => {
+/** A context menu with a submenu row, its held contact and a pointer on the document. */
+function heldSubmenuFixture() {
   stubAnimations()
   vi.useFakeTimers()
   onTestFinished(() => {
@@ -1225,34 +1391,50 @@ it('carries one held contact through a submenu row into its child and selects th
       select={select}
     />,
   )
-  // jsdom has no hit testing: y 10 is the More row, y 60 the child's row.
+  // jsdom has no hit testing: y < 50 is the More row, 50-100 the child's row, below that the row
+  // the context menu came from (no menu row).
   const row = (id: string) => node.querySelector(`[data-satin-action-id="${id}"]`)
   Object.defineProperty(document, 'elementFromPoint', {
     configurable: true,
-    value: (_x: number, y: number) => (y < 50 ? row('more') : row('child')),
+    value: (_x: number, y: number) => (y < 50 ? row('more') : y < 100 ? row('child') : null),
   })
   onTestFinished(() => {
     delete (document as Partial<Document>).elementFromPoint
   })
   const contact = createMenuContact()
   const detach = contact.attach(node)
+  onTestFinished(detach)
   const pointer = (type: string, y: number) =>
     act(() => {
       document.dispatchEvent(
         Object.assign(new Event(type), { pointerId: 1, clientX: 20, clientY: y }),
       )
     })
-  try {
-    act(() => contact.transfer({ pointerId: 1, x: 20, y: 10 }, node))
-    act(() => vi.advanceTimersByTime(SUBMENU_DWELL_MS))
-    expect(row('more')?.getAttribute('aria-expanded')).toBe('true')
-    pointer('pointermove', 60)
-    pointer('pointerup', 60)
-    expect(select).toHaveBeenCalledTimes(1)
-    expect(select.mock.calls[0]![0].id).toBe('child')
-  } finally {
-    detach()
-  }
+  return { contact, row, select, pointer }
+}
+
+it('carries one held contact through a submenu row into its child and selects the leaf once', () => {
+  const { contact, row, select, pointer } = heldSubmenuFixture()
+  // The hold is recognised on the source row; the finger slides up onto More and rests there.
+  act(() => contact.transfer({ pointerId: 1, x: 20, y: 130 }, node))
+  pointer('pointermove', 10)
+  act(() => vi.advanceTimersByTime(SUBMENU_DWELL_MS))
+  expect(row('more')?.getAttribute('aria-expanded')).toBe('true')
+  pointer('pointermove', 60)
+  pointer('pointerup', 60)
+  expect(select).toHaveBeenCalledTimes(1)
+  expect(select.mock.calls[0]![0].id).toBe('child')
+})
+
+it('a still finger that the menu opened over a submenu row does not open it', () => {
+  // Pending native evidence (native-ref request held-menu-still-finger-submenu): a held finger
+  // highlights and selects only once it moves, and a submenu opens only from a highlighted row.
+  const { contact, row, select, pointer } = heldSubmenuFixture()
+  act(() => contact.transfer({ pointerId: 1, x: 20, y: 10 }, node))
+  act(() => vi.advanceTimersByTime(SUBMENU_DWELL_MS * 2))
+  expect(row('more')?.getAttribute('aria-expanded')).not.toBe('true')
+  pointer('pointerup', 10)
+  expect(select).not.toHaveBeenCalled()
 })
 
 function revealedRowWithPinnedChat() {
@@ -1512,8 +1694,12 @@ describe('destructive full swipe on the touch fallback', () => {
 })
 
 describe('row compositor dormancy scope', () => {
-  it('mounts rows dormant on pushed screens while keeping nested root screens and sidebars live', () => {
+  it('mounts rows dormant on pushed screens while keeping nested root screens and sidebars live', async () => {
     vi.stubGlobal('ScrollTimeline', class {})
+    // On screen: rows near the visible part of their list are armed at mount (rowSourceArming.ts).
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 360, 44))
     vi.stubGlobal('CSS', { supports: () => true })
     vi.stubGlobal(
       'IntersectionObserver',
@@ -1523,6 +1709,7 @@ describe('row compositor dormancy scope', () => {
         disconnect() {}
       },
     )
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
     try {
       const actions = {
         edge: 'trailing' as const,
@@ -1545,6 +1732,7 @@ describe('row compositor dormancy scope', () => {
           </div>
         </div>,
       )
+      await act(async () => {})
       const pushed = node.querySelector<HTMLElement>('#pushed [data-satin-row-actions]')!
       const nestedRoot = node.querySelector<HTMLElement>('#nested-root [data-satin-row-actions]')!
       const sidebar = node.querySelector<HTMLElement>('#sidebar [data-satin-row-actions]')!
@@ -1552,12 +1740,58 @@ describe('row compositor dormancy scope', () => {
       expect(nestedRoot.dataset.satinRowSource).toBeUndefined()
       expect(sidebar.dataset.satinRowSource).toBeUndefined()
     } finally {
+      width.mockRestore()
+      rect.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('arms an on-screen row before its first paint, with its source resting for a swipe either way', async () => {
+    vi.stubGlobal('ScrollTimeline', class {})
+    vi.stubGlobal('CSS', { supports: () => true })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 360, 44))
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
+    try {
+      render(
+        <div data-satin-scroll="list">
+          <Row
+            label="First row"
+            swipeActions={{
+              edge: 'trailing',
+              actions: [{ id: 'delete', label: 'Delete', onPress() {} }],
+            }}
+          />
+        </div>,
+      )
+      const row = node.querySelector<HTMLElement>('[data-satin-row-actions]')!
+      const scrub = row.querySelector<HTMLElement>('[data-satin-row-scrub]')!
+      // The commit's own task, before any frame: the row is live and its native source rests two
+      // panes in, so a swipe begun in its first frame scrolls it (a real swipe needs WebKit).
+      await act(async () => {})
+      expect(row.dataset.satinRowSource).toBeUndefined()
+      expect(scrub.scrollLeft).toBe(720)
+    } finally {
+      rect.mockRestore()
+      width.mockRestore()
       vi.unstubAllGlobals()
     }
   })
 
   it('dynamically updates dormancy when a screen toggles compositor-disabled (e.g. iPad split view)', async () => {
     vi.stubGlobal('ScrollTimeline', class {})
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 360, 44))
     vi.stubGlobal('CSS', { supports: () => true })
     vi.stubGlobal(
       'IntersectionObserver',
@@ -1595,6 +1829,7 @@ describe('row compositor dormancy scope', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(row.dataset.satinRowSource).toBe('dormant')
     } finally {
+      rect.mockRestore()
       vi.unstubAllGlobals()
     }
   })

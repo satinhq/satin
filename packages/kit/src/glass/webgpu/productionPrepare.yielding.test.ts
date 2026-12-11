@@ -609,7 +609,7 @@ describe('chunked background yielding', () => {
     expect(hoisted.yieldsPerRaster).toEqual([7])
   })
 
-  it('keeps a large-title recapture running through a touch so the next scroll starts from fresh pixels, while a scroll still cancels it', async () => {
+  it('keeps a large-title recapture running through a touch or a scroll, unless what it captures depends on the scroll offset', async () => {
     const { runtime, initialEntry, posted } = makeRuntime()
     const run = prepareSources(runtime, 'large-title-idle')
     await drainMicrotasks()
@@ -624,7 +624,8 @@ describe('chunked background yielding', () => {
     expect(runtime.planeCanvases.get('plane-1')).not.toBe(initialEntry)
     expect(posted.some(r => (r as { type?: string }).type === 'source-images')).toBe(true)
 
-    // A scroll during the next one cancels it as before.
+    // A scroll starting mid-capture lets it finish across the first frames of the scroll, so the
+    // bar's glass does not keep the old title for the whole scroll.
     hoisted.tileCalls.length = 0
     const second = makeRuntime()
     const scrolled = prepareSources(second.runtime, 'large-title-idle')
@@ -633,8 +634,80 @@ describe('chunked background yielding', () => {
     await drainMicrotasks()
     second.runtime.lastScrollAt = performance.now() + 1
     second.runtime.cancelBackgroundYield('scroll')
+    while (flushOneFrame()) await drainMicrotasks()
     await scrolled
-    expect(second.runtime.planeCanvases.get('plane-1')).toBe(second.initialEntry)
+    expect(second.runtime.planeCanvases.get('plane-1')).not.toBe(second.initialEntry)
+
+    // With a pinned top (which follows the scroll offset) a scroll still cancels it.
+    hoisted.tileCalls.length = 0
+    const pinned = makeRuntime()
+    pinned.runtime.pinnedTops.set('plane-1', { stale: false } as never)
+    const pinnedRun = prepareSources(pinned.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    pinned.runtime.lastScrollAt = performance.now() + 1
+    pinned.runtime.cancelBackgroundYield('scroll')
+    await pinnedRun
+    expect(pinned.runtime.planeCanvases.get('plane-1')).toBe(pinned.initialEntry)
+
+    // So does a window growth merged into it (the run keeps the large-title label).
+    hoisted.tileCalls.length = 0
+    const grown = makeRuntime()
+    grown.runtime.growPlanes.add('plane-1')
+    const grownRun = prepareSources(grown.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    grown.runtime.lastScrollAt = performance.now() + 1
+    grown.runtime.cancelBackgroundYield('scroll')
+    await grownRun
+    expect(grown.runtime.planeCanvases.get('plane-1')).toBe(grown.initialEntry)
+
+    // A pinned top present by the next check revokes it too.
+    hoisted.tileCalls.length = 0
+    const late = makeRuntime()
+    const lateRun = prepareSources(late.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    late.runtime.pinnedTops.set('plane-1', { stale: false } as never)
+    late.runtime.lastScrollAt = performance.now() + 1
+    late.runtime.cancelBackgroundYield('scroll')
+    while (flushOneFrame()) await drainMicrotasks()
+    await lateRun
+    expect(late.runtime.planeCanvases.get('plane-1')).toBe(late.initialEntry)
+
+    // As does a window growth queued during the run (the growth timer), the realistic arrival.
+    hoisted.tileCalls.length = 0
+    const growing = makeRuntime()
+    const growingRun = prepareSources(growing.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    growing.runtime.growPlanes.add('plane-1')
+    growing.runtime.lastScrollAt = performance.now() + 1
+    growing.runtime.cancelBackgroundYield('scroll')
+    while (flushOneFrame()) await drainMicrotasks()
+    await growingRun
+    expect(growing.runtime.planeCanvases.get('plane-1')).toBe(growing.initialEntry)
+
+    // And content that follows the scroll: a short list's sticky section header.
+    hoisted.tileCalls.length = 0
+    const sticky = makeRuntime()
+    const header = document.createElement('div')
+    header.style.position = 'sticky'
+    header.style.top = '0px'
+    header.append(document.createElement('span'))
+    sticky.host.append(header)
+    const stickyRun = prepareSources(sticky.runtime, 'large-title-idle')
+    await drainMicrotasks()
+    expect(flushOneFrame()).toBe(true)
+    await drainMicrotasks()
+    sticky.runtime.lastScrollAt = performance.now() + 1
+    sticky.runtime.cancelBackgroundYield('scroll')
+    await stickyRun
+    expect(sticky.runtime.planeCanvases.get('plane-1')).toBe(sticky.initialEntry)
   })
 
   it('aborts immediately on touch or hide without touching worker-mode live canvas', async () => {

@@ -72,6 +72,8 @@ fn tabGlyphInk(point: vec2<f32>, local: vec2<f32>, rimShift: vec2<f32>, outward:
     }
     ink = vec4<f32>(ink.r, clamp(ink.gb + global.uGlyphVibrancy_slot.xy * ink.a *
         global.uMotionMix_slot.x, vec2(0.0), vec2(ink.a)), ink.a);
-    return ink;
+    // The lifted lens brightens its ink by a fixed amount per appearance (zero in light mode).
+    let lift = global.uGlyphVibrancy_slot.z * ink.a * global.uMotionMix_slot.x;
+    return vec4<f32>(min(ink.rgb + vec3<f32>(lift), vec3<f32>(ink.a)), ink.a);
 }
 `

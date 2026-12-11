@@ -32,7 +32,7 @@ import {
   type SourceBand,
 } from './preparedSourcePixels.ts'
 import { CAPTURE_TILE_PIXELS, texelCount } from '../captureWindow.ts'
-import { markProvisionalTiles, resignedTiles, tileRuns } from './captureTiles.ts'
+import { markProvisionalTiles, resignedTiles, scrollDependentContent, tileRuns } from './captureTiles.ts'
 import type { ProductionGlassRuntime } from './production.ts'
 import {
   backdropLayers,
@@ -1543,6 +1543,19 @@ function createBackgroundYield(options: {
     snapScroll,
   } = options
   let abortWhy: string | undefined
+  // See ProductionGlassRuntime.cancelBackgroundYield. Only a recapture that does not depend on
+  // the scroll offset may run on into a scroll: not with a pinned top, not with content that
+  // follows the scroll (sticky section headers), and not with a window growth merged into it.
+  // Sticky content is read once (adding any is DOM damage, which interrupts the run); a pinned
+  // top or a window growth can arrive during the run, so those are read at each check.
+  const scrollFree =
+    reason === 'large-title-idle' &&
+    planes.every(plane => !(plane.tiles?.stamp.followsScroll ?? scrollDependentContent(plane.host)))
+  const outlivesScroll = () =>
+    scrollFree &&
+    planes.every(
+      plane => !runtime.pinnedTops?.has(plane.id) && !runtime.growPlanes?.has(plane.id),
+    )
 
   const checkInterrupt = (): string | undefined => {
     if (!current()) return 'stale'
@@ -1559,6 +1572,7 @@ function createBackgroundYield(options: {
     if (runtime.isSceneInMotion?.()) return 'motion'
     // A touch alone leaves a large title's recapture running (see cancelBackgroundYield).
     if (runtime.lastContactAt > startedWall && reason !== 'large-title-idle') return 'touch'
+    if (outlivesScroll()) return undefined
     if (runtime.lastScrollAt > startedWall) return 'scroll'
     for (const plane of planes) {
       const snap = snapScroll.get(plane.id)
@@ -1593,7 +1607,7 @@ function createBackgroundYield(options: {
         resolve(ok)
       }
       const cancel = (why: string) => finish(false, why)
-      runtime.activeYield = { cancel, reason }
+      runtime.activeYield = { cancel, reason, outlivesScroll }
       frame = requestAnimationFrame(() => {
         frame = 0
         const why = checkInterrupt()
@@ -1629,7 +1643,8 @@ function applyTabGlyphContext(
   const tabs = [...elements.chrome.dock.querySelectorAll<HTMLElement>('[role="tab"]')]
   tabs.forEach((tab, i) => {
     const sample = context.sample(
-      dock.frameX + 10.5 + ((dock.frameWidth - 20) / tabs.length) * (i + 0.5),
+      dock.frameX +
+        (geometry.tabBarCentres?.[i] ?? 10.5 + ((dock.frameWidth - 20) / tabs.length) * (i + 0.5)),
       dock.frameY + dock.frameHeight / 2 + elements.scroller.scrollTop,
       TAB_CONTEXT_RADIUS,
       elements.scroller.scrollTop,

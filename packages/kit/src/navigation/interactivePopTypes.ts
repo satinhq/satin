@@ -72,6 +72,19 @@ export type EarlyTouchArbitration = {
   scrubOwner?: 'frame-loop' | 'scroll-timeline'
   /** The scroll-timeline scrub attached (it attaches one frame after recognition). */
   scrubAttached?: boolean
+  /** The page was set to the finger's progress at recognition (a contact begun during a push
+   * that settled before recognition); touch input then drives it, not the scroller. */
+  seededPose?: boolean
+  /** Where the finger's current rest began (event time): advanced by each sample in proportion
+   * to the speed it carried (touchArbitration.ts, advanceRest). */
+  movedAt?: number
+  /** When the last touch sample was delivered, and the gaps between recent touchmoves (their
+   * median is the device's touch-sample interval). */
+  sampledAt?: number
+  /** The finger's speed while it moved, in pt/s: the reference a resting sample is measured
+   * against. */
+  movingSpeed?: number
+  sampleGaps?: number[]
   releaseStatistics: ReturnType<typeof createNavigationReleaseStatistics>
   releaseVelocity: ReleaseVelocityTracker
   startX: number

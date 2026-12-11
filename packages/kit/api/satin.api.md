@@ -1469,14 +1469,33 @@ export type FormProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
     scrollEdgeEffectHidden?: ScrollEdgeEffectHidden;
     scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection;
     defaultScrollAnchor?: 'top' | 'bottom';
+    /**
+     * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+     * - `true`: the target stays put when content above it is inserted, removed or resized.
+     *   Use it for a thread that loads older messages at its very top.
+     * - `false` or unset: the offset stays put, so edits above move what is in view. The
+     *   browser does not keep visible content in place by itself.
+     * A hidden or not yet laid-out target never moves the reader.
+     */
     maintainVisibleContentPosition?: boolean;
     scrollPosition?: ScrollPositionBinding;
     onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void;
     searchable?: Searchable;
     listSectionSpacing?: 'default' | 'compact' | number;
     scrollContentBackground?: 'hidden' | 'visible';
+    /**
+     * Rows keep their last render while their props are equal by content, so a screen that
+     * rebuilds its rows inline (fresh arrays, objects, elements and closures) on every render does
+     * not re-render them. A row's handlers (`onPress`, `onChange`, `prefetch`, its actions) always
+     * run from the latest render; any other function counts as a change when it is a new one.
+     * Plain-data props, including those of elements passed as labels and accessories, are compared
+     * by content, so a new object with the same content counts as unchanged. `false` re-renders every
+     * row whenever the screen re-renders, as plain React does. A `Section` can set it for its rows.
+     * On by default.
+     */
+    rowMemo?: boolean;
 };
-// Resolved: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; }
+// Resolved: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; rowMemo?: boolean | undefined; }
 ```
 
 ## FullScreenCover
@@ -1941,8 +1960,8 @@ Value
 
 ```ts
 /** A row with a label and a trailing value in secondary text. */
-export declare function LabeledContent({ 'aria-label': accessibilityLabel, ...props }: LabeledContentProps): import("react").JSX.Element;
-// Resolved: ({ 'aria-label': accessibilityLabel, ...props }: LabeledContentProps) => Element
+export declare function LabeledContent(props: LabeledContentProps): import("react").JSX.Element;
+// Resolved: (props: LabeledContentProps) => Element
 ```
 
 ## LabeledContentProps
@@ -2197,7 +2216,7 @@ export declare function List<ID extends ListItemID>(props: FormProps & {
 export declare function List(props: FormProps & {
     listStyle?: ListStyle;
 }): ReactElement;
-// Resolved: { <ID extends ListItemID>(props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; } & { listStyle?: ListStyle | undefined; selection: ReadonlySet<ID>; onSelectionChange: (next: Set<ID>) => void; }): ReactElement<unknown, string | JSXElementConstructor<any>>; <ID extends ListItemID>(props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; } & { listStyle?: ListStyle | undefined; selection: ID | null; onSelectionChange: (next: ID | null) => void; }): ReactElement<unknown, string | JSXElementConstructor<any>>; (props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; } & { listStyle?: ListStyle | undefined; }): ReactElement<unknown, string | JSXElementConstructor<any>>; }
+// Resolved: { <ID extends ListItemID>(props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; rowMemo?: boolean | undefined; } & { listStyle?: ListStyle | undefined; selection: ReadonlySet<ID>; onSelectionChange: (next: Set<ID>) => void; }): ReactElement<unknown, string | JSXElementConstructor<any>>; <ID extends ListItemID>(props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; rowMemo?: boolean | undefined; } & { listStyle?: ListStyle | undefined; selection: ID | null; onSelectionChange: (next: ID | null) => void; }): ReactElement<unknown, string | JSXElementConstructor<any>>; (props: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; rowMemo?: boolean | undefined; } & { listStyle?: ListStyle | undefined; }): ReactElement<unknown, string | JSXElementConstructor<any>>; }
 ```
 
 ## ListItemID
@@ -2219,7 +2238,7 @@ Type
 export type ListProps<ID extends ListItemID = ListItemID> = FormProps & {
     listStyle?: ListStyle;
 } & ListSelectionProps<ID>;
-// Resolved: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; } & ({ listStyle?: ListStyle | undefined; } & ListSelectionProps<ID>)
+// Resolved: Omit<HTMLAttributes<HTMLDivElement>, "id"> & { id: string; refreshable?: TaskAction | undefined; scrollDismissesKeyboard?: ScrollDismissesKeyboardMode | undefined; scrollEdgeEffectHidden?: ScrollEdgeEffectHidden | undefined; scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection | undefined; defaultScrollAnchor?: "bottom" | "top" | undefined; maintainVisibleContentPosition?: boolean | undefined; scrollPosition?: Readonly<{ id: string | null; anchor?: ScrollAnchor | undefined; onChange(id: string | null): void; }> | undefined; onScrollGeometryChange?: ((geometry: Readonly<{ contentOffset: number; contentHeight: number; containerHeight: number; distanceToBottom: number; }>) => void) | undefined; searchable?: Searchable | undefined; listSectionSpacing?: number | "compact" | "default" | undefined; scrollContentBackground?: "hidden" | "visible" | undefined; rowMemo?: boolean | undefined; } & ({ listStyle?: ListStyle | undefined; } & ListSelectionProps<ID>)
 ```
 
 ## ListRow
@@ -2234,8 +2253,8 @@ Value
  * as an HStack would (centred, 8 pt apart, a NavigationLink filling the rest);
  * each separate row needs its own ListRow.
  */
-export declare function ListRow({ children, listRowSeparator, listRowInsets, listRowBackground, }: ListRowProps): import("react").JSX.Element;
-// Resolved: ({ children, listRowSeparator, listRowInsets, listRowBackground, }: ListRowProps) => Element
+export declare function ListRow(props: ListRowProps): import("react").JSX.Element;
+// Resolved: (props: ListRowProps) => Element
 ```
 
 ## ListRowProps
@@ -2634,8 +2653,8 @@ Value
  * @example
  * <NavigationLink to="note" params={{ id: note.id }}>{note.title}</NavigationLink>
  */
-export declare function NavigationLink<R extends Routes = RegisteredRoutes>({ to, params, children, swipeActions, contextMenu, symbol, ...props }: NavigationLinkProps<R>): import("react").JSX.Element;
-// Resolved: <R extends Routes = Routes<Record<never, never>>>({ to, params, children, swipeActions, contextMenu, symbol, ...props }: NavigationLinkProps<R>) => Element
+export declare function NavigationLink<R extends Routes = RegisteredRoutes>(props: NavigationLinkProps<R>): import("react").JSX.Element;
+// Resolved: <R extends Routes = Routes<Record<never, never>>>(props: NavigationLinkProps<R>) => Element
 ```
 
 ## NavigationLinkProps
@@ -4067,6 +4086,14 @@ export type ScrollViewProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
     axis?: 'vertical';
     refreshable?: TaskAction;
     defaultScrollAnchor?: 'top' | 'bottom';
+    /**
+     * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+     * - `true`: the target stays put when content above it is inserted, removed or resized.
+     *   Use it for a thread that loads older messages at its very top.
+     * - `false` or unset: the offset stays put, so edits above move what is in view. The
+     *   browser does not keep visible content in place by itself.
+     * A hidden or not yet laid-out target never moves the reader.
+     */
     maintainVisibleContentPosition?: boolean;
     scrollPosition?: ScrollPositionBinding;
     onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void;
@@ -4165,8 +4192,8 @@ Value
 
 ```ts
 /** A group of rows in a `List` or `Form`, with an optional header and footer. */
-export declare function Section({ children, header, footer, className, style }: SectionProps): import("react").JSX.Element;
-// Resolved: ({ children, header, footer, className, style }: SectionProps) => Element
+export declare function Section({ rowMemo, ...props }: SectionProps): import("react").JSX.Element;
+// Resolved: ({ rowMemo, ...props }: SectionProps) => Element
 ```
 
 ## SectionProps
@@ -4181,8 +4208,12 @@ export type SectionProps = {
     header?: ReactNode;
     footer?: ReactNode;
     className?: string;
+    /** `false` re-renders this section's rows whenever the screen re-renders, as plain React
+     * does, instead of keeping rows whose props are equal by content (plain-data props, including
+     * those of elements passed as labels and accessories, compared by content). */
+    rowMemo?: boolean;
 };
-// Resolved: { style?: CSSProperties | undefined; children: ReactNode; header?: ReactNode; footer?: ReactNode; className?: string | undefined; }
+// Resolved: { style?: CSSProperties | undefined; children: ReactNode; header?: ReactNode; footer?: ReactNode; className?: string | undefined; rowMemo?: boolean | undefined; }
 ```
 
 ## SecureField
@@ -5117,8 +5148,8 @@ Value
  * <Toggle label="Show Completed" isOn={showCompleted} onChange={setShowCompleted} />
  * <Toggle label="Date" subtitle="Today" isOn={hasDate} onChange={setHasDate} />
  */
-export declare function Toggle({ isOn, toggleStyle: requestedStyle, style: cssStyle, controlSize, tint, disabled, ...props }: ToggleProps): import("react").JSX.Element;
-// Resolved: ({ isOn, toggleStyle: requestedStyle, style: cssStyle, controlSize, tint, disabled, ...props }: ToggleProps) => Element
+export declare function Toggle(props: ToggleProps): import("react").JSX.Element;
+// Resolved: (props: ToggleProps) => Element
 ```
 
 ## ToggleProps
@@ -9178,12 +9209,6 @@ export declare function useEditMode(): readonly [
 bottom?: number;
 
 // list-form/ListForm.d.ts :: children
-children
-
-// list-form/ListForm.d.ts :: children
-children
-
-// list-form/ListForm.d.ts :: children
 children: ReactNode;
 
 // list-form/ListForm.d.ts :: children
@@ -9204,9 +9229,6 @@ export type Choice = {
     /** The option shows dimmed and can't be chosen. */
     disabled?: boolean;
 };
-
-// list-form/ListForm.d.ts :: className
-className
 
 // list-form/ListForm.d.ts :: className
 className?: string;
@@ -9231,13 +9253,7 @@ deleteDisabled?: boolean;
 disabled?: boolean;
 
 // list-form/ListForm.d.ts :: footer
-footer
-
-// list-form/ListForm.d.ts :: footer
 footer?: ReactNode;
-
-// list-form/ListForm.d.ts :: header
-header
 
 // list-form/ListForm.d.ts :: header
 header?: ReactNode;
@@ -9263,16 +9279,10 @@ leading?: number;
  * as an HStack would (centred, 8 pt apart, a NavigationLink filling the rest);
  * each separate row needs its own ListRow.
  */
-export declare function ListRow({ children, listRowSeparator, listRowInsets, listRowBackground, }: ListRowProps): import("react").JSX.Element;
-
-// list-form/ListForm.d.ts :: listRowBackground
-listRowBackground
+export declare function ListRow(props: ListRowProps): import("react").JSX.Element;
 
 // list-form/ListForm.d.ts :: listRowBackground
 listRowBackground?: string;
-
-// list-form/ListForm.d.ts :: listRowInsets
-listRowInsets
 
 // list-form/ListForm.d.ts :: listRowInsets
 listRowInsets?: number | {
@@ -9304,14 +9314,17 @@ export type ListRowProps = RowActionsProps & {
 };
 
 // list-form/ListForm.d.ts :: listRowSeparator
-listRowSeparator
-
-// list-form/ListForm.d.ts :: listRowSeparator
 listRowSeparator?: 'visible' | 'hidden';
 
 // list-form/ListForm.d.ts :: moveDisabled
 /** No reorder handle in edit mode. Other rows can still move past it. */
 moveDisabled?: boolean;
+
+// list-form/ListForm.d.ts :: props
+...props
+
+// list-form/ListForm.d.ts :: props
+props: ListRowProps
 
 // list-form/ListForm.d.ts :: RowIcon
 /** A Settings-style icon: a white symbol on a rounded colour tile, for a row's leading edge. */
@@ -9324,9 +9337,18 @@ export type RowIconProps = {
     color: SystemColorName | (string & {});
 };
 
+// list-form/ListForm.d.ts :: rowMemo
+/** `false` re-renders this section's rows whenever the screen re-renders, as plain React
+ * does, instead of keeping rows whose props are equal by content (plain-data props, including
+ * those of elements passed as labels and accessories, compared by content). */
+rowMemo?: boolean;
+
+// list-form/ListForm.d.ts :: rowMemo
+rowMemo
+
 // list-form/ListForm.d.ts :: Section
 /** A group of rows in a `List` or `Form`, with an optional header and footer. */
-export declare function Section({ children, header, footer, className, style }: SectionProps): import("react").JSX.Element;
+export declare function Section({ rowMemo, ...props }: SectionProps): import("react").JSX.Element;
 
 // list-form/ListForm.d.ts :: SectionProps
 /** A section's rows and its optional header and footer. */
@@ -9336,14 +9358,15 @@ export type SectionProps = {
     header?: ReactNode;
     footer?: ReactNode;
     className?: string;
+    /** `false` re-renders this section's rows whenever the screen re-renders, as plain React
+     * does, instead of keeping rows whose props are equal by content (plain-data props, including
+     * those of elements passed as labels and accessories, compared by content). */
+    rowMemo?: boolean;
 };
 
 // list-form/ListForm.d.ts :: selectionDisabled
 /** The List selection skips this row. */
 selectionDisabled?: boolean;
-
-// list-form/ListForm.d.ts :: style
-style
 
 // list-form/ListForm.d.ts :: style
 style?: CSSProperties;
@@ -10231,9 +10254,6 @@ readonly tertiarySystemGroupedBackground: '--satin-tertiary-system-grouped-backg
 // public/colors.d.ts :: tint
 readonly tint: '--satin-tint';
 
-// public/controls.d.ts :: accessibilityLabel
-'aria-label': accessibilityLabel
-
 // public/controls.d.ts :: axis
 axis: 'vertical';
 
@@ -10271,9 +10291,6 @@ export type ButtonProps = AriaAttributes & Pick<PressableProps, 'prefetch'> & Ro
 
 // public/controls.d.ts :: buttonStyle
 buttonStyle?: BuiltInButtonStyle | ButtonStyle;
-
-// public/controls.d.ts :: children
-children
 
 // public/controls.d.ts :: children
 children
@@ -10327,20 +10344,11 @@ export type ContentUnavailableViewProps = {
     children?: ReactNode;
 };
 
-// public/controls.d.ts :: contextMenu
-contextMenu
-
-// public/controls.d.ts :: controlSize
-controlSize
-
 // public/controls.d.ts :: controlSize
 controlSize?: ControlSize;
 
 // public/controls.d.ts :: controlSize
 controlSize?: ControlSize;
-
-// public/controls.d.ts :: cssStyle
-style: cssStyle
 
 // public/controls.d.ts :: defaultScrollAnchor
 defaultScrollAnchor?: 'top' | 'bottom';
@@ -10359,9 +10367,6 @@ detail
 
 // public/controls.d.ts :: detail
 detail: ReactNode;
-
-// public/controls.d.ts :: disabled
-disabled
 
 // public/controls.d.ts :: disabled
 disabled
@@ -10423,12 +10428,31 @@ export type FormProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
     scrollEdgeEffectHidden?: ScrollEdgeEffectHidden;
     scrollEdgeEffectStyle?: ScrollEdgeEffectStyleSelection;
     defaultScrollAnchor?: 'top' | 'bottom';
+    /**
+     * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+     * - `true`: the target stays put when content above it is inserted, removed or resized.
+     *   Use it for a thread that loads older messages at its very top.
+     * - `false` or unset: the offset stays put, so edits above move what is in view. The
+     *   browser does not keep visible content in place by itself.
+     * A hidden or not yet laid-out target never moves the reader.
+     */
     maintainVisibleContentPosition?: boolean;
     scrollPosition?: ScrollPositionBinding;
     onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void;
     searchable?: Searchable;
     listSectionSpacing?: 'default' | 'compact' | number;
     scrollContentBackground?: 'hidden' | 'visible';
+    /**
+     * Rows keep their last render while their props are equal by content, so a screen that
+     * rebuilds its rows inline (fresh arrays, objects, elements and closures) on every render does
+     * not re-render them. A row's handlers (`onPress`, `onChange`, `prefetch`, its actions) always
+     * run from the latest render; any other function counts as a change when it is a new one.
+     * Plain-data props, including those of elements passed as labels and accessories, are compared
+     * by content, so a new object with the same content counts as unchanged. `false` re-renders every
+     * row whenever the screen re-renders, as plain React does. A `Section` can set it for its rows.
+     * On by default.
+     */
+    rowMemo?: boolean;
 };
 
 // public/controls.d.ts :: geometry
@@ -10481,9 +10505,6 @@ id: string;
 
 // public/controls.d.ts :: id
 id?: string;
-
-// public/controls.d.ts :: isOn
-isOn
 
 // public/controls.d.ts :: isOn
 isOn: boolean
@@ -10542,7 +10563,7 @@ label?: string;
 
 // public/controls.d.ts :: LabeledContent
 /** A row with a label and a trailing value in secondary text. */
-export declare function LabeledContent({ 'aria-label': accessibilityLabel, ...props }: LabeledContentProps): import("react").JSX.Element;
+export declare function LabeledContent(props: LabeledContentProps): import("react").JSX.Element;
 
 // public/controls.d.ts :: LabeledContentProps
 /** The row's label and the trailing value it shows. */
@@ -10668,6 +10689,14 @@ listStyle?: ListStyle;
 listStyle?: ListStyle;
 
 // public/controls.d.ts :: maintainVisibleContentPosition
+/**
+ * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+ * - `true`: the target stays put when content above it is inserted, removed or resized.
+ *   Use it for a thread that loads older messages at its very top.
+ * - `false` or unset: the offset stays put, so edits above move what is in view. The
+ *   browser does not keep visible content in place by itself.
+ * A hidden or not yet laid-out target never moves the reader.
+ */
 maintainVisibleContentPosition?: boolean;
 
 // public/controls.d.ts :: max
@@ -10711,7 +10740,7 @@ minLines?: number;
  * @example
  * <NavigationLink to="note" params={{ id: note.id }}>{note.title}</NavigationLink>
  */
-export declare function NavigationLink<R extends Routes = RegisteredRoutes>({ to, params, children, swipeActions, contextMenu, symbol, ...props }: NavigationLinkProps<R>): import("react").JSX.Element;
+export declare function NavigationLink<R extends Routes = RegisteredRoutes>(props: NavigationLinkProps<R>): import("react").JSX.Element;
 
 // public/controls.d.ts :: NavigationLinkProps
 /** A destination route and its params (typed against the registered routes), plus the row's
@@ -10828,9 +10857,6 @@ onSubmit?(): void;
 options: readonly Choice[];
 
 // public/controls.d.ts :: params
-params
-
-// public/controls.d.ts :: params
 params: RouteProps<R, K>;
 
 // public/controls.d.ts :: params
@@ -10893,15 +10919,6 @@ prompt?: string;
 prompt?: string;
 
 // public/controls.d.ts :: props
-...props
-
-// public/controls.d.ts :: props
-...props
-
-// public/controls.d.ts :: props
-...props
-
-// public/controls.d.ts :: props
 props: FormProps
 
 // public/controls.d.ts :: props
@@ -10927,6 +10944,15 @@ props: FormProps & {
 props: HorizontalTextFieldProps & RefAttributes<HTMLInputElement>
 
 // public/controls.d.ts :: props
+props: LabeledContentProps
+
+// public/controls.d.ts :: props
+props: NavigationLinkProps<R>
+
+// public/controls.d.ts :: props
+props: ToggleProps
+
+// public/controls.d.ts :: props
 props: VerticalTextFieldProps & RefAttributes<HTMLTextAreaElement>
 
 // public/controls.d.ts :: R
@@ -10937,9 +10963,6 @@ R extends Routes = RegisteredRoutes
 
 // public/controls.d.ts :: refreshable
 refreshable?: TaskAction;
-
-// public/controls.d.ts :: requestedStyle
-toggleStyle: requestedStyle
 
 // public/controls.d.ts :: rest
 ...rest
@@ -10967,6 +10990,19 @@ export type RowLabelProps = {
     children: ReactNode;
     detail: ReactNode;
 };
+
+// public/controls.d.ts :: rowMemo
+/**
+ * Rows keep their last render while their props are equal by content, so a screen that
+ * rebuilds its rows inline (fresh arrays, objects, elements and closures) on every render does
+ * not re-render them. A row's handlers (`onPress`, `onChange`, `prefetch`, its actions) always
+ * run from the latest render; any other function counts as a change when it is a new one.
+ * Plain-data props, including those of elements passed as labels and accessories, are compared
+ * by content, so a new object with the same content counts as unchanged. `false` re-renders every
+ * row whenever the screen re-renders, as plain React does. A `Section` can set it for its rows.
+ * On by default.
+ */
+rowMemo?: boolean;
 
 // public/controls.d.ts :: scrollContentBackground
 scrollContentBackground?: 'hidden' | 'visible';
@@ -11109,15 +11145,9 @@ submitLabel?: SubmitLabel;
  * stays the accessible name; the subtitle is its description. */
 subtitle?: string;
 
-// public/controls.d.ts :: swipeActions
-swipeActions
-
 // public/controls.d.ts :: symbol
 /** System symbol used when no custom icon is supplied. Defaults to tray. */
 symbol?: SymbolName;
-
-// public/controls.d.ts :: symbol
-symbol
 
 // public/controls.d.ts :: symbol
 symbol
@@ -11194,9 +11224,6 @@ ticks?: boolean;
 tint
 
 // public/controls.d.ts :: tint
-tint
-
-// public/controls.d.ts :: tint
 tint?: string;
 
 // public/controls.d.ts :: tint
@@ -11215,9 +11242,6 @@ title: string;
 title?: string;
 
 // public/controls.d.ts :: to
-to
-
-// public/controls.d.ts :: to
 to: K;
 
 // public/controls.d.ts :: to
@@ -11232,7 +11256,7 @@ to: never;
  * <Toggle label="Show Completed" isOn={showCompleted} onChange={setShowCompleted} />
  * <Toggle label="Date" subtitle="Today" isOn={hasDate} onChange={setHasDate} />
  */
-export declare function Toggle({ isOn, toggleStyle: requestedStyle, style: cssStyle, controlSize, tint, disabled, ...props }: ToggleProps): import("react").JSX.Element;
+export declare function Toggle(props: ToggleProps): import("react").JSX.Element;
 
 // public/controls.d.ts :: ToggleProps
 /** Toggle's controlled value, label and control properties. */
@@ -13232,6 +13256,14 @@ id: string
 id: string;
 
 // public/scroll.d.ts :: maintainVisibleContentPosition
+/**
+ * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+ * - `true`: the target stays put when content above it is inserted, removed or resized.
+ *   Use it for a thread that loads older messages at its very top.
+ * - `false` or unset: the offset stays put, so edits above move what is in view. The
+ *   browser does not keep visible content in place by itself.
+ * A hidden or not yet laid-out target never moves the reader.
+ */
 maintainVisibleContentPosition?: boolean;
 
 // public/scroll.d.ts :: maintainVisibleContentPosition
@@ -13306,6 +13338,14 @@ export type ScrollViewProps = Omit<HTMLAttributes<HTMLDivElement>, 'id'> & {
     axis?: 'vertical';
     refreshable?: TaskAction;
     defaultScrollAnchor?: 'top' | 'bottom';
+    /**
+     * Whether content edits above the reader keep the `ScrollTarget` being read in place.
+     * - `true`: the target stays put when content above it is inserted, removed or resized.
+     *   Use it for a thread that loads older messages at its very top.
+     * - `false` or unset: the offset stays put, so edits above move what is in view. The
+     *   browser does not keep visible content in place by itself.
+     * A hidden or not yet laid-out target never moves the reader.
+     */
     maintainVisibleContentPosition?: boolean;
     scrollPosition?: ScrollPositionBinding;
     onScrollGeometryChange?: (geometry: VerticalScrollGeometry) => void;

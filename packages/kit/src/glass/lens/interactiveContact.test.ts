@@ -137,3 +137,41 @@ it('does not loop forever when Reduce Motion turns on mid-release', () => {
   contact.light.sample('dark', 6100)
   expect(contact.needsFrame(6100)).toBe(false)
 })
+
+it('a copy samples the pose a frame ahead (its presentation) without moving the live contact', () => {
+  const drag = (contact: InteractiveContact) => {
+    contact.input({ regionId: 'b', phase: 'pressed', epoch: 0, contact: { x: 20, y: 20 } })
+    for (let step = 1; step <= 6; step++)
+      contact.input({
+        regionId: 'b',
+        phase: 'dragging',
+        epoch: step * 16,
+        contact: { x: 20 + step * 8, y: 20 },
+      })
+  }
+  const F = 1000 / 60
+  const same = (a: Record<string, number>, b: Record<string, number>) => {
+    for (const key of Object.keys(b)) expect(a[key]).toBeCloseTo(b[key]!, 9)
+  }
+  const live = new InteractiveContact(GLASS_CONTACT_PHYSICS.button)
+  const reference = new InteractiveContact(GLASS_CONTACT_PHYSICS.button)
+  drag(live)
+  drag(reference)
+  let ahead = false
+  for (let at = 0; at <= 100; at += F) {
+    // A frame at `at`: the live contact at the frame's own time, then what it shows, the pose at
+    // its presentation one frame later, from a copy.
+    const own = live.pose(at)
+    const shown = live.copy().pose(at + F)
+    // Sampling the copy never moves the live contact.
+    same(own, reference.pose(at))
+    if (Math.abs(shown.x - own.x) > 1e-6) ahead = true
+  }
+  // While the finger moves, the presented pose is a frame ahead of the frame's own.
+  expect(ahead).toBe(true)
+  same(live.pose(100 + F), reference.pose(100 + F))
+  // A release stamped between a frame and its presentation still lands where it happened.
+  live.input({ regionId: 'b', phase: 'releasing', epoch: 110, contact: { x: 68, y: 20 } })
+  reference.input({ regionId: 'b', phase: 'releasing', epoch: 110, contact: { x: 68, y: 20 } })
+  same(live.pose(300), reference.pose(300))
+})

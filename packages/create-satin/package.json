@@ -1,6 +1,6 @@
 {
   "name": "create-satin",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Create a Satin iPhone Home Screen app.",
   "type": "module",
   "license": "MIT",

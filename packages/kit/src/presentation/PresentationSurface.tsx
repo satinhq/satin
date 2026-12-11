@@ -56,6 +56,7 @@ import { presentationSource } from './presentationSource.ts'
 import { SOFTWARE_KEYBOARD_MIN_HEIGHT } from '../keyboard/expectedKeyboard.ts'
 
 import type { PresentationProps } from './Presentation.tsx'
+import { RowMemoContext } from '../list-form/rowMemo.ts'
 
 export type SurfaceProps = PresentationProps & {
   children: ReactNode
@@ -90,7 +91,7 @@ export function Surface({
   onPresentedChange,
   onDismiss,
   title,
-  children,
+  children: content,
   kind,
   dismissDisabled,
   height,
@@ -102,6 +103,8 @@ export function Surface({
   anchor,
   describedBy,
 }: SurfaceProps) {
+  // What a row presents is not a row: its controls render with their parents.
+  const children = <RowMemoContext value={false}>{content}</RowMemoContext>
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const [retained, setRetained] = useState(isPresented)

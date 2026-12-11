@@ -36,6 +36,7 @@ afterEach(() => {
   resetPointerClickSuppression()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 const ROW = { left: 0, top: 0, right: 400, bottom: 52, width: 400, height: 52 } as DOMRect
@@ -64,24 +65,40 @@ function openRow() {
   for (const name of ['setPointerCapture', 'releasePointerCapture'])
     Object.defineProperty(pressable, name, { configurable: true, value: () => {} })
   Object.defineProperty(pressable, 'hasPointerCapture', { configurable: true, value: () => false })
+  // The drag runs on its own clock, one sample every 16 ms: on a loaded host the wall-clock gap
+  // between dispatches could outlast the row's hold timer and turn the drag into a hold.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const origin = performance.now()
+  const at = (event: Event, index: number) =>
+    Object.defineProperty(event, 'timeStamp', { value: origin + index * 16 })
   ;[20, 60, 120, 170].forEach((x, index) =>
     act(() =>
       host.dispatchEvent(
-        Object.assign(
-          new Event(index === 0 ? 'touchstart' : 'touchmove', { bubbles: true, cancelable: true }),
-          { changedTouches: [{ identifier: 1, clientX: x, clientY: 26 }], touches: [{}] },
+        at(
+          Object.assign(
+            new Event(index === 0 ? 'touchstart' : 'touchmove', {
+              bubbles: true,
+              cancelable: true,
+            }),
+            { changedTouches: [{ identifier: 1, clientX: x, clientY: 26 }], touches: [{}] },
+          ),
+          index,
         ),
       ),
     ),
   )
   act(() =>
     host.dispatchEvent(
-      Object.assign(new Event('touchend', { bubbles: true, cancelable: true }), {
-        changedTouches: [{ identifier: 1, clientX: 170, clientY: 26 }],
-        touches: [],
-      }),
+      at(
+        Object.assign(new Event('touchend', { bubbles: true, cancelable: true }), {
+          changedTouches: [{ identifier: 1, clientX: 170, clientY: 26 }],
+          touches: [],
+        }),
+        4,
+      ),
     ),
   )
+  vi.useRealTimers()
   expect(host.dataset.satinSwipeActive).toBe('true')
   return { host, pressable, onPress }
 }

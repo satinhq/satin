@@ -112,6 +112,9 @@ export type ListItemState = Readonly<{
   select(): void
   /** Rows that also declare actions hand them to the item, which owns the row's one gesture host. */
   delegateActions?: (actions: RowActionsDelegation | undefined) => void
+  /** Makes a row's latest actions the ones its callbacks call, before any layout effect of the
+   * commit runs (no update: delegateActions follows). */
+  publishActions?: (actions: RowActionsDelegation) => void
 }>
 
 /** A row's own swipe actions, context menu and disabled state, handed to its list item. */

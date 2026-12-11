@@ -17,11 +17,14 @@ import { sidebarTokens, sidebarCssTokens } from '../settings/tokens.ts'
 import { ReachabilityRoute } from '../reachability/react.tsx'
 import { AdaptiveTabsContext } from '../layout/adaptiveTabsContext.ts'
 import { registerNavigationKeyboard } from './keyboard.ts'
-import { SplitContext } from './splitContext.ts'
+import { slideSidebar, type SidebarReveal } from './sidebarMotion.ts'
+import { useLayoutDirection } from './layoutDirection.ts'
+import { SplitContext, createSplitSelectionStore } from './splitContext.ts'
 import { createSplitNavigationState, reduceSplitNavigation } from './splitState.ts'
 import {
   useCallback,
   useContext,
+  useEffect,
   useState,
   useLayoutEffect,
   useMemo,
@@ -155,6 +158,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   const paneScope = useContext(PaneGestureScopeContext)
   const [scopedGestures] = useState(() => paneScope !== undefined || gestureScopeFlagEnabled())
   const hostRef = useRef<HTMLDivElement>(null)
+  const layoutDirection = useLayoutDirection(hostRef)
   const screenElements = useRef(new Map<string, TransitionScreenElements>())
   const navigationTitleElements = useMemo(() => new Map<string, HTMLElement>(), [])
   const navigationBackButton = useRef<HTMLButtonElement>(null)
@@ -198,11 +202,76 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   const [sidebarHidden, setSidebarHiddenState] = useState(
     () => navigator.restoration?.scene.read(sidebarKey) === true,
   )
+  const split = appliedHorizontal === 'regular'
+  // The sidebar slides out or in (sidebarMotion.ts): the slide runs on the host's style, and
+  // React renders only its start and end.
+  const [sidebarMotion, setSidebarMotion] = useState<'hiding' | 'showing'>()
+  const sidebarSlide = useRef<SidebarReveal | undefined>(undefined)
+  // Set when a slide ends: its last resize is the sidebar's too, not the window's.
+  const sidebarSettling = useRef(false)
+  const endSidebarSlide = useCallback(() => {
+    sidebarSlide.current?.cancel()
+    sidebarSlide.current = undefined
+    sidebarSettling.current = true
+    setSidebarMotion(undefined)
+  }, [])
+  // The slide's value goes in the commit that removes its rules: dropping it first would draw
+  // the rules' fallback (the sidebar shown) for a frame.
+  useLayoutEffect(() => {
+    if (!sidebarMotion) hostRef.current?.style.removeProperty('--satin-sidebar-reveal')
+  }, [sidebarMotion])
+  // Focus inside a sidebar being hidden moves to the detail column's Show Sidebar button.
+  const sidebarFocusMoves = useRef(false)
   const setSidebarHidden = (hidden: boolean) => {
     navigator.restoration?.scene.write(sidebarKey, hidden)
+    const host = hostRef.current
+    const focused = document.activeElement
+    sidebarFocusMoves.current =
+      hidden && !!focused?.closest?.('[data-satin-pane="sidebar"]') && !!host?.contains(focused)
+    const from = sidebarSlide.current?.value() ?? (sidebarHidden ? 0 : 1)
+    const velocity = sidebarSlide.current?.velocity() ?? 0
+    sidebarSlide.current?.cancel()
+    sidebarSlide.current = undefined
+    if (host && split) {
+      const slide = slideSidebar(
+        host,
+        from,
+        hidden ? 0 : 1,
+        () => {
+          if (sidebarSlide.current === slide) endSidebarSlide()
+        },
+        velocity,
+      )
+      sidebarSlide.current = slide
+      setSidebarMotion(hidden ? 'hiding' : 'showing')
+    }
     setSidebarHiddenState(hidden)
   }
-  const split = appliedHorizontal === 'regular'
+  // A sidebar sliding away takes no input: its screen is inert (interactionBlocked) and so is
+  // its chrome, whose buttons sit outside that screen.
+  useLayoutEffect(() => {
+    const chrome = hostRef.current?.querySelector<HTMLElement>(
+      ':scope > [data-satin-navigation-chrome][data-satin-pane="sidebar"]',
+    )
+    if (!chrome) return
+    chrome.inert = sidebarMotion === 'hiding'
+    if (sidebarFocusMoves.current) {
+      sidebarFocusMoves.current = false
+      hostRef.current
+        ?.querySelector<HTMLElement>(
+          ':scope > [data-satin-navigation-chrome][data-satin-pane="detail"] [data-satin-sidebar-toggle]',
+        )
+        ?.focus()
+    }
+    return () => {
+      chrome.inert = false
+    }
+  }, [sidebarMotion])
+  // A layout change (rotation, a narrower window) or unmounting ends a slide at its end.
+  useEffect(() => {
+    if (!split && sidebarSlide.current) endSidebarSlide()
+  }, [split, endSidebarSlide])
+  useEffect(() => () => sidebarSlide.current?.cancel(), [])
   const nativeSourceRef = split ? detailSourceRef : stackSourceRef
   const inputEntry = state.entries.findLast(entry => entry.transition.phase !== 'exiting')
   const activeNavigation = inputEntry
@@ -269,7 +338,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     ? navigator.registry.resolve(selectionEntry.screenId)
     : undefined
   const selectionIdentity = selectionDefinition?.splitSelection
-  const splitSelection = {
+  const nextSplitSelection = {
     claimInitialSelection,
     mode: split ? ('split' as const) : ('stack' as const),
     entry: selectionEntry,
@@ -278,6 +347,13 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
         ? selectionIdentity(selectionEntry?.params)
         : (selectionIdentity ?? selectionEntry?.screenId),
   }
+  // One store for the host's lifetime: links subscribe to their own selected state, so a
+  // navigation re-renders only the links whose selection changed.
+  const [splitSelection] = useState(() => createSplitSelectionStore(nextSplitSelection))
+  // Updated during render: navigation state arrives through useSyncExternalStore, so the host
+  // renders in the sync lane, where a render is not interrupted and replayed.
+  splitSelection.update(nextSplitSelection)
+  useLayoutEffect(() => splitSelection.publish())
 
   // Keep existing layers bound until every controller has resolved. Never infer
   // interactive ownership from an exiting phase; use the store's real descriptor.
@@ -350,11 +426,12 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     const host = hostRef.current
     if (transitionActive && host) cancelLivePressesForOwnedGesture('navigation', host)
   }, [transitionActive])
-  const automaticPushActive =
-    !split &&
-    navigator[navigatorTransitionRuntime]
-      .descriptors()
-      .some(transition => !transition.interactive && transition.operation === 'push')
+  const automaticPushInFlight = navigator[navigatorTransitionRuntime]
+    .descriptors()
+    .some(transition => !transition.interactive && transition.operation === 'push')
+  // Back chrome takes a tap during any automatic push, as native does from the moment it shows
+  // (split detail columns included). Only compact stacks let a new contact take the push over.
+  const automaticPushActive = !split && automaticPushInFlight
 
   // An idle private source owns no content movement, even when a back target exists.
   // A live contact may move it before recognition; content scrollers retain their own offsets.
@@ -454,7 +531,8 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
       const detailBounds =
         split && nativeNavigation ? detailSourceRef.current?.getBoundingClientRect() : undefined
       const geometry = {
-        left: detailBounds?.left ?? bounds.left + sidebarOffset,
+        // Right to left, the sidebar is on the right and the detail column starts at the left.
+        left: detailBounds?.left ?? bounds.left + (layoutDirection === 'rtl' ? 0 : sidebarOffset),
         top: bounds.top,
         width: detailBounds?.width || bounds.width - sidebarOffset,
       }
@@ -494,10 +572,17 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     let boundWidth: number | undefined
     const refreshBindings = () => {
       const width = refreshGeometry()
+      const sidebarResize = !!sidebarSlide.current || sidebarSettling.current
+      sidebarSettling.current = false
       // Height-only resize and the observer's initial notification must not
       // detach a live ScrollTimeline or clear an in-flight page's painted pose.
       if (width === boundWidth) return
       boundWidth = width
+      // A sliding sidebar resizes the detail column every frame: a push or pop already moving
+      // keeps the binding it started with, and only new transitions bind (at the width now).
+      if (sidebarResize)
+        for (const transition of boundTransitionsRef.current)
+          retainedControllersRef.current.add(transition.controller)
       const navigationElements: TransitionNavigationElements = {
         backButtonMask: navigationBackButtonMask.current ?? undefined,
         backButtonVisual: navigationBackButtonVisual.current ?? undefined,
@@ -536,6 +621,12 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
         navigationElements,
       )
       const activeControllers = new Set(nextBindings.map(transition => transition.controller))
+      if (
+        sidebarSlide.current &&
+        boundTransitionsRef.current.length === nextBindings.length &&
+        boundTransitionsRef.current.every(bound => activeControllers.has(bound.controller))
+      )
+        return
       for (const transition of boundTransitionsRef.current) {
         if (
           activeControllers.has(transition.controller) &&
@@ -599,9 +690,11 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     navigator,
     paneEntries,
     sidebarHidden,
+    sidebarMotion,
     sidebarWidth,
     split,
     nativeNavigation,
+    layoutDirection,
   ])
 
   useLayoutEffect(() => {
@@ -710,6 +803,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
         // Readiness gates new scrubs, never destination taps or scrolling.
         // Rear parallax and vertical scrolling have independent owners.
         interactionBlocked={
+          (split && index === 0 && sidebarMotion === 'hiding') ||
           entry.transition.phase === 'exiting' ||
           state.entries.some(
             screen =>
@@ -758,9 +852,11 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
               data-satin-navigator-host="true"
               data-satin-navigation-layout={split ? 'split' : 'stack'}
               data-satin-sidebar-hidden={split && sidebarHidden ? 'true' : undefined}
+              data-satin-sidebar-motion={split ? sidebarMotion : undefined}
+              data-satin-layout-direction={layoutDirection === 'rtl' ? 'rtl' : undefined}
               data-satin-regular-tabs={!registerSheetChrome && tabs.height > 0 ? 'true' : undefined}
               data-satin-source-ready={sourcePending ? 'false' : 'true'}
-              data-satin-automatic-push={automaticPushActive ? 'true' : undefined}
+              data-satin-automatic-push={automaticPushInFlight ? 'true' : undefined}
               data-satin-transition-active={transitionActive ? 'true' : 'false'}
               onLostPointerCapture={pointerHandlers.onLostPointerCapture}
               onPointerCancel={pointerHandlers.onPointerCancel}
@@ -781,9 +877,16 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
               >
                 {state.entries[0] && renderScreen(state.entries[0], 0)}
                 <DetailScrubSource
+                  direction={layoutDirection}
                   enabled={split && nativeNavigation}
                   sourceRef={detailSourceRef}
-                  left={sidebarHidden ? 0 : sidebarWidth}
+                  left={
+                    sidebarMotion
+                      ? `calc(${sidebarWidth}px * var(--satin-sidebar-reveal, ${sidebarHidden ? 0 : 1}))`
+                      : sidebarHidden
+                        ? 0
+                        : sidebarWidth
+                  }
                 >
                   {state.entries.slice(1).map((entry, index) => renderScreen(entry, index + 1))}
                 </DetailScrubSource>

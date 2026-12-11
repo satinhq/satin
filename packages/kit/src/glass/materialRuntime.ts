@@ -141,6 +141,15 @@ export class GlassMaterialRuntime {
       document.visibilityState === 'visible'
     let candidate: ProductionGlassRuntime | undefined
     let promoted = false
+    // A candidate that fails or is disposed after its first frame cannot be promoted, even
+    // though `presented` has already settled. It ends any cross-fade at once.
+    let abandoned = false
+    let abandon = () => {}
+    const fail = (error: unknown) => {
+      abandoned = true
+      abandon()
+      reject(error)
+    }
     let accept!: () => void
     let reject!: (error: unknown) => void
     const presented = new Promise<void>((resolve, fail) => {
@@ -163,7 +172,7 @@ export class GlassMaterialRuntime {
       },
       onPresentationError: (error, rebuilding) => {
         if (promoted) this.options.onPresentationError?.(error, rebuilding)
-        else if (!rebuilding) reject(error)
+        else if (!rebuilding) fail(error)
       },
       onTabActivated: index => (promoted ? this.options.onTabActivated?.(index) : undefined),
       onTabSelected: index => {
@@ -174,7 +183,7 @@ export class GlassMaterialRuntime {
       phase: 'attempt',
       host: this.options.elements.contentHost.dataset.satinScreen,
     })
-    this.cancelRecovery = () => reject(Error('Glass recovery owner disposed'))
+    this.cancelRecovery = () => fail(Error('Glass recovery owner disposed'))
     deadline.start()
     const creation = ProductionGlassRuntime.create(options).then(runtime => {
       candidate = runtime
@@ -186,12 +195,24 @@ export class GlassMaterialRuntime {
       await Promise.all([creation, presented])
       if (!current()) return false
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      if (!current() || !candidate) return false
+      if (!current() || !candidate || abandoned) return false
       // Give the submitted GPU layers one rendering opportunity while CSS is
       // still mounted. The following update retires CSS without an uncovered frame.
+      // The two cross-fade meanwhile (styles.css): the CSS retires once it has faded out.
       document.documentElement.dataset.satinMaterialRecoveryShow = this.token
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      if (!current() || !candidate) {
+      const fade = recoveryFadeMs()
+      if (fade > 0 && current() && !abandoned) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, fade)
+          abandon = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        if (!abandoned) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      }
+      if (!current() || !candidate || abandoned) {
         if (document.documentElement.dataset.satinMaterialRecoveryShow === this.token)
           delete document.documentElement.dataset.satinMaterialRecoveryShow
         return false
@@ -267,4 +288,13 @@ export class GlassMaterialRuntime {
     if (announcer === this.token) delete document.documentElement.dataset.satinGlassRenderer
     deferGlassAppearance(this.token, false)
   }
+}
+
+/** How long the material glass and the fallback material cross-fade, in ms (0 under Reduce
+ * Motion). */
+export const MATERIAL_RECOVERY_FADE_MS = 200
+function recoveryFadeMs() {
+  return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ? 0
+    : MATERIAL_RECOVERY_FADE_MS
 }

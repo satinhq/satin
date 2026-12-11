@@ -1,5 +1,10 @@
 import { NAVIGATION_DIRECTION_LOCK_PX, NAVIGATION_HORIZONTAL_INTENT_PX } from './motionTokens.ts'
-import { createReleaseVelocityTracker, type ReleaseVelocityTracker } from './releaseVelocity.ts'
+import {
+  advanceRest,
+  createReleaseVelocityTracker,
+  type ReleaseVelocityTracker,
+  type RestState,
+} from './releaseVelocity.ts'
 
 export type InteractivePopDirectionLock =
   'claim-horizontal' | 'reject-leftward' | 'reject-vertical' | 'tracking'
@@ -24,6 +29,8 @@ export type InteractivePopGesture = Readonly<{
   pointerId: number
   progress: number
   releaseVelocity: ReleaseVelocityTracker
+  /** How the pointer rested before its latest sample (releaseVelocity.ts). */
+  rest: RestState
   startX: number
   startY: number
   state: 'recognized' | 'tracking'
@@ -56,12 +63,15 @@ export function beginInteractivePopGesture(
   if (existing || !input.isPrimary || input.width <= 0) return existing
   const releaseVelocity = createReleaseVelocityTracker()
   releaseVelocity.record(input.x, input.time)
+  const rest: RestState = {}
+  advanceRest(rest, input.x, input.x, input.time, true)
   return {
     currentX: input.x,
     currentY: input.y,
     pointerId: input.pointerId,
     progress: 0,
     releaseVelocity,
+    rest,
     startX: input.x,
     startY: input.y,
     state: 'tracking',
@@ -72,11 +82,12 @@ export function beginInteractivePopGesture(
 
 export function moveInteractivePopGesture(
   gesture: InteractivePopGesture,
-  input: Readonly<{ pointerId: number; time: number; x: number; y: number }>,
+  input: Readonly<{ pointerId: number; time: number; x: number; y: number; lift?: boolean }>,
 ): InteractivePopMove {
   if (gesture.pointerId !== input.pointerId) {
     return { gesture, recognized: false, resolution: 'foreign-pointer' }
   }
+  advanceRest(gesture.rest, gesture.currentX, input.x, input.time, !input.lift)
 
   const velocityPointsPerSecond = gesture.releaseVelocity.record(input.x, input.time)
 

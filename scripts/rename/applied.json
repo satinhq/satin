@@ -6,7 +6,7 @@
   "repository": "https://github.com/satinhq/satin",
   "createPackage": "create-satin",
   "workspaceScope": "@satinhq",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "packages": {
     "kit": "@satinhq/kit",
     "glass": "@satinhq/glass",

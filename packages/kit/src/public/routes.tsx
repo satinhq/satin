@@ -1,7 +1,7 @@
 import { PickerDestination, pickerRouteId, pickerTitle } from './pickerNavigation.tsx'
 import { ScreenContentContext, ScreenChromeContext } from './screenChrome.tsx'
 import { registerRoutes } from './routeRegistry.ts'
-import { createElement, useContext, useSyncExternalStore, type ComponentType } from 'react'
+import { createElement, useContext, useMemo, useSyncExternalStore, type ComponentType } from 'react'
 import { createScreenRegistry } from '../navigation/registry.ts'
 import { useParams, ScreenContext } from '../navigation/navigationContext.tsx'
 import type {
@@ -27,6 +27,7 @@ import {
 
 const subscribeNever = () => () => {}
 const snapshotZero = () => 0
+const noParams = {}
 
 export {
   param,
@@ -119,7 +120,7 @@ export function defineRoutes<const D extends Record<string, RouteDefinition>>(
   const screens = Object.entries(destinations).map(([id, definition]) => {
     const { component, options, validate } = definition
     const Screen = () => {
-      const params = useParams() ?? {}
+      const params = useParams() ?? noParams
       // A List can be a route's entire body. Optional Screen declarations must not
       // be required for system placement or for finding that route's toolbar.
       const screen = useContext(ScreenContext)
@@ -133,24 +134,29 @@ export function defineRoutes<const D extends Record<string, RouteDefinition>>(
       const scopedHorizontal = useContext(NavigationLayoutContext)
       const runtimeHorizontal = useLayoutClass().horizontal
       const title = typeof options.title === 'function' ? options.title(params) : options.title
-      return (
-        <ScreenContentContext
-          value={{
-            title,
-            horizontalSizeClass: scopedHorizontal ?? runtimeHorizontal,
-            bottomToolbar: slots?.bottom ?? undefined,
-            trailingToolbar: slots?.trailing ?? undefined,
-            titleDisplay: options.titleDisplay ?? 'inline',
-            backButton: options.backButton,
-            toolbarVisibility: options.toolbarVisibility,
-            toolbarMinimizationBehavior: options.toolbarMinimizationBehavior,
-            toolbarMinimizationRestoration: options.toolbarMinimizationRestoration,
-            toolbarMinimizationSafeAreaAdjustment: options.toolbarMinimizationSafeAreaAdjustment,
-          }}
-        >
-          {createElement(component, params)}
-        </ScreenContentContext>
+      const horizontalSizeClass = scopedHorizontal ?? runtimeHorizontal
+      const bottomToolbar = slots?.bottom ?? undefined
+      const trailingToolbar = slots?.trailing ?? undefined
+      const content = useMemo(
+        () => ({
+          title,
+          horizontalSizeClass,
+          bottomToolbar,
+          trailingToolbar,
+          titleDisplay: options.titleDisplay ?? 'inline',
+          backButton: options.backButton,
+          toolbarVisibility: options.toolbarVisibility,
+          toolbarMinimizationBehavior: options.toolbarMinimizationBehavior,
+          toolbarMinimizationRestoration: options.toolbarMinimizationRestoration,
+          toolbarMinimizationSafeAreaAdjustment: options.toolbarMinimizationSafeAreaAdjustment,
+        }),
+        [title, horizontalSizeClass, bottomToolbar, trailingToolbar],
       )
+      // This wrapper re-renders with every navigation state change (several per push). The
+      // route's own component renders from its params, its state and the contexts it reads, so
+      // keep its element: re-creating it would re-render the whole screen on every change.
+      const body = useMemo(() => createElement(component, params), [params])
+      return <ScreenContentContext value={content}>{body}</ScreenContentContext>
     }
     return {
       id,

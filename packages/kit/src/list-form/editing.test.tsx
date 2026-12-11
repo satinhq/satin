@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { act, useState } from 'react'
+import { act, Profiler, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Button, EditButton, List } from '../public/controls.tsx'
 import { EditModeScope, ForEach } from './editing.tsx'
 import { moving, removing } from './offsets.ts'
-import { Section } from './ListForm.tsx'
+import { Row, Section } from './ListForm.tsx'
 import { NavigationPaneContext } from '../navigation/navigationContext.tsx'
 
 let root: Root | undefined
@@ -76,6 +76,173 @@ it('gives ForEach rows swipe-to-delete that reports the row offset, using source
   ).not.toBeNull()
   await act(async () => remove!.click())
   expect(onDelete).toHaveBeenCalledWith([1])
+})
+
+it('keeps equal delegated row actions without re-rendering the item, calling the latest closure', () => {
+  const pressed: number[] = []
+  let commits = 0
+  // Written the obvious way: fresh arrays and closures on every render.
+  const list = (version: number) => (
+    <Profiler id="notes" onRender={() => commits++}>
+      <EditModeScope>
+        <List id="notes">
+          <Section>
+            <ForEach data={notes} onDelete={() => {}}>
+              {note => (
+                <Row
+                  label={note.title}
+                  swipeActions={[
+                    {
+                      edge: 'leading',
+                      actions: [{ id: 'pin', label: 'Pin', onPress: () => pressed.push(version) }],
+                    },
+                  ]}
+                />
+              )}
+            </ForEach>
+          </Section>
+        </List>
+      </EditModeScope>
+    </Profiler>
+  )
+  render(list(1))
+  commits = 0
+  act(() => root!.render(list(2)))
+  // One commit for the app's render; equal actions hand over nothing that renders again.
+  expect(commits).toBe(1)
+  const pin = [...rows()[0]!.querySelectorAll<HTMLButtonElement>('[data-satin-action-access] button')].find(
+    button => button.textContent === 'Pin',
+  )!
+  act(() => pin.click())
+  expect(pressed).toEqual([2])
+})
+
+it('hands over row actions whose element or cyclic values cannot be compared by content', () => {
+  let commits = 0
+  const cycle: Record<string, unknown> = { name: 'cycle' }
+  cycle.self = cycle
+  const pressed: number[] = []
+  const list = (version: number) => (
+    <Profiler id="notes" onRender={() => commits++}>
+      <EditModeScope>
+        <List id="notes">
+          <Section>
+            <ForEach data={notes.slice(0, 1)} onDelete={() => {}}>
+              {note => (
+                <Row
+                  label={note.title}
+                  swipeActions={[
+                    {
+                      edge: 'leading',
+                      actions: [
+                        // An element created inline is a new value on every render.
+                        {
+                          id: 'pin',
+                          label: 'Pin',
+                          icon: <b>{version}</b>,
+                          onPress: () => pressed.push(version),
+                        },
+                        // A cyclic value cannot be keyed: the hand-over re-renders as before.
+                        { id: 'tag', label: 'Tag', data: cycle } as never,
+                      ],
+                    },
+                  ]}
+                />
+              )}
+            </ForEach>
+          </Section>
+        </List>
+      </EditModeScope>
+    </Profiler>
+  )
+  render(list(1))
+  commits = 0
+  expect(() => act(() => root!.render(list(2)))).not.toThrow()
+  // The app's render, then the item's re-render with the new hand-over.
+  expect(commits).toBe(2)
+  expect(rows()[0]!.querySelector('[data-satin-swipe-action] b')?.textContent).toBe('2')
+  const pin = [...rows()[0]!.querySelectorAll<HTMLButtonElement>('[data-satin-action-access] button')].find(
+    button => button.textContent === 'Pin',
+  )!
+  act(() => pin.click())
+  expect(pressed).toEqual([2])
+})
+
+it('routes an action object used on both edges to the latest closure', () => {
+  const pressed: string[] = []
+  const list = (version: number) => {
+    // One action object shared by both edges and the context menu.
+    const flag = { id: 'flag', label: 'Flag', onPress: () => pressed.push(`flag ${version}`) }
+    return (
+      <EditModeScope>
+        <List id="notes">
+          <Section>
+            <ForEach data={notes.slice(0, 1)} onDelete={() => {}}>
+              {note => (
+                <Row
+                  label={note.title}
+                  swipeActions={[
+                    { edge: 'leading', actions: [flag] },
+                    { edge: 'trailing', actions: [flag] },
+                  ]}
+                />
+              )}
+            </ForEach>
+          </Section>
+        </List>
+      </EditModeScope>
+    )
+  }
+  render(list(1))
+  act(() => root!.render(list(2)))
+  for (const button of rows()[0]!.querySelectorAll<HTMLButtonElement>(
+    '[data-satin-action-access] button',
+  )) {
+    if (button.textContent === 'Flag') act(() => button.click())
+  }
+  expect(pressed).toEqual(['flag 2', 'flag 2'])
+})
+
+it('hands over deeply shared action data without walking every path', () => {
+  // Each level holds the next one twice: about a million paths to a leaf at 20 levels.
+  let submenu: unknown[] = [{ id: 'leaf', label: 'Leaf', onPress() {} }]
+  for (let level = 0; level < 20; level++)
+    submenu = [
+      { id: `a${level}`, label: 'A', submenu },
+      { id: `b${level}`, label: 'B', submenu },
+    ]
+  const pressed: number[] = []
+  const list = (version: number) => (
+    <EditModeScope>
+      <List id="notes">
+        <Section>
+          <ForEach data={notes.slice(0, 1)} onDelete={() => {}}>
+            {note => (
+              <Row
+                label={note.title}
+                swipeActions={[
+                  {
+                    edge: 'leading',
+                    actions: [{ id: 'pin', label: 'Pin', onPress: () => pressed.push(version) }],
+                  },
+                ]}
+                contextMenu={submenu as never}
+              />
+            )}
+          </ForEach>
+        </Section>
+      </List>
+    </EditModeScope>
+  )
+  const started = performance.now()
+  render(list(1))
+  act(() => root!.render(list(2)))
+  expect(performance.now() - started).toBeLessThan(2000)
+  const pin = [...rows()[0]!.querySelectorAll<HTMLButtonElement>('[data-satin-action-access] button')].find(
+    button => button.textContent === 'Pin',
+  )!
+  act(() => pin.click())
+  expect(pressed).toEqual([2])
 })
 
 it('edits a Set selection with EditButton: circles appear and row taps toggle', () => {

@@ -1,6 +1,6 @@
 import { resetSwipeFace, showSwipeFace, swipeGeometryAnimations } from './swipeFace.ts'
 import { swipeContactResponse } from './swipeSpring.ts'
-import { swipeRowLayout } from './swipeRowLayout.ts'
+import { trackSwipeTray } from './swipeTrayLayout.ts'
 import { markRowSwipeRemoval } from '../list-form/rowMotion.ts'
 import { cancelOnNativeScroll } from '../scroll/nativeScroll.ts'
 import { SymbolImage } from '../symbols/Symbol.tsx'
@@ -15,13 +15,13 @@ import {
   swipeContentTrack,
   swipeOpenWidth,
   swipeWidths,
-  updateRowCorners,
 } from './rowScrub.ts'
 import { createFullSwipeContact, type FullSwipeContact } from './fullSwipeContact.ts'
 import { CONTEXT_HOLD_MS, CONTEXT_STILL_MS } from './contextMotion.ts'
 import { contextPreviewSource } from './preview.ts'
 import { listenForRowTouches } from './rowTouchDelegate.ts'
 import { armRowSourceNearViewport } from './rowSourceArming.ts'
+import { parkScrollSource } from './scrollSourceParking.ts'
 import { useMenuPresenter } from '../glass/menuPresenter.tsx'
 import { advanceCommittedSwipe, settleSwipe } from './motion.ts'
 import { withAnimation } from '../motion/matchedGeometry.tsx'
@@ -29,6 +29,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -37,6 +38,14 @@ import {
 } from 'react'
 import { ListItemContext, type RowActionsDelegation } from '../list-form/editing.tsx'
 import {
+  ROW_ACTIONS,
+  readPath,
+  routedToLatest,
+  useWarnOnce,
+  rowPropsEqual,
+  rowWalk,
+} from '../list-form/rowMemo.ts'
+import {
   reduceGestureArena,
   type GestureArenaSession,
   type NormalizedPointerSample,
@@ -44,6 +53,7 @@ import {
 import { cancelPointerPressForOwnedGesture } from '../press/gestureArbitration.ts'
 import { beforePressLift } from '../press/session/registry.ts'
 import { armPointerClickSuppression } from '../press/activation.ts'
+import { flushSync } from 'react-dom'
 import { Pressable } from '../press/Pressable.tsx'
 import { createRowArena, rowBlocksNativeBack, rowCanPop } from './recognizers.ts'
 import {
@@ -147,15 +157,15 @@ function RowActionsEngine({
     [performedEdge, swipeActions],
   )
   const definition = contextMenu ? contextDefinition(contextMenu) : undefined
-  const presenter = useMenuPresenter({
-    label: 'Actions',
-    actions: definition?.actions ?? [],
-    disabled,
-    preview: definition?.preview,
-  })
-  const presenterRef = useRef(presenter)
-  presenterRef.current = presenter
-  const open = presenter.open
+  // A closed context menu costs a row nothing: its presenter mounts when a hold prepares the
+  // menu, or a keyboard, pointer or assistive request shows it, and unmounts once the menu has
+  // closed. Requests made before it has mounted run as it mounts.
+  const [menuArmed, setMenuArmed] = useState(false)
+  const [open, setOpen] = useState(false)
+  const queuedMenuCalls = useRef<QueuedMenuCall[]>([])
+  const [idlePresenter] = useState(() => idleRowMenuPresenter(queuedMenuCalls, setMenuArmed))
+  const presenterRef = useRef<RowMenuPresenter>(idlePresenter)
+  const disarmMenu = useCallback(() => setMenuArmed(false), [])
   useLayoutEffect(() => {
     if (!open) finishLift()
   }, [open, finishLift])
@@ -165,52 +175,27 @@ function RowActionsEngine({
     props.current = { swipeActions, drawnSwipeActions, contextMenu, disabled }
     live.current.open = open
   }, [swipeActions, drawnSwipeActions, contextMenu, disabled, open])
+  // Context-only rows have no swipe labels or scroll source to size. Reading
+  // every message here interleaves layout flushes with the preceding row's
+  // writes, and observing each bubble repeats that work as its text grows.
+  // Rows with swipe actions are sized by one shared observer (swipeTrayLayout.ts): an equal
+  // set of actions with a new identity costs nothing.
+  const hasSwipeActions =
+    swipeEdge(drawnSwipeActions, 'leading').actions.length > 0 ||
+    swipeEdge(drawnSwipeActions, 'trailing').actions.length > 0
+  const trayLayout = useRef<ReturnType<typeof trackSwipeTray>>(undefined)
   useLayoutEffect(() => {
-    // Context-only rows have no swipe labels or scroll source to size. Reading
-    // every message here interleaves layout flushes with the preceding row's
-    // writes, and observing each bubble repeats that work as its text grows.
-    if (
-      !swipeEdge(drawnSwipeActions, 'leading').actions.length &&
-      !swipeEdge(drawnSwipeActions, 'trailing').actions.length
-    )
-      return
     const element = host.current
     const content = body.current
-    if (!element || !content) return
-    const layout = () => {
-      const bounds = content.getBoundingClientRect()
-      updateRowCorners(content, bounds.width, bounds.height, drawnSwipeActions)
-      // Single-line native List rows put the label inside the capsule. Taller
-      // rows retain the measured icon capsule with its caption below.
-      const { inline, capsuleHeight, minimumButtonWidth } = swipeRowLayout(bounds.height)
-      element.dataset.satinSwipeLabelLayout = inline ? 'inline' : 'below'
-      element.querySelectorAll<HTMLElement>('[data-satin-swipe-tray]').forEach(tray => {
-        tray.style.setProperty('--satin-swipe-capsule-height', `${capsuleHeight}px`)
-        let width = minimumButtonWidth
-        if (inline) {
-          tray.querySelectorAll<HTMLElement>('[data-satin-swipe-label]').forEach(label => {
-            const parts = [...label.children] as HTMLElement[]
-            // Layout widths exclude the reveal/full-swipe transform. A parent
-            // rerender while an action is scaled must not shrink its next target.
-            const ink = parts.reduce(
-              (sum, part) => sum + (Number.parseFloat(getComputedStyle(part).width) || 0),
-              0,
-            )
-            // iPad stock List, swipe-parity r17 static UIKit calibration:
-            // inline content uses a 4pt gap and about 15pt capsule insets.
-            const gap = Number.parseFloat(getComputedStyle(label).columnGap) || 0
-            width = Math.max(width, Math.ceil(ink + Math.max(0, parts.length - 1) * gap + 30))
-          })
-        }
-        tray.style.setProperty('--satin-swipe-button-width', `${width}px`)
-      })
+    if (!hasSwipeActions || !element || !content) return
+    const tray = trackSwipeTray(element, content, () => props.current.drawnSwipeActions)
+    trayLayout.current = tray
+    return () => {
+      tray.dispose()
+      trayLayout.current = undefined
     }
-    layout()
-    const observer = new ResizeObserver(layout)
-    observer.observe(content)
-    element.querySelectorAll('[data-satin-swipe-label] > *').forEach(part => observer.observe(part))
-    return () => observer.disconnect()
-  }, [drawnSwipeActions])
+  }, [hasSwipeActions])
+  useLayoutEffect(() => trayLayout.current?.sync())
   const performing = useRef(false)
   // While a row moves (a swipe contact, then its settle) glass defers backdrop captures, as it
   // does while a list scrolls (glass/webgpu/production.ts). A capture reads the layout and pixels
@@ -886,6 +871,9 @@ function RowActionsEngine({
           if (!session || session.status !== 'active' || props.current.disabled) return
           const source = contextPreviewSource(element, target)
           liftTarget.current = source
+          // A timer callback is outside React's render and commit: mount the presenter now, so
+          // the preparation runs in this task with its touch clock.
+          if (presenterRef.current === idlePresenter) flushSync(() => setMenuArmed(true))
           presenterRef.current.prepare(
             { kind: 'context', element: source },
             pointerId,
@@ -1047,8 +1035,10 @@ function RowActionsEngine({
         const wasDormant = element.dataset.satinRowSource === 'dormant'
         if (wasDormant) delete element.dataset.satinRowSource
         if (!stopArming) stopArming = armRowSourceNearViewport(element)
-        if (scrollSource.current && scrollSource.current.clientWidth > 0)
-          scrollSource.current.scrollLeft = scrollSource.current.clientWidth * 2
+        // A row the arming left dormant has no live source to park (rowSourceArming.ts arms the
+        // near ones and rests their sources itself).
+        if (scrollSource.current && element.dataset.satinRowSource !== 'dormant')
+          parkScrollSource(scrollSource.current)
       }
     }
     applyCompositorPolicy()
@@ -1115,7 +1105,17 @@ function RowActionsEngine({
       stopListeningForTouches()
       if (openRows.get(element.ownerDocument) === close) openRows.delete(element.ownerDocument)
     }
-  }, [claim, close, dismissSwipe, show, perform, finishLift, startMoving, settleMoving])
+  }, [
+    claim,
+    close,
+    dismissSwipe,
+    show,
+    perform,
+    finishLift,
+    startMoving,
+    settleMoving,
+    idlePresenter,
+  ])
   const select = (action: SwipeActionItem) => perform(action)
   const swipes =
     !!swipeEdge(drawnSwipeActions, 'leading').actions.length ||
@@ -1241,9 +1241,100 @@ function RowActionsEngine({
           </Pressable>
         ))}
       </div>
-      {presenter.presentation}
+      {definition && menuArmed && (
+        <RowMenu
+          actions={definition.actions}
+          disabled={disabled}
+          preview={definition.preview}
+          presenterRef={presenterRef}
+          idle={idlePresenter}
+          queued={queuedMenuCalls}
+          onOpenChange={setOpen}
+          onIdle={disarmMenu}
+        />
+      )}
     </div>
   )
+}
+
+type RowMenuPresenter = Pick<
+  ReturnType<typeof useMenuPresenter>,
+  'open' | 'close' | 'ownsContact' | 'prepare' | 'show' | 'cancelPreparation'
+>
+type QueuedMenuCall = { kind: 'prepare' | 'show'; run: (presenter: RowMenuPresenter) => void }
+
+/** Stands in for a row's menu presenter until it mounts: it is closed and owns no contact, and
+ * it queues a preparation or a show and asks the row to mount the presenter. */
+function idleRowMenuPresenter(
+  queued: { current: QueuedMenuCall[] },
+  arm: (armed: boolean) => void,
+): RowMenuPresenter {
+  // Safe from any phase, an effect included: the queued call runs as the presenter mounts. The
+  // hold's timer mounts the presenter synchronously itself before it prepares (RowActionsEngine).
+  const defer = (call: QueuedMenuCall) => {
+    queued.current.push(call)
+    arm(true)
+  }
+  return {
+    open: false,
+    close() {
+      queued.current = []
+    },
+    ownsContact: () => false,
+    prepare: (...args) => defer({ kind: 'prepare', run: presenter => presenter.prepare(...args) }),
+    show: (...args) => defer({ kind: 'show', run: presenter => presenter.show(...args) }),
+    cancelPreparation() {
+      queued.current = queued.current.filter(call => call.kind !== 'prepare')
+    },
+  }
+}
+
+/** A row's context menu presenter, mounted once the row is first touched or asked to show it. */
+function RowMenu({
+  actions,
+  disabled,
+  preview,
+  presenterRef,
+  idle,
+  queued,
+  onOpenChange,
+  onIdle,
+}: {
+  actions: readonly import('./types.ts').Action[]
+  disabled: boolean
+  preview?: ReactNode
+  presenterRef: { current: RowMenuPresenter }
+  idle: RowMenuPresenter
+  queued: { current: QueuedMenuCall[] }
+  onOpenChange: (open: boolean) => void
+  onIdle: () => void
+}) {
+  const presenter = useMenuPresenter({ label: 'Actions', actions, disabled, preview })
+  presenterRef.current = presenter
+  useLayoutEffect(() => onOpenChange(presenter.open), [presenter.open, onOpenChange])
+  // Once the menu it showed (or prepared) has gone, including its close motion, unmount.
+  const idleNow = !presenter.open && presenter.presentation === null
+  const presented = useRef(false)
+  useLayoutEffect(() => {
+    if (!idleNow) presented.current = true
+    else if (presented.current && !queued.current.length) onIdle()
+  }, [idleNow, onIdle, queued])
+  // Every commit: the latest presenter answers the row, and requests made before it mounted run.
+  useLayoutEffect(() => {
+    presenterRef.current = presenter
+    const calls = queued.current
+    if (!calls.length) return
+    queued.current = []
+    for (const call of calls) call.run(presenter)
+  })
+  useLayoutEffect(
+    () => () => {
+      presenterRef.current = idle
+      onOpenChange(false)
+    },
+    [presenterRef, idle, onOpenChange],
+  )
+  return presenter.presentation
 }
 /**
  * A row's swipe actions and context menu. Inside an editable `List` item, the item owns the row's
@@ -1254,7 +1345,13 @@ function RowActionsEngine({
 export function RowActions(props: RowActionsEngineProps) {
   const item = useContext(ListItemContext)
   if (item?.delegateActions && !props.content)
-    return <DelegatedRowActions {...props} delegate={item.delegateActions} />
+    return (
+      <DelegatedRowActions
+        {...props}
+        delegate={item.delegateActions}
+        publish={item.publishActions}
+      />
+    )
   return (
     <RowActionsEngine {...props} swipeActions={item?.editing ? undefined : props.swipeActions} />
   )
@@ -1266,8 +1363,16 @@ function DelegatedRowActions({
   contextMenu,
   disabled,
   delegate,
-}: RowActionsEngineProps & { delegate: (actions: RowActionsDelegation | undefined) => void }) {
-  // Every render: the item keeps the latest callbacks and re-renders only when the actions change.
+  publish,
+}: RowActionsEngineProps & {
+  delegate: (actions: RowActionsDelegation | undefined) => void
+  publish?: (actions: RowActionsDelegation) => void
+}) {
+  // The latest callbacks first, before any layout effect of the commit (a descendant may activate
+  // the row from one); then the hand-over, which re-renders the item only when the actions change.
+  useInsertionEffect(() => {
+    publish?.({ swipeActions, contextMenu, disabled })
+  })
   useLayoutEffect(() => {
     delegate({ swipeActions, contextMenu, disabled })
   })
@@ -1293,13 +1398,46 @@ export function ListItemActions({
   controller?: RowActionsController
 }) {
   const item = useContext(ListItemContext)
-  const [delegated, setDelegated] = useState<RowActionsDelegation>()
-  // A row hands over its actions after each of its own renders. Only this host re-renders: its
-  // children element is unchanged, so the row does not, and the hand-over cannot loop.
-  const delegateActions = useCallback((next: RowActionsDelegation | undefined) => {
-    setDelegated(next)
+  const latest = useRef<RowActionsDelegation | undefined>(undefined)
+  type Delegation = { raw: RowActionsDelegation; value: RowActionsDelegation; routed: boolean }
+  const [delegation, setDelegation] = useState<Delegation>()
+  const current = useRef<Delegation | undefined>(undefined)
+  const warn = useWarnOnce()
+  const publishActions = useCallback((next: RowActionsDelegation) => {
+    latest.current = next
   }, [])
-  const scope = useMemo(() => (item ? { ...item, delegateActions } : null), [item, delegateActions])
+  // A row hands over its actions after each of its own renders (a layout effect). Only this host
+  // re-renders, and only when their content changed (rowMemo.ts: the rules rows use): a row written
+  // with fresh arrays and closures on every render hands over equal actions, whose `onPress`
+  // callbacks reach the latest closures through `latest`.
+  const delegateActions = useCallback(
+    (next: RowActionsDelegation | undefined) => {
+      latest.current = next
+      const previous = current.current
+      if (next === undefined) {
+        current.current = undefined
+        if (previous) setDelegation(undefined)
+        return
+      }
+      const walk = rowWalk(ROW_ACTIONS)
+      // A hand-over too large to route is never kept: its callbacks would go stale.
+      if (previous?.routed && rowPropsEqual(previous.raw, next, walk)) return
+      const routed = routedToLatest(next, ROW_ACTIONS, path => readPath(latest.current, path))
+      const reason = walk.reason ?? (routed === undefined ? 'bounds' : undefined)
+      if (import.meta.env.DEV && reason)
+        warn(
+          `Satin: a row's swipe actions or context menu could not be compared (${reason === 'cycle' ? 'they contain a cycle' : 'they are too large'}), so its list item re-renders whenever the row does.`,
+        )
+      current.current = { raw: next, value: routed ?? next, routed: routed !== undefined }
+      setDelegation(current.current)
+    },
+    [warn],
+  )
+  const delegated = delegation?.value
+  const scope = useMemo(
+    () => (item ? { ...item, delegateActions, publishActions } : null),
+    [item, delegateActions, publishActions],
+  )
   const declared = delegated?.swipeActions ?? swipeActions
   const swipe = deleteAction ? withTrailingAction(declared, deleteAction) : declared
   return (

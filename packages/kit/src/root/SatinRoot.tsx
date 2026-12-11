@@ -82,7 +82,10 @@ import {
 } from '../press/tokens.ts'
 import { flushSafeAreaMetrics, useSafeAreaLayoutMetrics } from '../safe-area/useSafeAreaMetrics.ts'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
-import { bottomToolbarGeometry } from '../navigation/bottomToolbarGeometry.ts'
+import {
+  bottomToolbarGeometry,
+  compactPhoneChrome as isCompactPhoneChrome,
+} from '../navigation/bottomToolbarGeometry.ts'
 import {
   SETTINGS_BACK_BUTTON_INLINE_INSET_PX,
   SETTINGS_BACK_BUTTON_SIZE_PX,
@@ -567,8 +570,13 @@ export function SatinRoot({
     [metrics, nextLayout, justUpdated, launch, registerUnsavedChanges],
   )
   const phone = readDeviceIdiom() === 'phone'
+  // The tab bar keeps its own orientation rule (glass/TabBar.tsx), and these tokens with it.
   const compactPhoneChrome = phone && metrics.layoutViewport.width > metrics.layoutViewport.height
-  const bottomToolbar = bottomToolbarGeometry(phone, compactPhoneChrome, metrics.insets.bottom)
+  const bottomToolbar = bottomToolbarGeometry(
+    phone,
+    isCompactPhoneChrome(phone, metrics.layoutViewport, nextLayout.layoutClass.vertical),
+    metrics.insets.bottom,
+  )
   const displayCornerRadius = useDisplayCornerRadius()
   const geometryStyles: GeometryStyles = {
     ...style,

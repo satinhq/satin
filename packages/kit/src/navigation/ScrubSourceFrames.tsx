@@ -67,11 +67,15 @@ export function DetailScrubSource({
   enabled,
   sourceRef,
   left,
+  direction = 'ltr',
   children,
 }: {
   enabled: boolean
   sourceRef: RefObject<HTMLDivElement | null>
-  left: number
+  /** The detail column's leading edge: a length, or a CSS expression while the sidebar slides. */
+  left: number | string
+  /** The page's writing direction: right to left, the leading edge is the right one. */
+  direction?: 'ltr' | 'rtl'
   children: ReactNode
 }) {
   return (
@@ -82,8 +86,10 @@ export function DetailScrubSource({
         enabled
           ? {
               position: 'absolute',
-              left,
-              right: 0,
+              // The scrub scroller always scrolls left to right (its offsets drive the page);
+              // only its place follows the page's direction, and its content keeps that direction.
+              direction: 'ltr',
+              ...(direction === 'rtl' ? { left: 0, right: left } : { left, right: 0 }),
               // Floating regular-width tabs reserve content inset, not pane space.
               top: 0,
               bottom: 0,
@@ -108,6 +114,7 @@ export function DetailScrubSource({
                   height: '100%',
                   left: 0,
                   top: 0,
+                  direction,
                 }
               : contents
           }

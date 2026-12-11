@@ -127,6 +127,7 @@ afterEach(() => {
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 function row(label: string) {
   return [...host.querySelectorAll<HTMLElement>('[data-satin-section-item]')].find(
@@ -312,6 +313,9 @@ it('clips full-swipe removal paint with the neighbour spring without fading it',
       width: 400,
       height: 52,
     }) as DOMRect
+  // The drag runs on its own clock: explicit sample times, and the row's hold timer faked so a
+  // wall-clock stall between dispatches cannot turn the drag into a hold.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   let sampleTime = performance.now()
   for (const [type, x] of [
     ['touchstart', 390],
@@ -320,6 +324,8 @@ it('clips full-swipe removal paint with the neighbour spring without fading it',
     ['touchend', 10],
   ] as const) {
     sampleTime += 50
+    // The release (and the exit it starts) runs on real timers; only the drag is held.
+    if (type === 'touchend') vi.useRealTimers()
     await act(() =>
       actions.dispatchEvent(
         Object.defineProperty(

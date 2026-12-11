@@ -1,4 +1,8 @@
 import { DESTINATION_IMAGE_BUDGET_MS, registerImageCapture } from '../image/resource.ts'
+import {
+  NAVIGATION_RESTED_MIN_MS,
+  NAVIGATION_TOUCH_SAMPLE_MS,
+} from './releaseVelocity.ts'
 import rapidRelease from './rapidRelease.fixture.json'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -12,6 +16,11 @@ import {
   NAVIGATION_VELOCITY_THRESHOLD_PX_PER_SECOND,
   NATIVE_SCRUB_REARM_COMMIT_MS,
   createAnimatedTransitionController,
+  PUSHED_AWAY_TITLE_ATTRIBUTE,
+  RELEASE_SETTLE_DELAY_MS,
+  RELEASE_DELIVERY_S,
+  RELEASE_CARRY_SPEED_PX_PER_SECOND,
+  RELEASE_SETTLE_SPEED_PX_PER_SECOND,
   furtherAlong,
   nativeScrubSourceLiveAt,
   rearmNativeScrubSource,
@@ -726,6 +735,100 @@ it.each(['push', 'replace'] as const)(
   },
 )
 
+it('takes the covered page\'s large title away as a push plays, and gives it back once the push ends', async () => {
+  vi.stubGlobal('window', {
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: vi.fn(),
+  })
+  vi.stubGlobal('document', {})
+  const plays: Array<ReturnType<typeof vi.fn>> = []
+  const animatedElement = () => {
+    const element = fakeElement()
+    element.animate = vi.fn(() => {
+      const play = vi.fn()
+      plays.push(play)
+      return {
+        cancel: vi.fn(),
+        currentTime: null,
+        startTime: null,
+        onfinish: null,
+        pause: vi.fn(),
+        play,
+        ready: Promise.resolve(),
+        effect: { target: element },
+      } as unknown as Animation
+    })
+    return element
+  }
+  const titled = (direction: 'push' | 'pop') => {
+    plays.length = 0
+    const attributes = new Set<string>()
+    const title = {
+      setAttribute: (name: string) => attributes.add(name),
+      removeAttribute: (name: string) => attributes.delete(name),
+    }
+    const controller = createAnimatedTransitionController(
+      { cancel: vi.fn(), finish: vi.fn() },
+      { interactive: false, operation: direction },
+    )
+    const primary = animatedElement()
+    const secondary = animatedElement()
+    // A stationary large title (non-scrolling page), after a title of a stack nested in the
+    // page's content, which belongs to that stack's own screen container.
+    const nestedAttributes = new Set<string>()
+    const nested = {
+      closest: () => ({ nested: true }),
+      setAttribute: (name: string) => nestedAttributes.add(name),
+      removeAttribute: (name: string) => nestedAttributes.delete(name),
+    }
+    const own = { ...title, closest: () => secondary }
+    secondary.querySelectorAll = ((selector: string) =>
+      selector.includes('data-satin-screen-title') ? [nested, own] : []) as unknown as HTMLElement['querySelectorAll']
+    controller.start?.()
+    controller.bind!({ direction, primary, secondary, width: 402 })
+    return { controller, attributes, nestedAttributes }
+  }
+
+  const push = titled('push')
+  expect(push.attributes.size).toBe(0)
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  // In the same turn the tracks start: never a frame earlier, which would delay the push.
+  expect(plays.length).toBeGreaterThan(0)
+  expect(plays.every(play => play.mock.calls.length === 1)).toBe(true)
+  expect(push.attributes.has(PUSHED_AWAY_TITLE_ATTRIBUTE)).toBe(true)
+  expect(push.nestedAttributes.size).toBe(0)
+  push.controller.finish()
+  expect(push.attributes.size).toBe(0)
+
+  // A cancelled push gives it back too.
+  const cancelled = titled('push')
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  expect(cancelled.attributes.has(PUSHED_AWAY_TITLE_ATTRIBUTE)).toBe(true)
+  cancelled.controller.cancel()
+  expect(cancelled.attributes.size).toBe(0)
+
+  // A push finished early by the next push gives it back.
+  const overtaken = titled('push')
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  expect(overtaken.attributes.has(PUSHED_AWAY_TITLE_ATTRIBUTE)).toBe(true)
+  overtaken.controller.finishForPush!()
+  expect(overtaken.attributes.size).toBe(0)
+
+  // A push replaced before its tracks start never takes it.
+  const replaced = titled('push')
+  replaced.controller.cancel()
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  expect(replaced.attributes.size).toBe(0)
+
+  // A pop slides the rear page's title back in with its page.
+  const pop = titled('pop')
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  expect(plays.every(play => play.mock.calls.length === 1)).toBe(true)
+  expect(pop.attributes.size).toBe(0)
+  pop.controller.finish()
+})
+
 it('keeps bundled artwork behind paused push tracks past the image budget', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.stubGlobal('window', {
@@ -872,7 +975,8 @@ it('retires the native source in the effect replacement update before the docume
     const secondary = parseFloat(String(rear[i]!.transform).slice('translate3d('.length))
     expect(secondary).toBeCloseTo(0.3 * (primary - 100), 10)
   }
-  controller.completeInteractive!(500, 0.2)
+  // A fully carrying lift (above the blend band), so the clock starts at installation.
+  controller.completeInteractive!(700, 0.2)
   // The release is installed in the touchend task (no reconciliation frame).
   // 5 scroll-driven tracks, then 5 release tracks and the back control's time-based fade.
   expect(animations).toHaveLength(11)
@@ -1013,18 +1117,38 @@ it.each([
     from: 45.27,
   },
   {
-    label: 'touchend ahead of a lagging scroller',
+    // Ahead by at most the travel during delivery (25 ms at 2000 pt/s: 50 pt of 402).
+    label: 'touchend ahead of a lagging scroller, by at most the delivery travel',
     scrollLeft: 300,
     raw: 0.4,
     velocity: 2000,
-    from: 40,
+    from: 37.81,
   },
   {
-    label: 'cancelling: further toward the start',
+    label: 'cancelling: further toward the start, by at most the delivery travel',
     scrollLeft: 300,
     raw: 0.2,
     velocity: -800,
-    from: 20,
+    from: 20.4,
+  },
+  {
+    // A fast drag back: the finger (0.25) trails the drawn page (0.30) by 20 pt. At 400 pt/s
+    // the release is 5/9 of the way from settling to carrying, so it leads by 5/9 of the 10 pt
+    // the lift could travel during delivery.
+    label: 'fast drag back with the finger behind the page',
+    scrollLeft: 402 - 0.3 * 402,
+    raw: 0.25,
+    velocity: -400,
+    from: 30 - ((400 * 0.025 * (250 / 450)) / 402) * 100,
+  },
+  {
+    // A fast forward lift with the page trailing the finger by design (27 pt): the release
+    // starts at most 25 pt (1000 pt/s for 25 ms) ahead of the drawn page.
+    label: 'fast forward lift with the page trailing the finger',
+    scrollLeft: 402 - 0.3 * 402,
+    raw: 0.3 + 27 / 402,
+    velocity: 1000,
+    from: 36.22,
   },
   {
     label: 'no velocity keeps the scroller pose',
@@ -1034,7 +1158,7 @@ it.each([
     from: 25.37,
   },
 ])(
-  'starts the release from the further-along pose ($label)',
+  'starts a carrying release from the further-along pose ($label)',
   ({ scrollLeft, raw, velocity, from }) => {
     vi.stubGlobal('document', {})
     vi.stubGlobal('window', {
@@ -1070,6 +1194,77 @@ it.each([
     )
   },
 )
+
+it.each([
+  // A short fast flick with the page trailing the finger by 27 pt: the finger (0.15 at
+  // 400 pt/s) projects past the threshold; the capped start pose alone would not.
+  { label: 'short fast flick completes on the finger', raw: 0.15, page: 0.15 - 27 / 402, velocity: 400, phase: 'completing' },
+  // Dragging back with the finger behind the page under halfway: it cancels.
+  { label: 'drag back under halfway cancels on the finger', raw: 0.48, page: 0.55, velocity: -400, phase: 'cancelling' },
+])('decides completion from the finger, not the capped start pose ($label)', ({ raw, page, velocity, phase }) => {
+  vi.stubGlobal('document', {})
+  vi.stubGlobal('window', {
+    matchMedia: () => ({ matches: false }),
+    ScrollTimeline: class {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: vi.fn(),
+  })
+  const primary = fakeElement()
+  primary.animate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null }) as unknown as Animation)
+  const controller = createAnimatedTransitionController(
+    { finish: vi.fn(), cancel: vi.fn() },
+    { interactive: true, operation: 'pop' },
+  )
+  controller.bind!({ direction: 'pop', primary, width: 402 })
+  const source = {
+    ...scrubSourceFake(),
+    scrollWidth: 1206,
+    clientWidth: 402,
+    scrollLeft: 402,
+  } as unknown as HTMLElement
+  controller.scrubFromScroll!(source, 402, 0)
+  source.scrollLeft = 402 - page * 402
+  controller.resolveInteractive!(velocity, raw, false, {
+    averageVelocity: velocity / 402,
+    latestVelocity: (velocity * 0.6) / 402,
+    averageAcceleration: 0,
+    edgeFlick: false,
+  })
+  expect(controller.interactionPhase).toBe(phase)
+})
+
+it('starts an unattached release of a rested finger without its stale speed', () => {
+  vi.stubGlobal('document', { timeline: {} })
+  vi.stubGlobal('window', {
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: vi.fn(),
+  })
+  const release = (velocity: number, stillMs: number) => {
+    const primary = fakeElement()
+    const calls: Keyframe[][] = []
+    primary.animate = vi.fn((frames: Keyframe[]) => {
+      calls.push(frames)
+      return { cancel: vi.fn(), onfinish: null, startTime: null, effect: {} } as unknown as Animation
+    })
+    const controller = createAnimatedTransitionController(
+      { finish: vi.fn(), cancel: vi.fn() },
+      { interactive: true, operation: 'pop' },
+    )
+    controller.bind!({ direction: 'pop', primary, width: 400 })
+    controller.setProgress!(0.45)
+    // Driven from touch input: no native scrub attached.
+    controller.resolveInteractive!(velocity, 0.45, false, {
+      averageVelocity: 5,
+      averageAcceleration: 0,
+      edgeFlick: false,
+      stillMs,
+    })
+    return calls.at(-1)!.map(frame => String(frame.transform))
+  }
+  expect(release(900, 60)).toEqual(release(0, 0))
+  expect(release(900, 0)).not.toEqual(release(0, 0))
+})
 
 it('furtherAlong follows the velocity sign and keeps the pose without velocity', () => {
   expect(furtherAlong(0.5, 0.6, 1)).toBe(0.6)
@@ -1154,6 +1349,237 @@ describe('release pose and clock', () => {
       edgeFlick: false,
     })
     expect(startX(1)).toBeCloseTo(30, 5)
+  })
+
+  it('a lift that drags back starts the return where the page is drawn, on a clock that waits for it to show', () => {
+    // iPhone 16e: the finger (0.25) trailed the drawn page (0.3) while dragging back; starting
+    // from the finger stepped the page 8 pt left, and the install clock another 20 pt.
+    const { controller, animations, startX } = setup(120)
+    controller.resolveInteractive!(-114, 0.25, false, {
+      averageVelocity: -0.4,
+      averageAcceleration: 0,
+      edgeFlick: false,
+    })
+    expect(startX(1)).toBeCloseTo(30, 5)
+    expect(animations[1]!.animation.startTime).toBe(5000 + RELEASE_SETTLE_DELAY_MS)
+  })
+
+  it('a slow lift toward completion settles too; a fast one keeps the install clock', () => {
+    const slow = setup(120)
+    slow.controller.resolveInteractive!(150, 0.31, false, {
+      averageVelocity: 5,
+      averageAcceleration: 0,
+      edgeFlick: false,
+    })
+    expect(slow.startX(1)).toBeCloseTo(30, 5)
+    expect(slow.animations[1]!.animation.startTime).toBe(5000 + RELEASE_SETTLE_DELAY_MS)
+    vi.restoreAllMocks()
+    const fast = setup(120)
+    fast.controller.resolveInteractive!(1100, 0.45, false, {
+      averageVelocity: 5,
+      averageAcceleration: 0,
+      edgeFlick: false,
+    })
+    // From the finger (0.45), but no further than 25 ms of travel ahead of the drawn 0.3.
+    expect(fast.startX(1)).toBeCloseTo(30 + (1100 * 0.025 * 100) / 400, 5)
+    expect(fast.animations[1]!.animation.startTime).toBe(5000)
+    // A finger that rested before lifting still has the native scroller coasting at the
+    // retained 330 pt/s: the start follows that (part carrying, a 25 ms wait); the drawn page is
+    // ahead of this finger, so the lead toward it is none.
+    vi.restoreAllMocks()
+    const still = setup(120)
+    still.controller.resolveInteractive!(330, 0.25, false, {
+      averageVelocity: -0.4,
+      averageAcceleration: 0,
+      edgeFlick: false,
+      stillMs: 300,
+    })
+    expect(still.startX(1)).toBeCloseTo(30, 5)
+    expect(still.animations[1]!.animation.startTime! - 5000).toBeCloseTo(
+      RELEASE_SETTLE_DELAY_MS * (1 - (330 - 150) / 450),
+      9,
+    )
+  })
+
+  const percent = (transform: string) => parseFloat(transform.slice('translate3d('.length))
+  const restedRelease = (
+    velocity: number,
+    stillMs: number | undefined,
+    raw = 0.45,
+    averageVelocity = velocity < 0 ? -5 : 5,
+    cancelled = false,
+    touchSampleMs?: number,
+  ) => {
+    vi.restoreAllMocks()
+    const run = setup(120)
+    run.controller.resolveInteractive!(velocity, raw, cancelled, {
+      averageVelocity,
+      averageAcceleration: 0,
+      edgeFlick: false,
+      ...(stillMs === undefined ? {} : { stillMs }),
+      ...(touchSampleMs === undefined ? {} : { touchSampleMs }),
+    })
+    const frames = run.animations[1]!.frames.map(frame => String(frame.transform))
+    return {
+      from: run.startX(1),
+      delay: run.animations[1]!.animation.startTime! - 5000,
+      frames,
+      // The trajectory's first sample is 1 ms in: its distance from the start is the spring's
+      // starting speed.
+      tangent: percent(frames[1]!) - percent(frames[0]!),
+      phase: run.controller.interactionPhase,
+    }
+  }
+
+  // The spring's first 1 ms step over the distance left to its endpoint (100% completes, 0%
+  // cancels): the same for every release that starts with no speed, wherever it starts.
+  const startingSpeed = (release: ReturnType<typeof restedRelease>, endpoint: number) =>
+    release.tangent / (endpoint - release.from)
+
+  it('lets a rest lower only the spring speed, continuously; the start follows the coasting scroller', () => {
+    const ramp = NAVIGATION_RESTED_MIN_MS - NAVIGATION_TOUCH_SAMPLE_MS
+    const step = 0.5
+    for (const [velocity, cancelled] of [
+      [900, false],
+      [-900, false],
+      [480, false],
+      [900, true],
+      [-400, true],
+    ] as const) {
+      const unrested = restedRelease(velocity, 0, 0.45, undefined, cancelled)
+      // 0.5 ms of rest takes this much speed: the 1 ms tangent sample moves by at most that x 1 ms
+      // (the spring is linear in its starting speed), in percent of 400 pt.
+      const tangentBound = ((((Math.abs(velocity) * step) / ramp) * 0.001) / 400) * 100
+      let previous = unrested
+      for (let stillMs = step; stillMs <= 80; stillMs += step) {
+        const next = restedRelease(velocity, stillMs, 0.45, undefined, cancelled)
+        // Where and when the release starts do not depend on the rest at all.
+        expect(next.from).toBe(unrested.from)
+        expect(next.delay).toBe(unrested.delay)
+        expect(Math.abs(next.tangent - previous.tangent)).toBeLessThanOrEqual(tangentBound + 1e-9)
+        previous = next
+      }
+    }
+    expect(restedRelease(900, NAVIGATION_TOUCH_SAMPLE_MS).tangent).toBe(
+      restedRelease(900, 0).tangent,
+    )
+    expect(restedRelease(900, NAVIGATION_RESTED_MIN_MS).tangent).toBe(
+      restedRelease(900, NAVIGATION_RESTED_MIN_MS + 30).tangent,
+    )
+  })
+
+  it('starts a rested lift where the scroller coasts, from the recorded stop-30 and stop-50 lifts', () => {
+    // iPhone 16e release records: a swipe at about 480 pt/s that stopped for 25 or 45 ms, then
+    // lifted. With the finger on the drawn page (stop-50) and 18 pt ahead of it (stop-30), the
+    // page then coasted 122 -> 130 -> 138 pt; a release that settled from the drawn pose on a
+    // 42 ms clock dipped back 14-18 pt. The start now follows the 480 pt/s the scroller coasts at.
+    const carry =
+      (480 - RELEASE_SETTLE_SPEED_PX_PER_SECOND) /
+      (RELEASE_CARRY_SPEED_PX_PER_SECOND - RELEASE_SETTLE_SPEED_PX_PER_SECOND)
+    const stop50 = restedRelease(480, 45, 0.3)
+    expect(stop50.delay).toBeCloseTo(RELEASE_SETTLE_DELAY_MS * (1 - carry), 9)
+    expect(stop50.from).toBeCloseTo(30, 9)
+    const stop30 = restedRelease(480, 25, 0.3 + 18 / 390)
+    expect(stop30.delay).toBeCloseTo(RELEASE_SETTLE_DELAY_MS * (1 - carry), 9)
+    expect(stop30.from).toBeCloseTo(30 + (480 * RELEASE_DELIVERY_S * carry * 100) / 400, 9)
+    // The spring still starts with the speed the finger really had: little after 45 ms.
+    expect(startingSpeed(stop50, 100)).toBeLessThan(startingSpeed(restedRelease(480, 0, 0.3), 100))
+    expect(stop50.phase).toBe('completing')
+  })
+
+  it('measures the rest in the touch-sample interval the gesture measured, within limits', () => {
+    const none = restedRelease(500, 200).tangent
+    // 120 Hz (8.3 ms): the speed starts to go after 8.3 ms, where 60 Hz keeps it for 16.7 ms.
+    expect(restedRelease(500, 12, 0.45, undefined, false, 8.3).tangent).toBeLessThan(
+      restedRelease(500, 12).tangent,
+    )
+    // But none is gone sooner than 50 ms: at 30 ms some is left (three 8.3 ms samples would
+    // have taken it all at 25 ms).
+    expect(restedRelease(500, 30, 0.45, undefined, false, 8.3).tangent).toBeGreaterThan(none)
+    // A slow 30 ms rate keeps some at 60 ms (zero at three samples, 90 ms); 60 Hz has none left.
+    expect(restedRelease(500, 60, 0.45, undefined, false, 30).tangent).toBeGreaterThan(none)
+    expect(restedRelease(500, 60).tangent).toBe(none)
+    // Implausible intervals (under 4 ms, over 34 ms) fall back to the 60 Hz calibration.
+    for (const odd of [2, 40, Number.NaN])
+      expect(restedRelease(500, 30, 0.45, undefined, false, odd).tangent).toBe(
+        restedRelease(500, 30).tangent,
+      )
+  })
+
+  it('never starts the spring faster than the finger last moved', () => {
+    const release = (movingSpeed?: number) => {
+      vi.restoreAllMocks()
+      const run = setup(120)
+      run.controller.resolveInteractive!(2500, 0.45, false, {
+        averageVelocity: 5,
+        averageAcceleration: 0,
+        edgeFlick: false,
+        stillMs: 0,
+        ...(movingSpeed === undefined ? {} : { movingSpeed }),
+      })
+      const frames = run.animations[1]!.frames.map(frame => String(frame.transform))
+      return {
+        delay: run.animations[1]!.animation.startTime! - 5000,
+        tangent: percent(frames[1]!) - percent(frames[0]!),
+      }
+    }
+    // A lift a point away after a rest moved at 129 pt/s: the spring starts at that speed, while
+    // the start still follows the scroller coasting at the retained 2500 pt/s.
+    expect(release(129).tangent).toBeLessThan(release().tangent)
+    expect(release(129).delay).toBe(0)
+    expect(release(2500).tangent).toBe(release().tangent)
+  })
+
+  it('takes an endless rest as no speed', () => {
+    expect(restedRelease(900, Number.POSITIVE_INFINITY).tangent).toBe(
+      restedRelease(900, 200).tangent,
+    )
+  })
+
+  it('starts the spring of a rested lift at rest, whichever way it was moving, and still completes', () => {
+    const still = startingSpeed(restedRelease(0, 0), 100)
+    expect(startingSpeed(restedRelease(900, 60), 100)).toBeCloseTo(still, 9)
+    expect(startingSpeed(restedRelease(-900, 60, 0.25), 0)).toBeCloseTo(
+      startingSpeed(restedRelease(0, 0, 0.25, -5), 0),
+      9,
+    )
+    expect(startingSpeed(restedRelease(900, 0), 100)).not.toBeCloseTo(still, 3)
+    // The completion decision is the finger's, as before: a rested forward lift completes.
+    expect(restedRelease(900, 60).phase).toBe('completing')
+  })
+
+  it('keeps the full speed when the lift reports no rest, and never animates a non-finite speed', () => {
+    vi.restoreAllMocks()
+    const run = setup(120)
+    run.controller.completeInteractive!(900, 0.45)
+    // No decision, no stillMs: a fully carrying release on the install clock.
+    expect(run.animations[1]!.animation.startTime).toBe(5000)
+    for (const velocity of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const odd = restedRelease(velocity, 0)
+      expect(Number.isFinite(odd.from)).toBe(true)
+      expect(Number.isFinite(odd.delay)).toBe(true)
+      expect(odd.frames.every(frame => !frame.includes('NaN'))).toBe(true)
+    }
+  })
+
+  it('blends between settling and carrying, with no cliff at a single speed', () => {
+    const at = (velocity: number) => {
+      vi.restoreAllMocks()
+      const run = setup(120)
+      run.controller.resolveInteractive!(velocity, 0.45, false, {
+        averageVelocity: 5,
+        averageAcceleration: 0,
+        edgeFlick: false,
+      })
+      return { from: run.startX(1), delay: run.animations[1]!.animation.startTime! - 5000 }
+    }
+    // Halfway through the band (375 pt/s): half the delay, half the lead.
+    const middle = at(375)
+    expect(middle.delay).toBeCloseTo(RELEASE_SETTLE_DELAY_MS / 2, 5)
+    expect(middle.from).toBeCloseTo(30 + (375 * 0.025 * 0.5 * 100) / 400, 5)
+    // Neighbouring speeds start alike (the old rule moved 12.6 pt between 299 and 301 pt/s).
+    expect(Math.abs(at(301).from - at(299).from)).toBeLessThan(0.1)
+    expect(Math.abs(at(301).delay - at(299).delay)).toBeLessThan(0.5)
   })
 })
 

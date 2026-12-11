@@ -1,52 +1,42 @@
 import { expect, it } from 'vitest'
-import {
-  TabMotion,
-  TAB_COMPACT_PHONE_MOTION,
-  TAB_INTERACTIVE_MOTION,
-} from '../../../../glass/dist/lens/tabMotion.js'
+import { TabMotion, TAB_COMPACT_PHONE_MOTION } from '../../../../glass/dist/lens/tabMotion.js'
 import {
   NATIVE_HELD_PHONE_COMPACT,
-  NATIVE_HELD_TAB,
   NATIVE_HELD_TOP_TAB,
+  PHONE_TAB_SELECTION_HEIGHT,
   tabHeldGeometry,
 } from '../../../../glass/dist/webgpu/interactionProfiles.js'
 
-it('reaches the observed native held tab bounds and preserves its original rest', () => {
-  const motion = new TabMotion(TAB_INTERACTIVE_MOTION, tabHeldGeometry(107.5, 54, 398))
-  motion.configure([59.25, 153.75, 248.25, 342.75], 107.5, 54, 398)
-  motion.reset(0)
-  const rest = motion.capsule()
-  motion.down(59.25, 0, 1000)
-  for (let t = 1000; t <= 2200; t += 10) motion.sample(t, false)
-  const c = motion.capsule()
-  expect(c.centerX - c.halfWidth + 21).toBeCloseTo(9.7889447236, 3)
-  expect(c.halfWidth * 2).toBeCloseTo(127.7144342402, 5)
-  expect(c.halfHeight * 2).toBeCloseTo(72.486570785, 5)
-  expect(motion.needsFrame).toBe(false)
-  motion.reset(0)
-  expect(motion.capsule()).toEqual(rest)
-})
-
-it('gates compact-phone held geometry strictly to the measured 348 pt four-tab bar', () => {
-  expect(tabHeldGeometry(91.7, 54, 348)).toBe(NATIVE_HELD_PHONE_COMPACT)
-  expect(tabHeldGeometry(107.5, 54, 398)).toBe(NATIVE_HELD_TAB)
+it('gives every full-height bottom bar the phone held lens at any tab count, and no other bar', () => {
+  for (const [width, dockWidth] of [
+    [92, 348],
+    [94, 274],
+    [94, 188],
+    [84, 348],
+  ])
+    expect(tabHeldGeometry(width, PHONE_TAB_SELECTION_HEIGHT, dockWidth, 'bottom', true)).toBe(
+      NATIVE_HELD_PHONE_COMPACT,
+    )
   expect(tabHeldGeometry(85, 36, 320, 'top')).toBe(NATIVE_HELD_TOP_TAB)
-  // Unmeasured layouts (402 pt phone, 3/5 tabs, narrowed search dock, iPad split-view) stay untouched.
+  expect(tabHeldGeometry(85, PHONE_TAB_SELECTION_HEIGHT, 320, 'top', true)).toBe(
+    NATIVE_HELD_TOP_TAB,
+  )
+  // Bars outside the measured phone layout keep the default lens, whatever their pill size.
   expect(tabHeldGeometry(96, 52, 360)).toBeUndefined()
-  expect(tabHeldGeometry(95.5, 54, 360)).toBeUndefined()
-  expect(tabHeldGeometry(120, 54, 348)).toBeUndefined()
-  expect(tabHeldGeometry(74.7, 54, 348)).toBeUndefined()
-  expect(tabHeldGeometry(91.7, 54, 274)).toBeUndefined()
-  expect(tabHeldGeometry(91.7, 54, 320)).toBeUndefined()
+  expect(tabHeldGeometry(92, PHONE_TAB_SELECTION_HEIGHT, 348)).toBeUndefined()
+  expect(tabHeldGeometry(80, 36, 348)).toBeUndefined()
 })
 
-it('keeps the compact-phone moving lens wide and flat while dragging, and contracts taller when braking', () => {
+it('keeps the compact-phone moving lens wide and flat while dragging, and recovers its height when braking', () => {
   const centres = [49.5, 132.5, 215.5, 298.5]
-  const motion = new TabMotion(TAB_COMPACT_PHONE_MOTION, tabHeldGeometry(91.7, 54, 348))
-  motion.configure(centres, 91.7, 54, 348, {
+  const motion = new TabMotion(
+    TAB_COMPACT_PHONE_MOTION,
+    tabHeldGeometry(91.7, PHONE_TAB_SELECTION_HEIGHT, 348, 'bottom', true),
+  )
+  motion.configure(centres, 91.7, PHONE_TAB_SELECTION_HEIGHT, 348, {
     selected: 0,
     parameters: TAB_COMPACT_PHONE_MOTION,
-    heldGeometry: tabHeldGeometry(91.7, 54, 348),
+    heldGeometry: tabHeldGeometry(91.7, PHONE_TAB_SELECTION_HEIGHT, 348, 'bottom', true),
   })
   // Hold 200 ms on Tab 0, drag smoothly across at ~275 pt/s, then hold 250 ms at Tab 3.
   motion.down(49.5, 0, 0)
@@ -69,7 +59,7 @@ it('keeps the compact-phone moving lens wide and flat while dragging, and contra
   expect(midH).toBeLessThan(heldH)
   expect(midW).toBeGreaterThan(112)
   expect(midH).toBeLessThan(72.5)
-  // Braking to rest at Tab 3 contracts horizontally and grows taller.
+  // Braking to rest at Tab 3 contracts horizontally and recovers its height.
   let brakeMaxH = midH
   let brakeMinW = midW
   for (let t = 1116; t <= 1350; t += 16) {
@@ -77,40 +67,32 @@ it('keeps the compact-phone moving lens wide and flat while dragging, and contra
     brakeMaxH = Math.max(brakeMaxH, motion.frame.height)
     brakeMinW = Math.min(brakeMinW, motion.frame.width)
   }
-  expect(brakeMaxH).toBeGreaterThan(midH + 5)
+  expect(brakeMaxH).toBeGreaterThan(midH + 1.5)
+  expect(brakeMaxH).toBeLessThanOrEqual(NATIVE_HELD_PHONE_COMPACT.height + 2.5)
   expect(brakeMinW).toBeLessThan(midW - 5)
 })
 
-it('keeps the 440 pt bar on its slower interactive follow and default shape response', () => {
-  const wideCentres = [59.25, 153.75, 248.25, 342.75]
-  const wide = new TabMotion(TAB_INTERACTIVE_MOTION, tabHeldGeometry(107.5, 54, 398))
-  wide.configure(wideCentres, 107.5, 54, 398, {
-    selected: 0,
-    parameters: TAB_INTERACTIVE_MOTION,
-    heldGeometry: tabHeldGeometry(107.5, 54, 398),
-  })
-  const compactCentres = [49.5, 132.5, 215.5, 298.5]
-  const compact = new TabMotion(TAB_COMPACT_PHONE_MOTION, tabHeldGeometry(91.7, 54, 348))
-  compact.configure(compactCentres, 91.7, 54, 348, {
-    selected: 0,
-    parameters: TAB_COMPACT_PHONE_MOTION,
-    heldGeometry: tabHeldGeometry(91.7, 54, 348),
-  })
-  wide.down(wideCentres[0]!, 0, 0)
-  compact.down(compactCentres[0]!, 0, 0)
-  for (let t = 16; t <= 160; t += 16) {
-    wide.sample(t, false)
-    compact.sample(t, false)
+it('holds the same lens over a bar at every width: its selection plus a fixed width, one height', () => {
+  // Native held lens over tab 1 on 402, 420 and 440 pt iPhones: selection + 20.2-20.4 pt wide,
+  // 72.5-72.8 pt tall at every width. Selections from the bar rule: 95, 99.5, 104.5 pt.
+  const held = tabHeldGeometry(95, PHONE_TAB_SELECTION_HEIGHT, 360, 'bottom', true)!
+  for (const [dock, selection] of [
+    [360, 95],
+    [378, 99.5],
+    [398, 104.5],
+  ] as const) {
+    const first = 4 + selection / 2
+    const step = (dock - 2 * first) / 3
+    const centres = [0, 1, 2, 3].map(index => first + step * index)
+    const motion = new TabMotion(TAB_COMPACT_PHONE_MOTION, held)
+    motion.configure(centres, selection, PHONE_TAB_SELECTION_HEIGHT, dock, {
+      selected: 1,
+      parameters: TAB_COMPACT_PHONE_MOTION,
+      heldGeometry: held,
+    })
+    motion.down(centres[1]!, 1, 0, 31)
+    for (let at = 16; at <= 1200; at += 16) motion.sample(at, false)
+    expect(motion.frame.width - selection).toBeCloseTo(held.widthDelta, 1)
+    expect(motion.frame.height).toBeCloseTo(held.height, 1)
   }
-  // Equal 100 pt step drag: compact phone bar tracks closer than the unchanged 440 pt bar.
-  wide.move(wideCentres[0]! + 100)
-  compact.move(compactCentres[0]! + 100)
-  wide.sample(220, false)
-  compact.sample(220, false)
-  const wideTravel = wide.frame.centre - wideCentres[0]!
-  const compactTravel = compact.frame.centre - compactCentres[0]!
-  expect(wideTravel).toBeGreaterThan(20)
-  expect(compactTravel).toBeGreaterThan(wideTravel)
-  expect(NATIVE_HELD_TAB.shape).toBeUndefined()
-  expect(NATIVE_HELD_TOP_TAB.shape).toBeUndefined()
 })

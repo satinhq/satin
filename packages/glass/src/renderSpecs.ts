@@ -50,6 +50,8 @@ export type TabSelectionShape = Readonly<{
   glyphLayers?: boolean
   /** The first and last glyph centres in frame points (default: the tab bar's dock layout). */
   glyphAnchors?: readonly [number, number]
+  /** The lifted lens brightens the selected ink (default ink only; off for an author tint). */
+  inkLift?: boolean
   lensMix?: number
   /** Resting-pill visibility while a separate lift overlay owns the selection. */
   restMix?: number
@@ -221,6 +223,10 @@ export type RuntimeGeometry = Readonly<{
   tabBarPlacement?: 'bottom' | 'top'
   tabBarOpacity?: number
   tabBarPillHeight?: number
+  /** The bar follows the measured portrait phone layout and its held lens profile. */
+  tabBarPhone?: boolean
+  /** The tabs' ink uses an author tint instead of the system colour. */
+  tabBarTinted?: boolean
   tabBarPillCenterY?: number
   tabBarCentres?: readonly number[]
   width: number
@@ -541,6 +547,7 @@ export function createRenderSpecs(
           ? {
               ...stableTabSelection(appearance),
               glyphCount: geometry.tabBarCentres?.length,
+              inkLift: !geometry.tabBarTinted,
               // Leftmost and rightmost tab centres, whatever order the layout lists them in.
               glyphAnchors: geometry.tabBarCentres?.length
                 ? [Math.min(...geometry.tabBarCentres), Math.max(...geometry.tabBarCentres)]

@@ -50,6 +50,8 @@ type Session = {
 }
 
 const live = new Map<number, Session>()
+/** Live sessions per document: each document with one has the shared listeners. */
+const documents = new WeakMap<Document, number>()
 /** Activatable controls (Pressables) and the retention each declares (px past its bounds). */
 const declared = new WeakMap<Element, { retention: number }>()
 /** The touch-down event that started each session: one session per touch-down. */
@@ -113,6 +115,8 @@ export function beginPressSession(
   // A touch-down for a pointer that still has a session: its lift was never seen.
   const stale = live.get(event.pointerId)
   if (stale) clear(stale, 'superseded')
+  // A session whose document lost its window (a removed iframe) heard its last event.
+  for (const session of [...live.values()]) check(session)
   const step = begin({
     pointerId: event.pointerId,
     point: pointOf(event),
@@ -140,7 +144,9 @@ export function beginPressSession(
       attributeFilter: ['disabled', 'aria-disabled'],
     })
   }
-  if (!live.size) listen(document)
+  const count = documents.get(document) ?? 0
+  if (!count) listen(document)
+  documents.set(document, count + 1)
   live.set(event.pointerId, session)
   started.set(event, session)
   return handle(session)
@@ -182,7 +188,8 @@ export function claimPress(pointerId: number, owner: PressClaimOwner, handoff?: 
     now: epochNow(),
   })
   if (handsOff && live.get(pointerId) === session) {
-    if (!handedOff()) session.document.addEventListener('touchmove', onTouchMove, touchOptions)
+    if (!handedOff(session.document))
+      session.document.addEventListener('touchmove', onTouchMove, touchOptions)
     session.retired = handoff.retired
     session.retire = () => step(session, { type: 'retire', now: epochNow() })
     handoff.retired?.addEventListener('abort', session.retire, { once: true })
@@ -230,14 +237,16 @@ function clear(session: Session, reason: PressClearReason) {
   step(session, { type: 'clear', reason, now: epochNow() })
 }
 
-function handedOff() {
-  for (const session of live.values()) if (session.retire) return true
+/** Whether a session in `document` follows its touch through touch events. */
+function handedOff(document: Document) {
+  for (const session of live.values())
+    if (session.retire && session.document === document) return true
   return false
 }
 
 /** The target left the document or its control became disabled: the session clears. */
 function check(session: Session) {
-  if (!session.target.isConnected) clear(session, 'detached')
+  if (!session.target.isConnected || !session.document.defaultView) clear(session, 'detached')
   else if (isDisabled(session.control)) clear(session, 'disabled')
   return live.get(session.pointerId) === session
 }
@@ -271,9 +280,14 @@ function finish(session: Session) {
   const handOff = !!session.retire
   session.retire = undefined
   session.retired = undefined
-  if (handOff && !handedOff())
+  if (handOff && !handedOff(session.document))
     session.document.removeEventListener('touchmove', onTouchMove, touchOptions)
-  if (!live.size) unlisten(session.document)
+  const count = (documents.get(session.document) ?? 1) - 1
+  if (count > 0) documents.set(session.document, count)
+  else {
+    documents.delete(session.document)
+    unlisten(session.document)
+  }
 }
 
 // ---- shared listeners ------------------------------------------------------------------------
@@ -315,6 +329,7 @@ function owningTouch(session: Session, event: TouchEvent) {
 
 function onTouchMove(event: TouchEvent) {
   for (const session of [...live.values()]) {
+    if (session.document !== event.currentTarget) continue
     const touch = owningTouch(session, event)
     if (!touch || !check(session)) continue
     step(session, {
@@ -329,6 +344,8 @@ function onTouchMove(event: TouchEvent) {
 
 function onTouchEnd(event: TouchEvent) {
   for (const session of [...live.values()]) {
+    // Another document's touches say nothing about this session's.
+    if (session.document !== event.currentTarget) continue
     const touch = owningTouch(session, event)
     if (touch) {
       if (!check(session)) continue
@@ -356,14 +373,17 @@ function onTouchEnd(event: TouchEvent) {
 
 function onVisibility(event: Event) {
   const document = event.currentTarget as Document
-  if (document.visibilityState === 'hidden') clearAll('hidden')
+  if (document.visibilityState === 'hidden') clearAll('hidden', document)
 }
 
-const onPageHide = () => clearAll('hidden')
-const onBlur = () => clearAll('blur')
+const onPageHide = (event: Event) => clearAll('hidden', windowDocument(event))
+const onBlur = (event: Event) => clearAll('blur', windowDocument(event))
+const windowDocument = (event: Event) => (event.currentTarget as Window | null)?.document
 
-function clearAll(reason: PressClearReason) {
-  for (const session of [...live.values()]) clear(session, reason)
+/** Clears every live session of `document` (each window hides and blurs on its own). */
+function clearAll(reason: PressClearReason, document: Document | undefined) {
+  for (const session of [...live.values()])
+    if (session.document === document) clear(session, reason)
 }
 
 function listen(document: Document) {

@@ -20,6 +20,7 @@ import {
 import { ListItem, type ForEachItem } from './ListItem.tsx'
 import { resetReorderTransforms } from './reorder.ts'
 import { RowMotionCommit, RowMotionScope, useRowMotionGroup } from './rowMotionScope.tsx'
+import { ROW_ACTIONS, RowMemoContext, rowBody, useRowProps } from './rowMemo.ts'
 import type { ActionItem, RowActionsProps } from '../actions/types.ts'
 import {
   Children,
@@ -178,6 +179,10 @@ export type SectionProps = {
   header?: ReactNode
   footer?: ReactNode
   className?: string
+  /** `false` re-renders this section's rows whenever the screen re-renders, as plain React
+   * does, instead of keeping rows whose props are equal by content (plain-data props, including
+   * those of elements passed as labels and accessories, compared by content). */
+  rowMemo?: boolean
 }
 type SectionRow = { child: ReactNode; key: string; motionID?: ListItemID; item?: ForEachItem }
 
@@ -261,12 +266,13 @@ function listRowStyle({
  * as an HStack would (centred, 8 pt apart, a NavigationLink filling the rest);
  * each separate row needs its own ListRow.
  */
-export function ListRow({
-  children,
-  listRowSeparator,
-  listRowInsets,
-  listRowBackground,
-}: ListRowProps) {
+export function ListRow(props: ListRowProps) {
+  // Content-equal props keep the last render in a list (rowMemo.ts).
+  return <ListRowBody rowProps={useRowProps(props, ROW_ACTIONS)} />
+}
+const ListRowBody = rowBody<ListRowProps>(function ListRowBody({
+  rowProps: { children, listRowSeparator, listRowInsets, listRowBackground },
+}) {
   const options = { children, listRowInsets, listRowBackground }
   return (
     <div
@@ -278,7 +284,7 @@ export function ListRow({
       <ListRowContentContext value={true}>{children}</ListRowContentContext>
     </div>
   )
-}
+})
 
 // React components may render null, portals, or hidden helpers. Keep them mounted,
 // but derive row participation from their local output rather than their type.
@@ -424,7 +430,22 @@ function ListItems({ children, section = false }: { children: ReactNode; section
 }
 
 /** A group of rows in a `List` or `Form`, with an optional header and footer. */
-export function Section({ children, header, footer, className, style }: SectionProps) {
+export function Section({ rowMemo, ...props }: SectionProps) {
+  const inherited = useContext(RowMemoContext)
+  // Always here, so turning rowMemo on or off never remounts the section's rows.
+  return (
+    <RowMemoContext value={rowMemo ?? inherited}>
+      <SectionBody {...props} />
+    </RowMemoContext>
+  )
+}
+function SectionBody({
+  children,
+  header,
+  footer,
+  className,
+  style,
+}: Omit<SectionProps, 'rowMemo'>) {
   const headerId = useId()
   const rowsRef = useRef<HTMLDivElement>(null)
   const { rows: boundaryMotion } = useRowMotionGroup(Boolean(header || footer))

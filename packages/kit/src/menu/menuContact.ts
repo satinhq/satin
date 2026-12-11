@@ -4,6 +4,7 @@ import { transitionRowFeedback, type RowFeedbackState } from '../press/stateMach
 import { ROW_HIGHLIGHT_DELAY_MS } from '../press/tokens.ts'
 import { ownMenuCompatibilityClick } from '../press/contactReceipt.ts'
 import { beginMenuPanelContact } from './menuPanelContact.ts'
+import { decideClock } from '../press/session/pressSession.ts'
 
 export type MenuContactSample = {
   touchId?: number
@@ -11,11 +12,27 @@ export type MenuContactSample = {
   x: number
   y: number
   phase?: 'start' | 'move' | 'end' | 'cancel'
+  /** The event's own time on the epoch clock (`performance.timeOrigin + event.timeStamp`), when
+   * it has one; absent for a sample no event carried (a recognised hold's hand-over). */
+  at?: number
+}
+
+/** A sample's time on the epoch clock, from its event. */
+export function menuSampleTime(event: Event) {
+  return event.timeStamp > 0 ? performance.timeOrigin + event.timeStamp : undefined
 }
 
 /** How long a contact rests on a submenu row before the submenu opens under it. Unmeasured:
  * the calibrated native contact held 900 ms and the submenu was open (submenus/SPEC.md). */
 export const SUBMENU_DWELL_MS = 500
+
+/** How far from where it handed over a finger that opened a menu by holding must travel before
+ * its lift selects a row (unless it entered another row). Native: releasing a held menu without
+ * moving leaves it open. */
+const HELD_RELEASE_SLOP_PX = 10
+/** How far a held finger must itself move for a change of the row under it to count: rows that
+ * the opening menu moves under a still, trembling finger do not. */
+const HELD_ROW_CHANGE_PX = 3
 
 /** One contact owns selection and deformation, including an already recognized context hold. */
 export function createMenuContact() {
@@ -26,7 +43,16 @@ export function createMenuContact() {
   let transferred = false
   let initialRow: HTMLButtonElement | undefined
   let moved = false
+  /** A held contact has moved enough to select on lift: far enough from its hand-over, or into
+   * another row than the one it was over (or into a row from the panel's empty space). */
+  let travelled = false
+  let origin: { x: number; y: number } | undefined
+  /** What a held contact was over when the panel could first be hit-tested (a row, or none) and
+   * where the finger was then. */
+  let anchor: { row: HTMLButtonElement | undefined; x: number; y: number } | undefined
   let lightStarted = false
+  /** The last light input's time: the light's inputs never go back in time. */
+  let lightAt = -Infinity
   let feedback: RowFeedbackState = 'idle'
   let timer: ReturnType<typeof setTimeout> | undefined
   let selected: HTMLButtonElement | undefined
@@ -52,10 +78,15 @@ export function createMenuContact() {
       phase = 'pressed'
       lightStarted = true
     }
+    // The touch's own time when it is trustworthy (not in the future, not older than a press
+    // session would trust), else when the handler runs.
+    const now = performance.timeOrigin + performance.now()
+    const own = contact?.at !== undefined && decideClock(contact.at, now) === 'touch'
+    lightAt = Math.max(own ? contact!.at! : now, lightAt)
     emitLight({
       regionId: glass.dataset.satinGlassRegionId!,
       phase,
-      epoch: performance.timeOrigin + performance.now(),
+      epoch: lightAt,
       contact: point,
     })
   }
@@ -94,7 +125,8 @@ export function createMenuContact() {
     }
   }
   const update = () => {
-    if (current && feedback === 'pressed') highlight(hit(current))
+    // A held finger highlights a row only once its lift would select it (it has moved).
+    if (current && feedback === 'pressed') highlight(travelled ? hit(current) : undefined)
     dwellOn(current ? selected : undefined)
   }
   /** Lifting off the row a rest just opened (or the new submenu's title, now under the finger)
@@ -120,6 +152,9 @@ export function createMenuContact() {
     transferred = held
     initialRow = hit(sample)
     moved = false
+    origin = { x: sample.x, y: sample.y }
+    travelled = !held
+    anchor = panel ? { row: initialRow, x: sample.x, y: sample.y } : undefined
     openedSubmenu = false
     feedback = transitionRowFeedback('idle', 'down')
     if (panel) deformation = beginMenuPanelContact(panel, sample.x, sample.y)
@@ -136,9 +171,23 @@ export function createMenuContact() {
   const sample = (next: MenuContactSample) => {
     if (!current || next.pointerId !== current.pointerId) return
     current = next
+    if (!travelled) {
+      const under = hit(next)
+      if (origin && Math.hypot(next.x - origin.x, next.y - origin.y) >= HELD_RELEASE_SLOP_PX)
+        travelled = true
+      else if (!anchor) {
+        if (panel) anchor = { row: under, x: next.x, y: next.y }
+      } else if (
+        under &&
+        under !== anchor.row &&
+        Math.hypot(next.x - anchor.x, next.y - anchor.y) >= HELD_ROW_CHANGE_PX
+      )
+        travelled = true
+    }
     if (next.phase === 'end' || next.phase === 'cancel') {
       light(next.phase === 'end' ? 'releasing' : 'rest', next)
-      const row = next.phase === 'end' ? hit(next) : undefined
+      // A held finger lifted where it opened the menu selects nothing; the menu stays open.
+      const row = next.phase === 'end' && travelled ? hit(next) : undefined
       releaseOwnership?.()
       releaseOwnership = undefined
       clearTimeout(timer)
@@ -192,6 +241,7 @@ export function createMenuContact() {
           ...sample,
           x,
           y,
+          at: menuSampleTime(event),
           phase:
             event.type.endsWith('end') || event.type.endsWith('up')
               ? 'end'
@@ -232,12 +282,21 @@ export function createMenuContact() {
       const resize = new ResizeObserver(touchPolicy)
       if (menu) resize.observe(menu)
       if (current) {
+        // An unprepared hold transfers before the presenter places the panel. Its first
+        // move may already be over the next row, so anchor as soon as we can hit-test.
+        if (!travelled && !anchor)
+          anchor = { row: hit(current), x: current.x, y: current.y }
         deformation = beginMenuPanelContact(panel, current.x, current.y)
         light('pressed')
       }
       const down = (event: PointerEvent) => {
         if (current || !event.isPrimary || event.button !== 0) return
-        begin({ pointerId: event.pointerId, x: event.clientX, y: event.clientY })
+        begin({
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          at: menuSampleTime(event),
+        })
         // Preserve WebKit label activation for a direct tap.
         event.stopImmediatePropagation()
       }
@@ -247,6 +306,7 @@ export function createMenuContact() {
           pointerId: event.pointerId,
           x: event.clientX,
           y: event.clientY,
+          at: menuSampleTime(event),
           phase:
             event.type === 'pointerup' ? 'end' : event.type === 'pointercancel' ? 'cancel' : 'move',
         })

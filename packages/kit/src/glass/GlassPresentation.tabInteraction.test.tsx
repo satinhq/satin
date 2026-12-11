@@ -3,9 +3,12 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GlassPresentation } from './GlassPresentation.tsx'
+import { PHONE_TAB_SELECTION_HEIGHT } from './webgpu/interactionProfiles.ts'
 
 const state = vi.hoisted(() => ({
   viewportWidth: 390,
+  viewportHeight: 844,
+  idiom: 'phone' as 'phone' | 'pad' | 'unknown',
   acceptPointerDown: true,
   calls: [] as unknown[][],
   created: [] as { options: { geometry: Record<string, unknown> } }[],
@@ -15,17 +18,26 @@ vi.mock('../root/runtimeContext.ts', async importOriginal => ({
   ...(await importOriginal<object>()),
   useLayoutClass: () => ({ horizontal: 'compact', vertical: 'regular' }),
   useSatinLayoutRuntime: () => ({
-    metrics: { layoutViewport: { width: state.viewportWidth, height: 844 } },
+    metrics: { layoutViewport: { width: state.viewportWidth, height: state.viewportHeight } },
   }),
 }))
 vi.mock('../safe-area/useSafeAreaMetrics.ts', () => ({
   useSafeAreaMetrics: () => ({
-    layoutViewport: { width: state.viewportWidth, height: 844 },
+    layoutViewport: { width: state.viewportWidth, height: state.viewportHeight },
+    // A 440 pt-wide phone is the 956 pt-tall one.
+    screen: {
+      width: state.viewportWidth,
+      height: state.viewportWidth === 440 ? 956 : state.viewportHeight,
+    },
     insets: { top: 0, right: 0, bottom: 34, left: 0 },
     physicalInsets: { top: 47, right: 0, bottom: 34, left: 0 },
     viewportFit: 'auto',
     orientation: 'portrait',
   }),
+}))
+vi.mock('../layout/deviceIdiom.ts', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  readDeviceIdiom: () => state.idiom,
 }))
 vi.mock('./context.ts', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -61,6 +73,8 @@ vi.mock('./webgpu/production.ts', () => {
 
 afterEach(() => {
   state.viewportWidth = 390
+  state.viewportHeight = 844
+  state.idiom = 'phone'
   state.acceptPointerDown = true
   state.calls = []
   state.created = []
@@ -76,13 +90,28 @@ function makeTabs(count: number) {
   }))
 }
 
-async function mountBar(viewportWidth: number, tabCount: number) {
+async function mountBar(
+  viewportWidth: number,
+  tabCount: number,
+  // A bar that hugs its items: the tab bar's inset slot measures this wide.
+  platter?: { width: number },
+  // The iPad top bar: its items' frames.
+  top?: { x: number; width: number }[],
+) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   state.viewportWidth = viewportWidth
   const mount = document.createElement('div'),
     scroller = document.createElement('div'),
     content = document.createElement('div')
   document.body.append(mount, scroller, content)
+  let insetHost: HTMLElement | undefined
+  if (platter) {
+    insetHost = document.createElement('div')
+    const x = (viewportWidth - platter.width) / 2
+    insetHost.getBoundingClientRect = () =>
+      ({ x, y: 761, left: x, top: 761, width: platter.width, height: 62 }) as DOMRect
+    document.body.append(insetHost)
+  }
   const root = createRoot(mount)
   await act(async () => {
     root.render(
@@ -95,7 +124,9 @@ async function mountBar(viewportWidth: number, tabCount: number) {
             items: makeTabs(tabCount),
             selected: 't0',
             onSelect() {},
-            placement: 'bottom',
+            placement: top ? 'top' : 'bottom',
+            ...(platter ? { insetHost, intrinsicWidth: true } : {}),
+            ...(top ? { itemFrames: top } : {}),
           },
         }}
       />,
@@ -110,6 +141,7 @@ async function mountBar(viewportWidth: number, tabCount: number) {
       mount.remove()
       scroller.remove()
       content.remove()
+      insetHost?.remove()
     },
   }
 }
@@ -274,44 +306,198 @@ it('never swallows an assistive click or a click after a rejected pointerdown fo
   }
 })
 
-it('gates calibrated compact-phone tab geometry strictly to 348 pt four-tab bars', async () => {
-  // 390 pt phone, 4 tabs -> dockWidth = 348 -> calibrated symmetric centres and pill sized to
-  // span a tab slot with slight overlap while fitting vertically inside the 62 pt bar.
-  const bar390x4 = await mountBar(390, 4)
-  const g390x4 = state.created.at(-1)!.options.geometry
-  const centres = g390x4.tabBarCentres as number[]
-  const pillW = g390x4.tabBarPillWidth as number
-  const pillH = g390x4.tabBarPillHeight as number
-  expect(g390x4.dockWidth).toBe(348)
-  expect(centres).toHaveLength(4)
-  expect(centres[0]! + centres[3]!).toBeCloseTo(348, 3)
-  expect(centres[1]! - centres[0]!).toBeCloseTo(centres[2]! - centres[1]!, 3)
-  expect(pillW).toBeGreaterThan(centres[1]! - centres[0]!)
-  expect(pillW).toBeLessThan(348 / 3)
-  expect(pillH).toBeGreaterThan(48)
-  expect(pillH).toBeLessThan(62)
-  bar390x4.cleanup()
 
-  // 390 pt phone, 3 tabs -> NOT calibrated (falls back to legacy pill/centres).
-  const bar390x3 = await mountBar(390, 3)
-  const g390x3 = state.created.at(-1)!.options.geometry
-  expect(g390x3.dockWidth).toBe(348)
-  expect(g390x3.tabBarPillWidth).toBeUndefined()
-  expect(g390x3.tabBarPillHeight).toBeUndefined()
-  bar390x3.cleanup()
+it('sends a touch beside the tab buttons of a five-tab bar to the nearest tab', async () => {
+  const { mount, cleanup } = await mountBar(390, 5)
+  try {
+    const row = mount.querySelector<HTMLElement>('.satin-lens-tab-items')!
+    row.setPointerCapture = () => {}
+    row.releasePointerCapture = () => {}
+    // The row spans the whole bar from its outer edge (outside the dock's 1 px border); its
+    // padding holds the 14 pt ends beside the five cells.
+    expect(row.style.left).toBe('-1px')
+    expect(row.style.width).toBe('348px')
+    const centres = state.created.at(-1)!.options.geometry.tabBarCentres as number[]
+    for (const [x, expected] of [
+      [2, 0],
+      [346, 4],
+      [(centres[1]! + centres[2]!) / 2 - 1, 1],
+    ] as const) {
+      state.calls = []
+      act(() => {
+        row.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            isPrimary: true,
+            button: 0,
+            pointerId: 21,
+            clientX: x,
+            clientY: 31,
+          }),
+        )
+        row.dispatchEvent(
+          new PointerEvent('pointercancel', { bubbles: true, isPrimary: true, pointerId: 21 }),
+        )
+      })
+      const down = state.calls.find(call => call[0] === 'tabPointerDown')
+      expect(down?.[2]).toBe(expected)
+    }
+  } finally {
+    cleanup()
+  }
+})
 
-  // 390 pt phone, 5 tabs -> NOT calibrated.
-  const bar390x5 = await mountBar(390, 5)
-  const g390x5 = state.created.at(-1)!.options.geometry
-  expect(g390x5.tabBarPillWidth).toBeUndefined()
-  expect(g390x5.tabBarPillHeight).toBeUndefined()
-  bar390x5.cleanup()
+it('gives every bottom bar a hit row exactly as wide as the bar, at two to five tabs', async () => {
+  for (const [count, platter] of [
+    [2, { width: 188 }],
+    [3, { width: 274 }],
+    [4, undefined],
+    [5, undefined],
+  ] as const) {
+    const bar = await mountBar(390, count, platter)
+    const geometry = state.created.at(-1)!.options.geometry
+    const row = bar.mount.querySelector<HTMLElement>('.satin-lens-tab-items')!
+    expect(geometry.tabBarPhone).toBe(true)
+    expect(row.style.left).toBe('-1px')
+    expect(row.style.width).toBe(`${geometry.dockWidth}px`)
+    expect(row.hasAttribute('data-satin-tab-phone')).toBe(true)
+    bar.cleanup()
+  }
+})
 
-  // 402 pt phone, 4 tabs (dockWidth = 360) -> NOT calibrated.
-  const bar402x4 = await mountBar(402, 4)
-  const g402x4 = state.created.at(-1)!.options.geometry
-  expect(g402x4.dockWidth).toBe(360)
-  expect(g402x4.tabBarPillWidth).toBeUndefined()
-  expect(g402x4.tabBarPillHeight).toBeUndefined()
-  bar402x4.cleanup()
+
+it('lays out every full-height bottom bar by the native rule, at any width', async () => {
+  const layout = (bar: Awaited<ReturnType<typeof mountBar>>) => {
+    const geometry = state.created.at(-1)!.options.geometry
+    return {
+      phone: geometry.tabBarPhone,
+      dock: geometry.dockWidth as number,
+      centres: geometry.tabBarCentres as number[],
+      pill: [geometry.tabBarPillWidth, geometry.tabBarPillHeight],
+      raised: bar.mount
+        .querySelector('.satin-lens-tab-items')!
+        .hasAttribute('data-satin-tab-phone'),
+    }
+  }
+  // [viewport width, items, platter width (a bar hugging its items), native selection width]
+  for (const [width, count, platter, selection] of [
+    [390, 4, undefined, 92],
+    [390, 5, undefined, 84],
+    [402, 4, undefined, 95],
+    [430, 4, undefined, 102],
+    [440, 4, undefined, 104.5],
+    [440, 5, undefined, 84.6],
+    [402, 3, { width: 274 }, 94],
+    [440, 2, { width: 188 }, 94],
+    // Long labels: the platter widens to hold them.
+    [440, 3, { width: 392 }, 133.33],
+  ] as const) {
+    const bar = await mountBar(width, count, platter)
+    const seen = layout(bar)
+    expect(seen.phone).toBe(true)
+    expect(seen.raised).toBe(true)
+    expect(seen.pill[0]).toBeCloseTo(selection, 1)
+    expect(seen.pill[1]).toBe(PHONE_TAB_SELECTION_HEIGHT)
+    expect(seen.centres[0]! - (seen.pill[0] as number) / 2).toBeCloseTo(4, 6)
+    expect(seen.centres.at(-1)! + (seen.pill[0] as number) / 2).toBeCloseTo(seen.dock - 4, 6)
+    bar.cleanup()
+  }
+  // An iPad window and a three-tab bar widened by an accessory use the same rule.
+  state.idiom = 'pad'
+  let bar = await mountBar(390, 4)
+  expect(layout(bar).pill).toEqual([92, PHONE_TAB_SELECTION_HEIGHT])
+  bar.cleanup()
+  state.idiom = 'phone'
+  bar = await mountBar(390, 3)
+  expect(layout(bar).pill[0]).toBeCloseTo(348 / 3 + 5, 6)
+  bar.cleanup()
+  // A landscape phone keeps its short row.
+  state.viewportWidth = 844
+  state.viewportHeight = 390
+  bar = await mountBar(844, 4)
+  const landscape = layout(bar)
+  expect(landscape.phone).toBe(false)
+  expect(landscape.pill[1]).toBe(36)
+  expect(landscape.raised).toBe(false)
+  bar.cleanup()
+})
+
+it('sends a touch beside the tabs of a three-tab platter to the nearest tab', async () => {
+  const { mount, cleanup } = await mountBar(390, 3, { width: 274 })
+  try {
+    const row = mount.querySelector<HTMLElement>('.satin-lens-tab-items')!
+    row.setPointerCapture = () => {}
+    row.releasePointerCapture = () => {}
+    for (const [x, expected] of [
+      [1, 0],
+      [273, 2],
+    ] as const) {
+      state.calls = []
+      act(() => {
+        row.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            isPrimary: true,
+            button: 0,
+            pointerId: 31,
+            clientX: x,
+            clientY: 31,
+          }),
+        )
+        row.dispatchEvent(
+          new PointerEvent('pointercancel', { bubbles: true, isPrimary: true, pointerId: 31 }),
+        )
+      })
+      expect(state.calls.find(call => call[0] === 'tabPointerDown')?.[2]).toBe(expected)
+    }
+  } finally {
+    cleanup()
+  }
+})
+
+it('leaves a touch beside the items of the iPad top bar where it lands', async () => {
+  state.idiom = 'pad'
+  const { mount, cleanup } = await mountBar(1024, 3, undefined, [
+    { x: 0, width: 80 },
+    { x: 80, width: 90 },
+    { x: 170, width: 80 },
+  ])
+  try {
+    const row = mount.querySelector<HTMLElement>('.satin-lens-tab-items')!
+    row.setPointerCapture = () => {}
+    row.releasePointerCapture = () => {}
+    state.calls = []
+    act(() => {
+      row.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          isPrimary: true,
+          button: 0,
+          pointerId: 41,
+          clientX: 125,
+          clientY: 20,
+        }),
+      )
+    })
+    expect(state.calls.find(call => call[0] === 'tabPointerDown')).toBeUndefined()
+  } finally {
+    cleanup()
+  }
+})
+
+it('steps the arrow keys over a disabled tab instead of moving the lens onto it', async () => {
+  const { mount, cleanup } = await mountBar(390, 4)
+  try {
+    const tabs = mount.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    tabs[1]!.disabled = true
+    state.calls = []
+    act(() => {
+      tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(state.calls.filter(call => call[0] === 'selectTabAnimated')).toEqual([
+      ['selectTabAnimated', 2],
+    ])
+  } finally {
+    cleanup()
+  }
 })

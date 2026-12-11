@@ -570,6 +570,28 @@ it('settles a decoded photo that never paints and stops raster work until one re
   expect(errors).toHaveLength(1)
 })
 
+it('recaptures the source when artwork captured as its placeholder fails late', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const prepare = () => (runtime as unknown as { prepare: () => Promise<void> }).prepare()
+  const image = document.createElement('img')
+  image.src = 'late.png'
+  boundary.photoSource = image.src
+  content.append(image)
+  for (const id of runtime.planes.keys()) runtime.damaged.add(id)
+  boundary.incompletePhoto = true
+  await prepare()
+  await flush(12000)
+  const captures = boundary.rasters.length
+  await flush(3000)
+  expect(boundary.rasters.length).toBe(captures)
+  // The request finally fails (the server gave up): the page now paints the failed image.
+  image.dispatchEvent(new Event('error'))
+  await flush(12000)
+  expect(boundary.rasters.length).toBeGreaterThan(captures)
+})
+
 it('installs another plane update while keeping only the incomplete plane on its last backdrop', async () => {
   const runtime = await (
     ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }

@@ -13,6 +13,7 @@
  * zoomGeometry.ts and the measured values in zoomMotion.ts.
  */
 
+import { restedVelocity } from './releaseVelocity.ts'
 import { readLayoutViewport } from '../app/viewport.ts'
 import { announceAnimation } from '../motion/animate.ts'
 import type { NamespaceID } from '../motion/matchedGeometry.tsx'
@@ -827,9 +828,16 @@ function createZoomController(
     scrub = undefined
   }
   /** The edge swipe lets go: the slide's own rule decides, then native's springs finish it. */
-  const releaseEdge = (velocity: number, raw: number | undefined, cancelled: boolean) => {
+  /** `pushVelocity`: the speed the page is pushed with, which a finger that rested before lifting
+   * no longer has (restedVelocity); the dismiss decision keeps the finger's own `velocity`. */
+  const releaseEdge = (
+    velocity: number,
+    raw: number | undefined,
+    cancelled: boolean,
+    pushVelocity = velocity,
+  ) => {
     if (!readyToMove) {
-      pendingRelease = () => releaseEdge(velocity, raw, cancelled)
+      pendingRelease = () => releaseEdge(velocity, raw, cancelled, pushVelocity)
       return
     }
     if (lifecycle === 'completed' || interactionPhase !== 'held' || !stage) return
@@ -839,7 +847,7 @@ function createZoomController(
     interactionPhase = dismiss ? 'completing' : 'cancelling'
     completion.changed?.()
     const from = shown ?? fullWindow()
-    const push = { x: velocity, y: 0 }
+    const push = { x: pushVelocity, y: 0 }
     if (dismiss) run('dismiss', 'finish', from, stage.source, push, 1)
     else run('return', 'cancel', from, fullWindow(), push, 1)
   }
@@ -917,8 +925,8 @@ function createZoomController(
       }
       follow()
     },
-    resolveInteractive(velocity, raw, cancelled) {
-      if (plan.edge) releaseEdge(velocity, raw, cancelled)
+    resolveInteractive(velocity, raw, cancelled, decision) {
+      if (plan.edge) releaseEdge(velocity, raw, cancelled, restedVelocity(velocity, decision))
     },
     completeInteractive(velocity) {
       if (interactionPhase !== 'held') return

@@ -145,6 +145,24 @@ export class InteractiveContact {
     return this.presented
   }
 
+  /** A copy of the pose state, to sample a later time (a frame's presentation) without moving
+   * the live contact past an input that may still be stamped before it. The light is not
+   * copied. */
+  copy() {
+    const copy = new InteractiveContact(this.physics)
+    copy.epoch = this.epoch
+    copy.start = this.start && { ...this.start }
+    copy.current = this.current && { ...this.current }
+    copy.samples = this.samples.slice()
+    copy.follow = { ...this.follow }
+    copy.velocity = { ...this.velocity }
+    copy.sampledAt = this.sampledAt
+    copy.presented = this.presented
+    copy.releasedAt = this.releasedAt
+    copy.releasedPose = this.releasedPose
+    return copy
+  }
+
   /** Finger velocity (px/s) over the last 100 ms, fading once the finger stops reporting. */
   private measuredVelocity(at: number): Point {
     const last = this.samples.at(-1)

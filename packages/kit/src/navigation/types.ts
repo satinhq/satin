@@ -94,7 +94,8 @@ export interface TransitionController {
     finalRawProgress: number,
     cancelled: boolean,
     decision?: NavigationReleaseDecision,
-    /** The lift's event time (performance.now() clock): the release clock starts there. */
+    /** The lift's event time (performance.now() clock), recorded for diagnostics: the release
+     * clock starts when the release is installed, or later for a settling release. */
     liftAt?: number,
   ): void
   /** Resolves an interactive transition while preserving forward velocity. */

@@ -5,6 +5,13 @@ export type NavigationReleaseDecision = Readonly<{
   latestVelocity?: number
   averageAcceleration: number
   edgeFlick: boolean
+  /** How long the finger had been still when it lifted, in ms. */
+  stillMs?: number
+  /** The device's touch-sample interval measured in this gesture (median touchmove gap), ms. */
+  touchSampleMs?: number
+  /** How fast the finger was moving over its latest samples, pt/s: after a pause or a lift a
+   * point away, this is the speed it really had, where the recognizer's blend keeps the old one. */
+  movingSpeed?: number
 }>
 
 export const NAVIGATION_REVERSE_TOLERANCE_POINTS_PER_SECOND = 300

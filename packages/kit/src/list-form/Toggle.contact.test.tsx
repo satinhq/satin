@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act } from 'react'
+import { act, startTransition, Suspense, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Toggle, ToggleRow } from './ListForm.tsx'
+import { ownTouchDowns } from '../press/session/dispatcher.ts'
 
 afterEach(() => vi.useRealTimers())
 it('a stationary release toggles once without a click and preserves native label activation', () => {
@@ -179,5 +180,67 @@ it('a Toggle restores and can lift again when a modal stops pointer events', () 
   }
   act(() => root.unmount())
   time.mockRestore()
+  host.remove()
+})
+
+it('a touch during a render React has not committed uses the committed props', async () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const changed = vi.fn()
+  const never = new Promise<never>(() => {})
+  let disable: () => void = () => {}
+  function Suspends({ on }: { on: boolean }): null {
+    if (on) throw never
+    return null
+  }
+  function Fixture() {
+    const [disabled, setDisabled] = useState(false)
+    disable = () => startTransition(() => setDisabled(true))
+    return (
+      <Suspense fallback={null}>
+        <Toggle checked={false} onChange={changed} label="Wi-Fi" disabled={disabled} />
+        <Suspends on={disabled} />
+      </Suspense>
+    )
+  }
+  act(() => root.render(<Fixture />))
+  // The transition renders the Toggle disabled, then suspends: React keeps the enabled one.
+  await act(async () => disable())
+  const toggle = host.querySelector('[role=switch]')!
+  expect(toggle.getAttribute('aria-disabled')).toBeNull()
+  act(() => {
+    toggle.dispatchEvent(
+      new PointerEvent('pointerdown', { isPrimary: true, bubbles: true, pointerId: 9 }),
+    )
+    toggle.dispatchEvent(
+      new PointerEvent('pointerup', { isPrimary: true, bubbles: true, pointerId: 9 }),
+    )
+  })
+  expect(changed).toHaveBeenCalledExactlyOnceWith(true)
+  act(() => root.unmount())
+  host.remove()
+})
+
+it('while an open menu owns touches, a touch on a Toggle outside it starts no drag', () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const changed = vi.fn()
+  act(() => root.render(<Toggle checked={false} onChange={changed} label="Wi-Fi" />))
+  const toggle = host.querySelector('[role=switch]')!
+  // An open menu owns every touch-down outside it: the touch only closes the menu.
+  const release = ownTouchDowns(() => true)
+  act(() => {
+    toggle.dispatchEvent(
+      new PointerEvent('pointerdown', { isPrimary: true, bubbles: true, pointerId: 11 }),
+    )
+    toggle.dispatchEvent(
+      new PointerEvent('pointerup', { isPrimary: true, bubbles: true, pointerId: 11 }),
+    )
+  })
+  release()
+  expect(changed).not.toHaveBeenCalled()
+  act(() => root.unmount())
   host.remove()
 })

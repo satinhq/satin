@@ -73,6 +73,8 @@ function onTransitionEnd(event: TransitionEvent) {
   refresh()
 }
 function onMutations(mutations: MutationRecord[]) {
+  // Elements whose own change can restyle the symbols inside them.
+  const changed = new Set<Element>()
   for (const mutation of mutations) {
     const target =
       mutation.target instanceof Element ? mutation.target : mutation.target.parentElement
@@ -102,8 +104,20 @@ function onMutations(mutations: MutationRecord[]) {
       fontDeclarations(mutation.oldValue) === fontDeclarations(target.getAttribute('style'))
     )
       continue
-    schedule([...subscriptions.keys()].filter(element => target.contains(element)))
+    changed.add(target)
   }
+  if (!changed.size) return
+  // One pass over the symbols, each looking for a changed ancestor (or itself). Matching every
+  // record against every symbol grew with both: mounting a 1,000-row list (12,000 records, a
+  // symbol per row) spent ~5 s here.
+  const affected: Element[] = []
+  for (const element of subscriptions.keys())
+    for (let node: Element | null = element; node; node = node.parentElement)
+      if (changed.has(node)) {
+        affected.push(element)
+        break
+      }
+  schedule(affected)
 }
 export function useInheritedSymbolWeight(
   ref: RefObject<SVGSVGElement | null>,

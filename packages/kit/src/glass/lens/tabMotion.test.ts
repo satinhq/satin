@@ -693,30 +693,49 @@ it('keyboard and code-driven switches keep their own lens timing on the phone ba
   expect(codedEnd).toBeGreaterThan(pressedEnd + 100)
 })
 
-it('a held lens that travelled settles taller than one that never moved', () => {
+it('a held lens comes back to its held height after travelling, rising only briefly as it stops', () => {
+  const held = NATIVE_HELD_PHONE_COMPACT.height
   const still = phoneBar()
   still.down(49.5, 0, 0, 31)
   const travelled = phoneBar()
   travelled.down(215.5, 2, 0, 31)
+  let tallest = 0
   for (let at = 0; at <= 900; at += 16) {
     still.sample(at, false)
     travelled.sample(at, false)
+    tallest = Math.max(tallest, still.frame.height, travelled.frame.height)
   }
-  expect(travelled.frame.height).toBeGreaterThan(still.frame.height + 5)
-  // While a drag is moving the lens is not raised; it rises once the finger rests.
+  expect(Math.abs(travelled.frame.height - still.frame.height)).toBeLessThan(0.5)
+  expect(Math.abs(still.frame.height - held)).toBeLessThan(0.5)
+  // Press, a slow drag, a rest under the finger and a release: the lens flattens while it moves,
+  // rises at most about 2 pt as it stops and settles back, so it never reaches far above the bar.
   const dragged = phoneBar()
   dragged.down(49.5, 0, 0, 31)
   let at = 0
-  for (; at <= 300; at += 16) dragged.sample(at, false)
+  for (; at <= 300; at += 16) {
+    dragged.sample(at, false)
+    tallest = Math.max(tallest, dragged.frame.height)
+  }
   let moving = Infinity
-  for (let x = 49.5; x <= 290; x += 5, at += 16) {
+  for (let x = 49.5; x <= 120; x += 1.5, at += 16) {
     dragged.move(x, 31)
     dragged.sample(at, false)
     moving = Math.min(moving, dragged.frame.height)
+    tallest = Math.max(tallest, dragged.frame.height)
   }
-  for (const end = at + 600; at < end; at += 16) dragged.sample(at, false)
-  expect(moving).toBeLessThan(still.frame.height)
-  expect(dragged.frame.height).toBeGreaterThan(still.frame.height + 5)
+  for (const end = at + 900; at < end; at += 16) {
+    dragged.sample(at, false)
+    tallest = Math.max(tallest, dragged.frame.height)
+  }
+  expect(moving).toBeLessThan(held - 1)
+  expect(Math.abs(dragged.frame.height - held)).toBeLessThan(0.5)
+  dragged.up(at)
+  for (const end = at + 900; at < end; at += 16) {
+    dragged.sample(at, false)
+    tallest = Math.max(tallest, dragged.frame.height)
+  }
+  expect(tallest).toBeLessThanOrEqual(held + 2.5)
+  expect(tallest).toBeGreaterThan(held + 1)
 })
 
 it('a second drag during an unfinished switch measures the boundary from the tab being switched to', () => {
@@ -829,4 +848,87 @@ it('keeps the bar glow within its tap flash, fades it out by the settle, and nev
   const afterGap = gapped.barScale().glow
   expect(afterGap).toBeGreaterThan(0)
   expect(afterGap).toBeLessThanOrEqual(1.3)
+})
+
+it('a dragged phone lens trails a steady finger by a few points, as native does', () => {
+  const motion = phoneBar()
+  motion.down(49.5, 0, 0, 31)
+  let at = 0
+  for (; at <= 300; at += 16) motion.sample(at, false)
+  // 100 pt/s for half a second.
+  let lag = 0
+  for (let x = 49.5; x <= 99.5; x += 1.6, at += 16) {
+    motion.move(x, 31)
+    motion.sample(at, false)
+    lag = x - motion.frame.centre
+  }
+  expect(lag).toBeGreaterThan(4)
+  expect(lag).toBeLessThan(14)
+})
+
+it('the bounce after a drag stops is skipped under Reduce Motion, cut short by a new press and withheld while the lens is held back at the end', () => {
+  const held = NATIVE_HELD_PHONE_COMPACT.height
+  const dragTo = (motion: ReturnType<typeof phoneBar>, x1: number, reduced: boolean) => {
+    motion.down(49.5, 0, 0, 31)
+    let at = 0
+    for (; at <= 300; at += 16) motion.sample(at, reduced)
+    for (let x = 49.5; x <= x1; x += 2, at += 16) {
+      motion.move(x, 31)
+      motion.sample(at, reduced)
+    }
+    return at
+  }
+  const reduced = phoneBar()
+  let at = dragTo(reduced, 120, true)
+  let tallest = 0
+  for (const end = at + 600; at < end; at += 16) {
+    reduced.sample(at, true)
+    tallest = Math.max(tallest, reduced.frame.height)
+  }
+  expect(tallest).toBeLessThanOrEqual(held)
+
+  const interrupted = phoneBar()
+  at = dragTo(interrupted, 120, false)
+  for (const end = at + 80; at < end; at += 16) interrupted.sample(at, false)
+  interrupted.up(at)
+  at += 16
+  interrupted.down(120, 1, at, 31)
+  interrupted.sample(at, false)
+  const atPress = interrupted.frame.height
+  // The new press starts its own lens: the old bounce stops rising at once.
+  for (const end = at + 150; at < end; at += 16) {
+    interrupted.sample(at, false)
+    expect(interrupted.frame.height).toBeLessThanOrEqual(atPress + 0.1)
+  }
+
+  const pinned = phoneBar()
+  at = dragTo(pinned, 380, false)
+  tallest = 0
+  for (const end = at + 600; at < end; at += 16) {
+    pinned.sample(at, false)
+    tallest = Math.max(tallest, pinned.frame.height)
+  }
+  expect(tallest).toBeLessThanOrEqual(held + 0.5)
+})
+
+it('a lens held back at the end settles on the last tab, at rest height, once the finger lifts', () => {
+  const motion = phoneBar()
+  motion.down(49.5, 0, 0, 31)
+  let at = 0
+  for (; at <= 300; at += 16) motion.sample(at, false)
+  for (let x = 49.5; x <= 380; x += 4, at += 16) {
+    motion.move(x, 31)
+    motion.sample(at, false)
+  }
+  for (const end = at + 400; at < end; at += 16) motion.sample(at, false)
+  motion.up(at)
+  let tallest = 0
+  for (const end = at + 1500; at < end; at += 16) {
+    motion.sample(at, false)
+    tallest = Math.max(tallest, motion.frame.height)
+  }
+  expect(motion.selected).toBe(phoneCentres.length - 1)
+  expect(motion.frame.centre).toBeCloseTo(phoneCentres.at(-1)!, 1)
+  expect(motion.active).toBe(false)
+  expect(tallest).toBeLessThanOrEqual(NATIVE_HELD_PHONE_COMPACT.height + 0.5)
 })
