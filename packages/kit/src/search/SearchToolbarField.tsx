@@ -29,7 +29,7 @@ import { SymbolImage } from '../symbols/Symbol.tsx'
 import { TextField } from '../text-input/TextField.tsx'
 import { SearchSuggestionsPopover } from './SearchSuggestionsPopover.tsx'
 import { SearchScopesBar } from './SearchScopesBar.tsx'
-import type { Searchable } from './searchable.ts'
+import { searchScopesForText, type Searchable } from './searchable.ts'
 import { navigationChromeOf, ownBarParts, stackedOver, subscribeNever } from './searchChrome.ts'
 import { useSearchPresentation } from './useSearchPresentation.ts'
 
@@ -62,6 +62,7 @@ export function SearchToolbarField({
   drawer?: boolean
 }) {
   const darkAppearance = useGlassDarkAppearance()
+  const scopes = searchScopesForText(configuration)
   const tabSearch = useContext(PadSearchPresentationContext)
   const searchTab = useContext(PadSearchTabContext)
   const setSearchOwner = tabSearch?.setOwner
@@ -110,7 +111,7 @@ export function SearchToolbarField({
     }
   }, [host, item, ownsItem, pad, presented])
   useLayoutEffect(() => () => item.remove(), [item, ownsItem])
-  useSearchKeyboardMotion(rowRef, !navigation, presented)
+  useSearchKeyboardMotion(host, !navigation, presented)
   usePadSearchFieldMotion(rowRef, pad && !drawer, presented, searchTab !== null, liquid?.regions)
   useLayoutEffect(() => {
     if (!pad || !searchTab || !setSearchOwner || !presented || stacked) return
@@ -258,9 +259,9 @@ export function SearchToolbarField({
   return (
     <>
       {createPortal(row, ownsItem ? item : host)}
-      {navigation && (!pad || drawer) && configuration.scopes && presented && (
+      {navigation && (!pad || drawer) && scopes && presented && (
         <div data-satin-search-navigation-scopes="" data-satin-search-presented="">
-          <SearchScopesBar scopes={configuration.scopes} presented={presented} />
+          <SearchScopesBar scopes={scopes} presented={presented} />
         </div>
       )}
       {/* Mounted only while shown: the content's first-child geometry rules stay intact. */}

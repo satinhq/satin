@@ -482,3 +482,14 @@ describe('documents', () => {
     expect(here).toEqual([])
   })
 })
+
+it('observes pointer movement passively in capture and removes it at lift', () => {
+  const add = vi.spyOn(document, 'addEventListener')
+  const remove = vi.spyOn(document, 'removeEventListener')
+  register(target)
+  pointer('pointerdown', target)
+  const move = add.mock.calls.find(([type]) => type === 'pointermove')
+  expect(move?.[2]).toMatchObject({ passive: true, capture: true })
+  pointer('pointerup', target)
+  expect(remove).toHaveBeenCalledWith('pointermove', move?.[1], true)
+})

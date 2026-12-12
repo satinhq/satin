@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { forgetPresentation, presentationContext } from './canvasPresentation.ts'
+import { forgetPresentation, invalidatePresentation, presentationContext } from './canvasPresentation.ts'
 import { glassDeviceLimits } from './deviceLimits.ts'
 import type { GlassCanvas } from '../rendererContract.ts'
 import { glassNow, glassTiming, glassTimedAsync } from './profile.ts'
@@ -279,6 +279,7 @@ export class LayerDevice {
       if (this.device !== device) return
       if (lagTraceEnabled()) glassTiming('device-lost', glassNow(), info.reason)
       this.device = undefined
+      for (const layer of this.layers.values()) invalidatePresentation(layer.context)
       this.stats.deviceLosses++
       this.lastLoss = { reason: info.reason, message: info.message }
       const now = Date.now()

@@ -15,8 +15,11 @@ import { useGlassDarkAppearance } from '../app/appearance.ts'
 import { MaterialEffectContext } from './liquidContext.ts'
 import { glassPressHighlight } from './pressHighlight.ts'
 import { GlassContact, glassRegionClock, type GlassContactPhase } from './glassContact.ts'
+import { ownPhysicalContact, PRESS_CONTACT_CLICK_WINDOW_MS } from '../press/contactReceipt.ts'
 import { onPressTouchDown } from '../press/session/dispatcher.ts'
 import { GLASS_BACK_SWIPE, type GlassPressKind } from './contactPhysics.ts'
+import type { GlassInteraction } from './rendererContract.ts'
+import { SegmentGesture } from '../list-form/segmentGesture.ts'
 import { nearestSegment } from './lens/scopeSegments.ts'
 import {
   ToolbarMaterialContext,
@@ -593,9 +596,8 @@ export function GlassBackground({
   glass?: Glass
   interactive?: boolean
   /** @internal The selected segment the renderer draws inside this glass (the scope bar). With
-   * `onSelect`, the finger can lift and drag the thumb, and a released drag selects the nearest
-   * segment through it (a tap stays with the segment's own button). */
-  selection?: Readonly<{ index: number; count: number; onSelect?: (index: number) => void }>
+   * `onSelect`, a released drag or phone tap selects the destination through it. */
+  selection?: GlassBackgroundSelection
   /** @internal The search field's own glass parameters (GlassMaterial.recipe). */
   recipe?: 'searchField'
   /** @internal Resting bar fields share the toolbar material transaction. */
@@ -612,7 +614,10 @@ export function GlassBackground({
   const material = recipe ? { ...base, recipe } : base
   const materialKey = JSON.stringify(material)
   const selectionRef = useRef(selection)
-  selectionRef.current = selection
+  // Document listeners must never see options from a suspended or discarded render.
+  useLayoutEffect(() => {
+    selectionRef.current = selection
+  }, [selection])
   useLayoutEffect(() => {
     const target = canvas.current?.parentElement
     if (!target || !canvas.current) return
@@ -644,6 +649,7 @@ export function GlassBackground({
         selection: selectionRef.current && {
           index: selectionRef.current.index,
           count: selectionRef.current.count,
+          phone: selectionRef.current.phone,
         },
         layer: { id: 'navigation-chrome', depth: 100, attachment: { kind: 'fixed' } },
       },
@@ -660,18 +666,19 @@ export function GlassBackground({
   }, [id, liquid?.regions, shape, materialKey, draggableSelection, toolbarMaterial])
   useSelectionThumbContact(id, canvas, selectionRef, draggableSelection)
   const selectionIndex = selection?.index,
-    selectionCount = selection?.count
+    selectionCount = selection?.count,
+    phone = selection?.phone
   // Glass without a selection never talks to the renderer about one.
   const hadSelection = useRef(false)
   useLayoutEffect(() => {
     const next =
       selectionIndex === undefined || selectionCount === undefined
         ? undefined
-        : { index: selectionIndex, count: selectionCount }
+        : { index: selectionIndex, count: selectionCount, phone }
     if (!next && !hadSelection.current) return
     hadSelection.current = !!next
     liquid?.regions?.updateSelection(id, next)
-  }, [id, liquid?.regions, selectionIndex, selectionCount])
+  }, [id, liquid?.regions, selectionIndex, selectionCount, phone])
   useLayoutEffect(() => {
     const host = canvas.current?.parentElement
     if (!interactive || !host || !liquid?.regions) return
@@ -780,7 +787,7 @@ function hostedEditor(region: HTMLElement | null, target: EventTarget | null) {
  * TabMotion) lifts, follows and snaps; this delivers the finger in region-local px. A drag that
  * grabbed the thumb (pressed on the selected segment) and is released more than 3 px from its
  * start selects the nearest segment; so does a finger that pressed another segment and slid off
- * it. A tap is left to the segment's own button, which selects with its haptic tick. Any other end
+ * it. A phone tap commits on release, retaining the label default for the tick. Any other end
  * (a scroll or back swipe took the touch, a cancel) returns the thumb to the selection.
  */
 function useSelectionThumbContact(
@@ -790,51 +797,90 @@ function useSelectionThumbContact(
   enabled: boolean,
 ) {
   const liquid = useContext(MaterialEffectContext)
+  // Request a commit even if the parent ignores the callback. A newer contact replaces
+  // the registry entry, so a delayed commit can never redirect that contact.
+  const [release, setRelease] = useState<GlassInteraction>()
+  useLayoutEffect(() => {
+    const regions = liquid?.regions
+    const current = selection.current
+    if (!release || !regions || !current || regions.interactions.get(id) !== release) return
+    if (current.index !== release.selectionRelease)
+      regions.interact({
+        regionId: id,
+        phase: 'rest',
+        epoch: glassRegionClock.stamp(id, performance.timeOrigin + performance.now()),
+        selectionCommitted: current.index,
+      })
+  }, [id, liquid?.regions, release, selection])
   useLayoutEffect(() => {
     const host = canvas.current?.parentElement
     const regions = liquid?.regions
     if (!enabled || !host || !regions) return
     // Where the finger went down: its x when it grabbed the thumb, else the segment it pressed.
-    let thumbStartX: number | undefined
-    let pressedSegment: number | undefined
+    let label: HTMLLabelElement | null = null
+    let gesture: SegmentGesture | undefined
     let lastX = 0
     const contact = new GlassContact({
       yieldsTo: owner => owner !== 'back-swipe',
+      ownsNativePan: () => !!gesture?.horizontal,
       region: () => id,
-      send: (phase, point, epoch, end) => {
-        const bounds = host.getBoundingClientRect()
+      send: (phase, point, epoch, end, session) => {
+        // The session measures on down and again on every unclaimed move and up.
+        // A joined control or a platform handoff may have different or stale bounds.
+        const state = session?.control === host ? session.state() : undefined
+        const bounds = state && !state.claim ? state.bounds : host.getBoundingClientRect()
         if (point) lastX = point.x - bounds.left
         const released = phase === 'releasing' && end === 'up'
         const live = phase === 'pressed' || phase === 'dragging' || released
-        regions.interact({
+        const current = selection.current
+        if (!current) return
+        const width = bounds.right - bounds.left
+        const cell = current.phone
+          ? Math.min(current.count - 1, Math.max(0, Math.floor((lastX / width) * current.count)))
+          : nearestSegment(lastX, width, current.count)
+        if (phase === 'pressed') gesture = new SegmentGesture(lastX, point!.y, cell)
+        const segment =
+          gesture && point ? gesture.update(lastX, point.y, width, current.count) : cell
+        // The finger can rest anywhere in a selected cell. Don't move the
+        // lens to that offset until this is actually a horizontal drag.
+        if (current.phone && phase === 'dragging' && !gesture?.horizontal) return
+        let destination = current.index
+        if (
+          released &&
+          gesture &&
+          (gesture.horizontal ||
+            (current.phone && (gesture.vertical || gesture.start !== current.index)))
+        ) {
+          if (!gesture.vertical) destination = current.phone ? segment : cell
+          if (session)
+            ownPhysicalContact(host.ownerDocument, contact, PRESS_CONTACT_CLICK_WINDOW_MS, {
+              pointerId: session.pointerId,
+              nativeLabel:
+                gesture.horizontal || gesture.vertical ? undefined : (label ?? undefined),
+              matchGesture: true,
+            })
+        }
+        const input: GlassInteraction = {
           regionId: id,
           phase: live ? phase : 'rest',
           epoch,
-          contact: { x: lastX, y: bounds.height / 2 },
-        })
-        const current = selection.current
-        if (!current) return
-        const segment = nearestSegment(lastX, bounds.width, current.count)
-        if (phase === 'pressed') {
-          // Only a press on the selected segment grabs the thumb (SelectionThumb.input).
-          thumbStartX = segment === current.index ? lastX : undefined
-          pressedSegment = segment === current.index ? undefined : segment
+          ...(phase === 'pressed' && { selectionCommitted: current.index }),
+          ...(released && { selectionRelease: destination }),
+          contact: { x: lastX, y: (bounds.bottom - bounds.top) / 2 },
         }
-        if (released && segment !== current.index) {
-          const draggedThumb = thumbStartX !== undefined && Math.abs(lastX - thumbStartX) > 3
-          // Native selects the segment under a finger that pressed another segment and slid
-          // off it; a release on the pressed segment is its button's click (and haptic tick).
-          const slidOff = pressedSegment !== undefined && segment !== pressedSegment
-          if (draggedThumb || slidOff) current.onSelect?.(segment)
+        regions.interact(input)
+        if (destination !== current.index) {
+          setRelease(input)
+          current.onSelect?.(destination)
         }
         if (!live || released) {
-          thumbStartX = undefined
-          pressedSegment = undefined
+          gesture = undefined
         }
       },
     })
     const down = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0) return
+      label = event.target instanceof Element ? event.target.closest('label') : null
       // The bar is its own control: a disabled bar ends the touch's session.
       contact.down(event, host, host)
     }
@@ -854,5 +900,6 @@ function useSelectionThumbContact(
 type GlassBackgroundSelection = Readonly<{
   index: number
   count: number
+  phone?: boolean
   onSelect?: (index: number) => void
 }>

@@ -1,3 +1,4 @@
+import { presentationMip } from './presentationDiffusion.ts'
 import { recordPresentation } from './canvasPresentation.ts'
 import {
   canvasSubmissionCosts,
@@ -51,6 +52,7 @@ import {
 } from './areaMips.ts'
 import {
   drawsMemberHighlight,
+  encodesTint,
   encodeMaterial,
   barTint,
   encodeTabSelection,
@@ -225,6 +227,7 @@ export class WebGPURaster {
   setSubmissionGate(allowed: () => boolean) {
     this.submissionAllowed = allowed
   }
+  private menuInResult = false
   private resultOwner = `raster-result-${++nextRaster}`
   private device!: GPUDevice
   private context!: GPUCanvasContext
@@ -286,6 +289,8 @@ export class WebGPURaster {
   private suspended = false
   private covered = false
   private initialized = false
+  // Only the root diagnostic raster exposes arbitrary pyramid levels via "stage".
+  private regionPresenter = false
   onLoss = () => {}
   onRestore = () => {}
   /** `presentPixels` counts fragments the layer-sized result/present passes shade; `presentAttachmentPixels` what they would shade unscissored. */
@@ -309,6 +314,7 @@ export class WebGPURaster {
   ) {
     if (this.initialized) throw Error('WebGPU renderer already initialized')
     this.initialized = true
+    this.regionPresenter = !!presenter
     this.canvas = canvas
     this.owner = owner
     this.belowScrollEdges = layer.attachment.kind === 'scroll'
@@ -373,6 +379,7 @@ export class WebGPURaster {
     const region = new WebGPURaster()
     region.setSubmissionGate(this.submissionAllowed)
     region.initialized = true
+    region.regionPresenter = true
     region.canvas = this.canvas
     region.context = this.context
     region.owner = this.owner
@@ -396,6 +403,7 @@ export class WebGPURaster {
   private allocatedStorage?: string
   private release() {
     this.allocatedStorage = undefined
+    this.menuInResult = false
     this.directMaterial = undefined
     this.materialTail = undefined
     for (const lease of this.textureLeases) lease.release()
@@ -423,7 +431,7 @@ export class WebGPURaster {
     if (usesBarKernel(spec)) inputs.add('source').add('pyramid')
     if (usesBarKernel(spec) && spec.tabSelection)
       inputs.add('composed').add('horizontal').add('vertical')
-    const target = (name: string, x: number, y: number, mip = false) => {
+    const target = (name: string, x: number, y: number, mip: boolean | number = false) => {
       const source = ['front', 'rear', 'glyphs'].indexOf(name)
       const lease = this.graph.target(
         name,
@@ -493,7 +501,7 @@ export class WebGPURaster {
       'pyramid',
       pyramidSize(sampleWidth * resolution * scale),
       pyramidSize(sampleHeight * resolution * scale),
-      true,
+      this.pyramidLevels(spec, resolution),
     )
     target(
       'horizontal',
@@ -1664,6 +1672,7 @@ export class WebGPURaster {
     const resultKey = `${imageKey}#${setupKey}#${this.scrollY}#${navKey}#${x}#${this.lensDebug}#${backdropKey}#${tail}`
     if (this.timing || !this.graph.matches(targets.result, resultKey)) {
       this.directMaterial = undefined
+      this.menuInResult = false
       this.materialTail = undefined
       const liftAtRest = setup.liftOverlay && !(setup.lift && setup.lift.amount > 0)
       if (liftAtRest || spec.restHidden || (spec.opacity === 0 && !spec.prewarmTransparent)) {
@@ -1989,7 +1998,16 @@ export class WebGPURaster {
         directSourceDraw,
       )
     else if (baseResult === targets.result && tail === 'material') {
-      encodeMaterial(encoder, this.passes, targets, layout, material, directTextures, clearSource)
+      encodeMaterial(
+        encoder,
+        this.passes,
+        targets,
+        layout,
+        material,
+        directTextures,
+        clearSource,
+        this.sheetCapture,
+      )
       // The material target holds this result until another surface writes that scratch.
       this.graph.mark(targets.material, resultKey)
       this.materialTail = {
@@ -2003,8 +2021,35 @@ export class WebGPURaster {
         ]),
       }
     } else if (baseResult === targets.result) {
-      encodeMaterial(encoder, this.passes, targets, layout, material, directTextures, clearSource)
-      this.encodeResultPresent(encoder, layout, frame.sampleRect)
+      // Ordinary menus already rasterize in result coordinates. Redirect only this
+      // draw, never the leased scratch or a later tint, ink, shadow or lift pass.
+      const menuInResult =
+        spec.materialProfile === 'menu' &&
+        spec.variant !== 'clear' &&
+        !spec.treatment &&
+        !spec.ink &&
+        !spec.tabSelection &&
+        !encodesTint(spec) &&
+        !drawsMemberHighlight(spec) &&
+        !setup.lift &&
+        !setup.liftOverlay &&
+        !this.timing &&
+        !this.lensDebug &&
+        !resultPathForced() &&
+        targets.material.width === targets.result.width &&
+        targets.material.height === targets.result.height
+      encodeMaterial(
+        encoder,
+        this.passes,
+        menuInResult ? { ...targets, material: targets.result } : targets,
+        layout,
+        material,
+        directTextures,
+        clearSource,
+        this.sheetCapture,
+      )
+      this.menuInResult = menuInResult
+      if (!menuInResult) this.encodeResultPresent(encoder, layout, frame.sampleRect)
       if (spec.tabSelection)
         encodeTabSelection(encoder, this.passes, targets, this.graph, layout, baseKey, !!setup.lift)
     }
@@ -2035,6 +2080,24 @@ export class WebGPURaster {
     if (lagTraceEnabled())
       traceResult(targets.result.texture, this.resultEmpty ? null : targets.source.texture)
   }
+  /** Region backdrop and preview use source or glyphs directly (contextComposite).
+   * Keep the base dimensions for material uniforms, but never build an unread chain.
+   * A contextMenu still runs the menu shader and needs its complete pyramid. */
+  private pyramidLevels(spec: SurfaceRenderSpec, resolution: number): number | true {
+    if (!this.regionPresenter) return true
+    switch (spec.treatment) {
+      case 'contextBackdrop':
+      case 'contextPreview':
+        return 0
+      case 'sheet':
+      case 'alert':
+      case 'confirmation':
+        return 1 + Math.ceil(presentationMip(resolution))
+      default:
+        return true
+    }
+  }
+
   /** The composited backdrop under the surface (source target) and its blur pyramid, re-encoded
    * only when the capture, pose, scroll or backdrop under it changed. */
   private encodeCapture(frame: ResultFrame, scale: number) {
@@ -2063,14 +2126,17 @@ export class WebGPURaster {
       setup.navigationAtlas,
       backdropKey,
     ])
-    // Plain clear glass without a presentation treatment reads targets.source directly and never
-    // samples targets.pyramid. Treatments ('sheet', 'alert', 'confirmation', 'contextMenu') do
-    // sample targets.pyramid (rasterMaterial.ts), so they must still build it.
-    const needsPyramid = spec.variant !== 'clear' || !!spec.treatment
+    const needsPyramid =
+      (spec.variant !== 'clear' || !!spec.treatment) && this.pyramidLevels(spec, resolution) !== 0
     const captured =
       !this.timing &&
       this.graph.matches(targets.source, captureKey) &&
       (!needsPyramid || this.graph.matches(targets.pyramid, captureKey))
+    // Only this raster may reuse its own diffusion, and only while its capture
+    // still matches. Rebuilding either input (even at the same key) starts afresh.
+    if (spec.treatment !== 'sheet' || this.timing) this.sheetCapture = undefined
+    else if (!captured || this.captureKey !== captureKey || !this.sheetCapture)
+      this.sheetCapture = {}
     this.captureKey = captureKey
     if (captured) return
     if (lagTraceEnabled()) traceCapture(targets.source.texture)
@@ -2213,6 +2279,7 @@ export class WebGPURaster {
   private directMaterial?: DirectMaterial
   /** What the last backdrop capture encoded or kept (the source and pyramid's FrameGraph key). */
   private captureKey = ''
+  private sheetCapture?: object
   /** Whether the direct material's inputs still hold what it was encoded from. Another surface
    * of the same region (its lift overlay) captures the same backdrop into them; anything else
    * means the material must be encoded again before it is drawn. */
@@ -2495,12 +2562,21 @@ export class WebGPURaster {
       )
       lensSource = targets.vertical
     }
+    // Scope ink already went through the bar's growth and opacity
+    // transforms in baseResult. Refract that exact image, with no second
+    // glyph pass. The horizontal blur scratch is dead after composition.
+    let glyphSource = targets.glyphs
+    if (lift.profile === 'scope') {
+      lensSource = targets.liftRest
+      glyphSource = targets.horizontal
+      passes.clear(encoder, glyphSource)
+    }
     passes.kernel(
       encoder,
       'sharedLift',
       targets.result,
       sharedLiftUniforms(layout, lift, optics, capsule, this.lensDebug, lensAmount),
-      { uRestSource: targets.liftRest, uClearSource: lensSource, uGlyphSource: targets.glyphs },
+      { uRestSource: targets.liftRest, uClearSource: lensSource, uGlyphSource: glyphSource },
       true,
     )
   }
@@ -2536,7 +2612,7 @@ export class WebGPURaster {
       this.encodeResultPresent(encoder, tail.layout, this.sampleRectangle())
       submitCanvasCommands(this.device, encoder, encoder.finish())
     }
-    const target = this.targets[name]
+    const target = this.targets[name === 'material' && this.menuInResult ? 'result' : name]
     if (!target) throw Error(`Glass stage "${stage}" is not materialized on this raster`)
     const width = Math.max(1, target.width >> level)
     const height = Math.max(1, target.height >> level)

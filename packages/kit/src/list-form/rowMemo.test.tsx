@@ -13,7 +13,8 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { Button, LabeledContent, List, Toggle } from '../public/controls.tsx'
 import type { ToggleStyle } from '../public/controlStyle.tsx'
-import { Section } from './ListForm.tsx'
+import { Alert } from '../presentation/Presentation.tsx'
+import { ListRow, Section } from './ListForm.tsx'
 import {
   ROW_ACTIONS,
   ROW_BUDGET,
@@ -276,6 +277,43 @@ describe('rows in a list', () => {
     renders.length = 0
     ;(globalThis as { pressed?: string[] }).pressed = []
   })
+  it('does not render any of 1,000 unchanged labels again beside a wrapped alert', () => {
+    function Notice() {
+      return (
+        <Alert
+          title="Notice"
+          isPresented={false}
+          onPresentedChange={() => {}}
+          actions={[{ id: 'ok', label: 'OK' }]}
+        />
+      )
+    }
+    const rows = () => (
+      <List id="many">
+        <Section>
+          {Array.from({ length: 1000 }, (_, id) => (
+            <ListRow key={id}>
+              <Probe id={String(id)} />
+            </ListRow>
+          ))}
+          <Notice />
+        </Section>
+      </List>
+    )
+    act(() => root!.render(rows()))
+    expect(renders).toHaveLength(1000)
+    renders.length = 0
+    const styles = vi.spyOn(globalThis, 'getComputedStyle')
+    try {
+      act(() => root!.render(rows()))
+      expect(renders).toEqual([])
+      expect(
+        styles.mock.calls.filter(([element]) => element.closest('[role=listitem]')),
+      ).toHaveLength(0)
+    } finally {
+      styles.mockRestore()
+    }
+  }, 60000)
   it('keeps rows whose props are equal by content when the screen re-renders', () => {
     act(() => root!.render(screen(1)))
     renders.length = 0
@@ -503,4 +541,49 @@ it('updates a list label that displays fields in their supplied order', () => {
   expect(node.querySelector('[data-name]')?.textContent).toBe('Alex Lee')
   act(() => root!.render(view({ last: 'Lee', first: 'Alex' })))
   expect(node.querySelector('[data-name]')?.textContent).toBe('Lee Alex')
+})
+
+it('bounds style, layout and render work for a single update inside a long section', async () => {
+  const list = (selected: number) => (
+    <List id="updates">
+      <Section>
+        {Array.from({ length: 64 }, (_, id) => (
+          <Button key={id} onPress={() => {}}>
+            <Probe id={id === selected ? 'selected' : String(id)} />
+          </Button>
+        ))}
+      </Section>
+    </List>
+  )
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  await act(async () => root!.render(list(-1)))
+  await settle()
+  const style = vi.spyOn(window, 'getComputedStyle')
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+  async function check(change: () => void, expected: string[]) {
+    renders.length = 0
+    style.mockClear()
+    rect.mockClear()
+    await act(async () => change())
+    await settle()
+    expect(renders).toEqual(expected)
+    expect(style.mock.calls.length).toBeLessThan(12)
+    expect(rect.mock.calls.length).toBeLessThan(12)
+  }
+  try {
+    const label = node.querySelector<HTMLElement>('[data-probe="4"]')!
+    await check(() => {
+      label.firstChild!.nodeValue = 'Four'
+    }, [])
+    await check(() => {
+      label.className = 'updated'
+    }, [])
+    await check(() => label.append(document.createElement('b')), [])
+    await check(() => root!.render(list(-1)), [])
+    await check(() => root!.render(list(8)), ['selected'])
+    expect(node.querySelector('[data-probe="selected"]')).not.toBeNull()
+  } finally {
+    style.mockRestore()
+    rect.mockRestore()
+  }
 })

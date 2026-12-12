@@ -258,6 +258,7 @@ export function defineFileStore(config: { name: string }): FileStore {
       .then(() => {})
       .finally(() => {
         sweeping = undefined
+        armCollection()
         if (rerunSweep) scheduleSweep()
         else if (blocked && collectionRetries < 3) {
           collectionRetries++
@@ -419,15 +420,21 @@ export function defineFileStore(config: { name: string }): FileStore {
       for (const holder of heldLeases) lostPayloads.set(holder.payload, failure)
     })
   }
-  const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible'
+  let pageHidden = false
+  const visible = () =>
+    !pageHidden && (typeof document === 'undefined' || document.visibilityState === 'visible')
   const armCollection = () => {
-    if (collectionTimer) clearInterval(collectionTimer)
-    collectionTimer = undefined
-    if (closed || !visible()) return
+    // Only a completed sweep discovers retired payloads. Never postpone an existing retry.
+    if (closed || typeof window === 'undefined' || !visible() || !retired.size) {
+      clearInterval(collectionTimer)
+      collectionTimer = undefined
+      return
+    }
+    if (collectionTimer !== undefined) return
     collectionTimer = setInterval(() => {
       if (visible() && retired.size)
         void restoring.then(() => {
-          if (!closed) return sweep(false, true)
+          if (!closed && visible()) return sweep(false, true)
         })
     }, 120_000)
   }
@@ -440,11 +447,17 @@ export function defineFileStore(config: { name: string }): FileStore {
       })
   }
   let collectionChannel: BroadcastChannel | undefined
+  const pagehide = () => {
+    pageHidden = true
+    armCollection()
+  }
   const pageshow = (event: PageTransitionEvent) => {
+    pageHidden = false
     if (event.persisted) restoring = restoring.then(repin)
     becameVisible()
   }
   if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', pagehide)
     window.addEventListener('pageshow', pageshow)
     document.addEventListener('visibilitychange', becameVisible)
     armCollection()
@@ -875,6 +888,7 @@ export function defineFileStore(config: { name: string }): FileStore {
       if (sweepTimer) clearTimeout(sweepTimer)
       if (collectionTimer) clearInterval(collectionTimer)
       if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', pagehide)
         window.removeEventListener('pageshow', pageshow)
         document.removeEventListener('visibilitychange', becameVisible)
       }

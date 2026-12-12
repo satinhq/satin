@@ -533,6 +533,9 @@ export class RegionBridge {
   private foregroundRevision = 0
   private epoch = 0
   private serial = Promise.resolve()
+  /** Only readers that have not yet sampled the DOM may share a scene. A
+   * source or navigation transaction in between is an ordering boundary. */
+  private queuedRead?: { epoch: number; tail: Promise<void> }
   private canvases = new Map<
     HTMLCanvasElement,
     {
@@ -1251,7 +1254,7 @@ export class RegionBridge {
       if (epoch !== this.epoch || !this.registry || document.hidden) return
       cancelAnimationFrame(this.frame)
       this.frame = 0
-      void this.refresh().catch(this.fail)
+      this.refreshInvalidation()
     })
   }
   /** A glass element started or ended a shape track: send it now, then refresh as usual. */
@@ -1292,7 +1295,7 @@ export class RegionBridge {
       this.refreshCauses.clear()
       if (lagTraceEnabled())
         lagMark({ stage: 'region-frame-wait', at: requested, ms: glassNow() - requested })
-      void this.refresh().catch(this.fail)
+      this.refreshInvalidation()
     })
   }
   private appearance: 'light' | 'dark'
@@ -1530,14 +1533,38 @@ export class RegionBridge {
       hold.release()
     }
   }
-  async refresh() {
+  private refreshInvalidation() {
     const epoch = this.epoch
-    await this.navigationHold?.promise
-    // Waiting inside serial would block sourceChanged behind the very scene asking for
-    // new source pixels. Keep the source/scene transaction queue free during capture.
-    await this.coverage?.(() => this.sampleRects())
-    if (epoch !== this.epoch) return
-    return this.enqueue(() => this.refreshNow(epoch, false))
+    const queued = this.queuedRead
+    if (queued?.epoch === epoch && queued.tail === this.serial) return
+    const read = { epoch, tail: this.serial }
+    this.queuedRead = read
+    void this.readWhenCovered(read).catch(this.fail)
+  }
+  refresh() {
+    return this.readWhenCovered()
+  }
+  private async readWhenCovered(read?: NonNullable<RegionBridge['queuedRead']>) {
+    const epoch = this.epoch
+    const release = () => {
+      if (this.queuedRead === read) this.queuedRead = undefined
+    }
+    try {
+      await this.navigationHold?.promise
+      // Waiting inside serial would block sourceChanged behind the very scene asking for
+      // new source pixels. Keep the source/scene transaction queue free during capture.
+      await this.coverage?.(() => this.sampleRects())
+      if (epoch !== this.epoch) return
+      const result = this.enqueue(() => {
+        // Changes during an upload need another scene, even in the same frame.
+        release()
+        return this.refreshNow(epoch, false)
+      })
+      if (read) read.tail = this.serial
+      await result
+    } finally {
+      release()
+    }
   }
   /** Draws the navigation's region scene before its motion starts. A navigation that stops
    * being `current` meanwhile ends quietly (AbortError). Input during the transition (a press,

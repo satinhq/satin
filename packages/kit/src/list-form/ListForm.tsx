@@ -1,5 +1,6 @@
 import type { SystemColorName } from '../public/colors.ts'
 import { NavigationPaneContext } from '../navigation/navigationContext.tsx'
+import { useSegmentPicker } from './segmentPicker.ts'
 import { SensoryButton } from '../haptics/SensoryButton.tsx'
 import { StepperButton } from './StepperButton.tsx'
 import { SymbolImage, type SymbolName } from '../symbols/Symbol.tsx'
@@ -28,12 +29,15 @@ import {
   forwardRef,
   isValidElement,
   useId,
+  useEffectEvent,
+  useState,
   useContext,
   useLayoutEffect,
   useMemo,
   useRef,
   type ForwardRefExoticComponent,
   type RefAttributes,
+  type RefObject,
   type CSSProperties,
   type ReactNode,
 } from 'react'
@@ -289,20 +293,137 @@ const ListRowBody = rowBody<ListRowProps>(function ListRowBody({
 // React components may render null, portals, or hidden helpers. Keep them mounted,
 // but derive row participation from their local output rather than their type.
 function hasRowContent(node: Node): boolean {
-  return [...node.childNodes].some(child => {
-    if (child.nodeType === Node.TEXT_NODE) return Boolean(child.textContent)
-    if (!(child instanceof Element)) return false
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === Node.TEXT_NODE && child.textContent) return true
+    if (!(child instanceof Element)) continue
     // A presentation's <dialog> is shown in the top layer, never inside the row (Sheet, Alert).
     if (
       child.matches(
-        'script, style, template, dialog, [hidden], input[type="hidden"], [data-satin-edit-control]',
+        'script, style, template, dialog, [hidden], input[type="hidden"], [data-satin-edit-control], [data-satin-swipe-face-tint]',
       )
     )
-      return false
-    if (getComputedStyle(child).display === 'none') return false
-    if (child.hasAttribute('data-satin-list-row-options')) return hasRowContent(child)
-    return true
+      continue
+    if (getComputedStyle(child).display === 'none') continue
+    if (child.hasAttribute('data-satin-list-row-options')) {
+      if (hasRowContent(child)) return true
+    } else if (child.hasAttribute('data-satin-row-actions')) {
+      // An editable row (onDelete, swipe actions) wraps its content in the action host.
+      const face = child.querySelector('[data-satin-row-action-content]')
+      if (face && hasRowContent(face)) return true
+    } else return true
+  }
+  return false
+}
+
+// Keep participation and boundary metadata on the DOM rows themselves. A mutation can
+// change its owning row and the two visible neighbours, including across hidden helpers.
+function observeRows(parent: HTMLElement, outer: boolean) {
+  const item = 'data-satin-section-item'
+  const empty = 'data-satin-empty-row'
+  const group = '[data-satin-list-section]'
+  const adjacent = (row: Element, side: 'previousElementSibling' | 'nextElementSibling') => {
+    let next = row[side]
+    while (next?.hasAttribute(empty)) next = next[side]
+    return next
+  }
+  const boundary = (row: Element | null) => !row?.hasAttribute(item) || !!row.querySelector(group)
+  const set = (row: Element, name: string, value: string) => {
+    // Even an identical setAttribute notifies observers (including inherited symbol weight).
+    if (row.getAttribute(name) !== value) row.setAttribute(name, value)
+  }
+  // The outer list's first and last visible children take its leading and terminal margins,
+  // which positional selectors would give an empty presentation row. Only the run of empty
+  // rows at each end is walked.
+  const edges: { first?: Element | null; last?: Element | null } = {}
+  const mark = (side: 'first' | 'last', element: Element | null) => {
+    if (edges[side] === element) return
+    const name = side === 'first' ? 'data-satin-list-start' : 'data-satin-list-end'
+    edges[side]?.removeAttribute(name)
+    element?.setAttribute(name, '')
+    edges[side] = element
+  }
+  function markEdges() {
+    let first = parent.firstElementChild
+    while (first?.hasAttribute(empty)) first = first.nextElementSibling
+    let last = parent.lastElementChild
+    while (last?.hasAttribute(empty)) last = last.previousElementSibling
+    mark('first', first)
+    mark('last', last)
+  }
+  function update(dirty: Set<Element>) {
+    const changed = new Set<Element>()
+    for (const row of dirty) {
+      if (row.hasAttribute(item)) {
+        const hidden = !hasRowContent(row)
+        row.toggleAttribute(empty, hidden)
+        set(row, 'role', hidden || row.querySelector(group) ? 'presentation' : 'listitem')
+      }
+    }
+    // Resolve neighbours only after the whole batch has its final visibility.
+    for (const row of dirty) {
+      if (!row.hasAttribute(empty)) changed.add(row)
+      // Only walk outwards at the edges of a dirty run. Mounting a long run of
+      // empty helpers must not walk the same hidden siblings for every helper.
+      for (const side of ['previousElementSibling', 'nextElementSibling'] as const) {
+        const sibling = row[side]
+        if (!sibling || dirty.has(sibling)) continue
+        const neighbour = adjacent(row, side)
+        if (neighbour) changed.add(neighbour)
+      }
+    }
+    for (const row of changed) {
+      const next = adjacent(row, 'nextElementSibling')
+      row.toggleAttribute(
+        'data-satin-next-header',
+        !!next?.querySelector('[data-satin-section-header]'),
+      )
+      row.toggleAttribute(
+        'data-satin-next-empty-state',
+        !!next?.querySelector('[data-satin-empty-state]'),
+      )
+      if (!row.hasAttribute(item)) continue
+      row.toggleAttribute('data-satin-first-row', boundary(adjacent(row, 'previousElementSibling')))
+      const last = boundary(next)
+      set(row, 'data-satin-last-row', String(last))
+      row.toggleAttribute('data-satin-row-group-end', !!next && last)
+    }
+    if (outer) markEdges()
+  }
+  function apply(records: MutationRecord[]) {
+    const dirty = new Set<Element>()
+    const add = (node: Node | null) => {
+      if (node instanceof Element && node.parentElement === parent) dirty.add(node)
+    }
+    for (const record of records) {
+      if (record.target === parent) {
+        for (const node of record.addedNodes) add(node)
+        add(record.previousSibling)
+        add(record.nextSibling)
+        continue
+      }
+      if (
+        record.type === 'attributes' &&
+        !record.target.parentElement?.matches(
+          '[data-satin-section-item], [data-satin-list-row-options]',
+        )
+      )
+        continue
+      let row: Node | null = record.target
+      while (row && row.parentElement !== parent) row = row.parentElement
+      add(row)
+    }
+    if (dirty.size) update(dirty)
+  }
+  update(new Set(parent.children))
+  const observer = new MutationObserver(apply)
+  observer.observe(parent, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['hidden', 'style', 'class'],
   })
+  return { parent, flush: () => apply(observer.takeRecords()), stop: () => observer.disconnect() }
 }
 
 function ListItems({ children, section = false }: { children: ReactNode; section?: boolean }) {
@@ -311,67 +432,26 @@ function ListItems({ children, section = false }: { children: ReactNode; section
   // An empty map must stay registered to animate its first insertion and last removal.
   const { rows: motionGroup, scope } = useRowMotionGroup(true)
   const order = JSON.stringify(rows.map(row => row.key))
+  const tracking = useRef<ReturnType<typeof observeRows> | undefined>(undefined)
+  useLayoutEffect(
+    () => () => {
+      tracking.current?.stop()
+      tracking.current = undefined
+    },
+    [],
+  )
   useLayoutEffect(() => {
     const parent = parentRef.current
     if (!parent) return
-    const update = () => {
-      const siblings = [...parent.children]
-      const visible = siblings.filter(item => {
-        if (!item.hasAttribute('data-satin-section-item')) return true
-        const empty = !hasRowContent(item)
-        item.toggleAttribute('data-satin-empty-row', empty)
-        const group = item.querySelector('[data-satin-list-section]')
-        item.setAttribute('role', empty || group ? 'presentation' : 'listitem')
-        return !empty
-      })
-      visible.forEach((item, index) => {
-        const next = visible[index + 1]
-        item.toggleAttribute(
-          'data-satin-next-header',
-          Boolean(next?.querySelector('[data-satin-section-header]')),
-        )
-        item.toggleAttribute(
-          'data-satin-next-empty-state',
-          Boolean(next?.querySelector('[data-satin-empty-state]')),
-        )
-        if (!item.hasAttribute('data-satin-section-item')) return
-        const isBoundary = (sibling: Element | undefined) =>
-          !sibling ||
-          !sibling.hasAttribute('data-satin-section-item') ||
-          sibling.querySelector('[data-satin-list-section]') !== null
-        item.toggleAttribute('data-satin-first-row', isBoundary(visible[index - 1]))
-        item.setAttribute('data-satin-last-row', String(isBoundary(visible[index + 1])))
-        item.toggleAttribute(
-          'data-satin-row-group-end',
-          Boolean(visible[index + 1]) && isBoundary(visible[index + 1]),
-        )
-      })
+    // Drain React's commit synchronously before row motion samples the new layout.
+    // Keep observing across equal-content renders and an initially empty list.
+    if (tracking.current?.parent === parent) tracking.current.flush()
+    else {
+      tracking.current?.stop()
+      tracking.current = observeRows(parent, !section)
     }
-    update()
-    // A drop leaves rows where they landed until the new order renders; this is that render.
     if (!parent.querySelector(':scope > [data-satin-reorder-lifted]'))
       resetReorderTransforms(parent)
-    const observer = new MutationObserver(records => {
-      if (
-        records.some(
-          record =>
-            record.type !== 'attributes' ||
-            (record.target instanceof Element &&
-              record.target.parentElement?.matches(
-                '[data-satin-section-item], [data-satin-list-row-options]',
-              )),
-        )
-      )
-        update()
-    })
-    observer.observe(parent, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['hidden', 'style', 'class'],
-    })
-    return () => observer.disconnect()
   }, [children])
   return (
     <RowMotionCommit scope={scope} order={order}>
@@ -920,24 +1000,120 @@ export function SegmentedControl({
   label?: string
 }) {
   const choose = useChooseOption({ options, disabled, onChange })
+  return (
+    <SegmentedButtons
+      value={value}
+      options={options}
+      disabled={disabled}
+      label={label}
+      style={cssStyle}
+      onChange={choose}
+    />
+  )
+}
+
+type SegmentProps = Parameters<typeof SegmentedControl>[0]
+
+// Only the Picker owns this pill. Search scopes have their own glass selection.
+export function SegmentedPicker(props: SegmentProps) {
+  const { value, disabled, options } = props
+  const choose = useChooseOption(props)
+  const [preview, setPreview] = useState<{ from: string; to: string } | null>(null)
+  const previewIndex =
+    preview && preview.from === value && !disabled
+      ? options.findIndex(option => option.id === preview.to && !option.disabled)
+      : -1
+  const { host, pill, lens } = useSegmentPicker({
+    index: previewIndex >= 0 ? previewIndex : options.findIndex(option => option.id === value),
+    count: options.length,
+    disabled: !!disabled,
+    select: index => setPreview({ from: value, to: options[index].id }),
+  })
+  const notify = useEffectEvent(choose)
+  useLayoutEffect(() => {
+    if (!preview) return
+    if (previewIndex < 0) {
+      setPreview(null)
+      return
+    }
+    // Let the browser submit the transform transition before app work can block paint.
+    // Retire the preview in the same React batch as the controlled update. A declined
+    // change then animates back even when the parent never renders.
+    // The compositor can acknowledge the transition a frame late. Its timeline,
+    // unlike a bounding rect, tells us when travel has begun without reading layout.
+    let extraFrames = 4
+    const afterPaint = () => {
+      const motion = pill.current?.getAnimations?.()[0]
+      // Bound the wait for an active compositor timeline. A Mail list
+      // update on the 16e blocked page frames for about 120 ms.
+      if (
+        motion &&
+        extraFrames > 0 &&
+        (motion.pending || (motion.playState === 'running' && Number(motion.currentTime) < 80))
+      ) {
+        extraFrames--
+        frame = requestAnimationFrame(afterPaint)
+        return
+      }
+      setPreview(null)
+      notify(preview.to)
+    }
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(afterPaint)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [preview, previewIndex, pill])
+  return (
+    <SegmentedButtons
+      {...props}
+      pickerHost={host}
+      indicator={
+        <>
+          <span ref={pill} data-satin-segmented-selection="true" role="presentation" />
+          <span ref={lens} data-satin-segment-rim="" aria-hidden="true" />
+        </>
+      }
+      previewIndex={previewIndex}
+      onChange={to => setPreview({ from: value, to })}
+    />
+  )
+}
+
+function SegmentedButtons({
+  value,
+  options,
+  disabled = false,
+  label = 'Options',
+  style: cssStyle,
+  pickerHost,
+  indicator,
+  previewIndex = -1,
+  onChange,
+}: SegmentProps & {
+  pickerHost?: RefObject<HTMLDivElement | null>
+  indicator?: ReactNode
+  previewIndex?: number
+}) {
   const selectionIndex = options.findIndex(option => option.id === value)
   if (selectionIndex < 0) {
     throw new Error(`SegmentedControl value "${value}" is not present in options.`)
   }
   const style = {
     '--satin-segment-count': options.length,
-    '--satin-segment-index': selectionIndex,
+    '--satin-segment-index': previewIndex >= 0 ? previewIndex : selectionIndex,
     ...cssStyle,
   } as CSSProperties
   return (
     <div
       data-satin-segmented="true"
+      ref={pickerHost}
+      data-satin-horizontal-drag={indicator && !disabled ? 'both' : undefined}
       data-satin-segmented-disabled={disabled ? 'true' : undefined}
       role="group"
       aria-label={label}
       style={style}
     >
-      <span data-satin-segmented-selection="true" role="presentation" />
+      {indicator ?? <span data-satin-segmented-selection="true" role="presentation" />}
       {options.map(option => (
         <SensoryButton
           sensoryFeedback={value === option.id ? false : 'selection'}
@@ -945,7 +1121,7 @@ export function SegmentedControl({
           aria-pressed={value === option.id}
           disabled={disabled || option.disabled}
           data-satin-segment-disabled={option.disabled ? 'true' : undefined}
-          onPress={() => choose(option.id)}
+          onPress={() => onChange(option.id)}
         >
           <span>{option.label}</span>
         </SensoryButton>

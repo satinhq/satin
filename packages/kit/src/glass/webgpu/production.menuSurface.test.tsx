@@ -8,6 +8,9 @@ import { ProductionGlassRuntime } from './production.ts'
 import { openModal } from '../../modal/lifecycle.ts'
 import type { WebGPUClient } from './client.ts'
 import { TAB_CONTEXT_RADIUS } from './productionPlanes.ts'
+import { prepareSources } from './productionPrepare.ts'
+import { glassProfile } from './profile.ts'
+import { Glass } from '../../../../glass/dist/regions.js'
 import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 
 // The real GlassPresentation and ProductionGlassRuntime: creation, scheduling (schedulePrepare,
@@ -15,6 +18,7 @@ import { GlassRegionRegistry } from '../../../../glass/dist/regionRegistry.js'
 // the app, on fake timers. Only the boundaries are replaced: the worker client (acknowledgements
 // can be withheld) and DOM rasterization (a capture can be made to hang).
 const boundary = vi.hoisted(() => ({
+  measurements: [] as HTMLElement[],
   transportFailed: false,
   initialized: 0,
   closed: 0,
@@ -54,6 +58,7 @@ vi.mock('../../../../glass/dist/webgpu/sourcePixels.js', () => ({
   },
 }))
 vi.mock('./client.ts', () => ({
+  prepareGlassPresenter: vi.fn(),
   WebGPUClient: class {
     deferResume = false
     backend = 'webgpu'
@@ -104,30 +109,33 @@ vi.mock('./capture.ts', async original => {
   const canvas = () => document.createElement('canvas')
   return {
     ...actual,
-    measureProductionSource: async (host: HTMLElement) => ({
-      testHost: host,
-      layout: {
-        contentHeight: host.scrollHeight || 800,
-        nodes:
-          host === content
-            ? [
-                {
-                  kind: 'image',
-                  id: 'photo',
-                  imageSource: boundary.photoSource,
-                  x: 0,
-                  y: 0,
-                  width: 100,
-                  height: 100,
-                  color: 'transparent',
-                },
-                ...boundary.contentNodes,
-              ]
-            : [],
-      },
-      top: 0,
-      left: 0,
-    }),
+    measureProductionSource: async (host: HTMLElement) => {
+      boundary.measurements.push(host)
+      return {
+        testHost: host,
+        layout: {
+          contentHeight: host.scrollHeight || 800,
+          nodes:
+            host === content
+              ? [
+                  {
+                    kind: 'image',
+                    id: 'photo',
+                    imageSource: boundary.photoSource,
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                    color: 'transparent',
+                  },
+                  ...boundary.contentNodes,
+                ]
+              : [],
+        },
+        top: 0,
+        left: 0,
+      }
+    },
     productionSourceHeight: (
       measured: { layout: { contentHeight: number }; top: number },
       height: number,
@@ -1033,4 +1041,136 @@ it('restores retained document-owned plane bands without re-rastering when retur
   expect(runtime.planeCanvases.get(panelId)?.bands?.length).toBeGreaterThan(0)
   expect(runtime.context).toBeDefined()
   expect(errors).toEqual([])
+})
+
+it.each([300, 1000])('counts a context menu open over %i unchanged rows', async rows => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const registry = new GlassRegionRegistry()
+  runtime.appRegions.bind(registry, scroller)
+  boundary.documentOwned = true
+  const id = sizedContent(runtime, rows * 44)
+  for (let i = 0; i < rows; i++) content.append(document.createElement('div'))
+  runtime.damaged.add(id)
+  await flush(100)
+  await prepareSources(runtime, 'attach')
+  await flush(100)
+  const count = () => glassProfile().totals['main:region-refresh']?.count ?? 0
+  const start = count()
+  const revision = runtime.revision
+  const requests = boundary.requests.length
+  boundary.measurements.length = 0
+  const menu = document.createElement('div')
+  menu.dataset.satinMenuPanel = 'true'
+  menu.dataset.satinContextBackdropActive = 'true'
+  const canvas = document.createElement('canvas')
+  menu.append(canvas)
+  const menuBox = vi
+    .spyOn(menu, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(10, 10, 180, 200))
+  const contentBox = vi.mocked(content.getBoundingClientRect)
+  contentBox.mockClear()
+  const reads = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+  const styles = vi.spyOn(window, 'getComputedStyle')
+  const reused = () => glassProfile().totals['main:presentation-plane-reused']?.count ?? 0
+  const previous = reused()
+  document.body.append(menu)
+  const emerge = {
+    from: { x: 20, y: 20, width: 40, height: 40, radius: 20 },
+    recognitionEpoch: 100,
+  }
+  registry.register({
+    id: 'menu',
+    element: menu,
+    canvas,
+    descriptor: {
+      id: 'menu',
+      material: Glass.regular.material,
+      shape: 'capsule',
+      emerge,
+    },
+  })
+  await Promise.resolve()
+  registry.updateEmerge('menu', { ...emerge, ready: false })
+  await Promise.resolve()
+  registry.updateEmerge('menu', { ...emerge, ready: true })
+  await flush(200)
+  const messages = boundary.requests.slice(requests)
+  expect(runtime.revision - revision).toBe(1)
+  expect(count() - start).toBe(2)
+  expect(reused() - previous).toBe(1)
+  expect(boundary.measurements).not.toContain(content)
+  expect(messages.map(m => m.request?.type ?? m.type)).toEqual([
+    'attach-presenter',
+    'scene',
+    'source-images',
+    'source-scroll',
+    'transaction',
+  ])
+  expect(
+    reads.mock.calls.length + contentBox.mock.calls.length + menuBox.mock.calls.length,
+  ).toBeLessThanOrEqual(19)
+  expect(styles.mock.calls.length).toBeLessThanOrEqual(21)
+  expect(errors).toEqual([])
+})
+
+it.each(['content', 'appearance', 'window'])(
+  'refreshes the presentation source after a %s change',
+  async change => {
+    const runtime = await (
+      ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+    ).shared
+    const id = sizedContent(runtime, 44000)
+    runtime.damaged.add(id)
+    await prepareSources(runtime, 'attach')
+    const before = runtime.planes.get(id)!
+    const key = before.key
+    boundary.measurements.length = 0
+    if (change === 'content') {
+      boundary.contentNodes = [
+        { kind: 'rect', id: 'new', x: 0, y: 40, width: 100, height: 40, color: '#f00' },
+      ]
+      content.append(document.createElement('span'))
+    } else if (change === 'appearance') {
+      runtime.options = {
+        ...runtime.options,
+        appearance: runtime.options.appearance === 'dark' ? 'light' : 'dark',
+      }
+    } else {
+      content.scrollTop = 22000
+    }
+    await prepareSources(runtime, 'presentation-backdrop')
+    expect(boundary.measurements).toContain(content)
+    expect(runtime.planes.get(id)?.key).not.toBe(key)
+    if (change === 'window') expect(runtime.planes.get(id)!.window!.top).toBeGreaterThan(0)
+    expect(errors).toEqual([])
+  },
+)
+
+it('installs and removes the dim even when the region set and list pixels stay unchanged', async () => {
+  const runtime = await (
+    ProductionGlassRuntime as unknown as { shared: Promise<ProductionGlassRuntime> }
+  ).shared
+  const id = sizedContent(runtime, 44000)
+  runtime.damaged.add(id)
+  await prepareSources(runtime, 'attach')
+  const key = runtime.planes.get(id)!.key
+  const menu = document.createElement('div')
+  menu.dataset.satinContextBackdropActive = 'true'
+  for (const opening of [true, false]) {
+    const start = boundary.requests.length
+    if (opening) document.body.append(menu)
+    else menu.remove()
+    await flush(200)
+    const sent = boundary.requests.slice(start).find(m => m.type === 'source-images')
+    expect(sent).toMatchObject(
+      opening
+        ? {
+            images: expect.arrayContaining([expect.objectContaining({ slot: 'context-backdrop' })]),
+          }
+        : { release: expect.arrayContaining(['context-backdrop']) },
+    )
+    expect(runtime.planes.get(id)!.key).toBe(key)
+  }
 })

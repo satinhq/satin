@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 
-/** A controlled scope bar, shown under the search field while search is presented. */
+/** A controlled scope bar, shown during search once the field contains text. */
 export type SearchScopes = Readonly<{
+  /** Show the scopes as soon as search opens, even with an empty field. Defaults to false. */
+  showWhenPresented?: boolean
   selection: string
   onSelectionChange(selection: string): void
   options: readonly Readonly<{ id: string; label: string }>[]
@@ -52,4 +54,8 @@ export function validateSearchPresentation(configuration: Searchable): void {
     typeof configuration.onPresentedChange !== 'function'
   )
     throw new TypeError('Controlled search presentation requires onPresentedChange.')
+}
+
+export function searchScopesForText({ text, scopes }: Searchable) {
+  return text.length || scopes?.showWhenPresented ? scopes : undefined
 }

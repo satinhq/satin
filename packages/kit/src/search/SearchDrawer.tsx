@@ -26,7 +26,7 @@ import { NavigatorContext, ScreenContext } from '../navigation/navigationContext
 import type { NavigatorStore } from '../navigation/store.ts'
 import { SymbolImage } from '../symbols/Symbol.tsx'
 import { TextField } from '../text-input/TextField.tsx'
-import { validateSearchPresentation, type Searchable } from './searchable.ts'
+import { searchScopesForText, validateSearchPresentation, type Searchable } from './searchable.ts'
 import { useSearchPresentation } from './useSearchPresentation.ts'
 import {
   SEARCH_FIELD_SPRING,
@@ -92,6 +92,18 @@ function PhoneSearchDrawer({
   const [animating, setAnimating] = useState(false)
   const running = useRef<Running | null>(null)
   const appliedPresented = useRef<boolean | null>(null)
+  // The scroll view can survive removal of searchable. Release its layout
+  // and any motion on surviving siblings only when the drawer leaves, so a
+  // presentation reversal can still sample the running spring.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    return () => {
+      element?.removeAttribute('data-satin-search-presented')
+      for (const animation of running.current?.animations ?? []) animation.cancel()
+      running.current = null
+      appliedPresented.current = null
+    }
+  }, [scroller])
   const liquidRef = useRef(liquid)
   useLayoutEffect(() => {
     liquidRef.current = liquid
@@ -125,19 +137,18 @@ function PhoneSearchDrawer({
     }
     frame = requestAnimationFrame(refresh)
     let cancelled = false
-    void Promise.all(result.animations.map(animation => animation.finished)).then(
-      () => {
-        if (cancelled || running.current !== result) return
-        running.current = null
-        element.removeAttribute('data-satin-search-moving')
-        cancelAnimationFrame(frame)
-        endSearchBackdrop(element)
-        element.dispatchEvent(new Event('satin:search-geometry'))
-        liquidRef.current?.regions?.invalidate()
-        setAnimating(false)
-      },
-      () => {},
-    )
+    // A removed part rejects finished. Keep following its siblings, then retire this
+    // transaction even when one (or all) of its animations was cancelled.
+    void Promise.allSettled(result.animations.map(animation => animation.finished)).then(() => {
+      if (cancelled || running.current !== result) return
+      running.current = null
+      element.removeAttribute('data-satin-search-moving')
+      cancelAnimationFrame(frame)
+      endSearchBackdrop(element)
+      element.dispatchEvent(new Event('satin:search-geometry'))
+      liquidRef.current?.regions?.invalidate()
+      setAnimating(false)
+    })
     return () => {
       cancelled = true
       endSearchBackdrop(element)
@@ -206,7 +217,7 @@ function PhoneSearchDrawer({
   }, [scroller, animating, fixedDrawer, presented])
 
   const prompt = configuration.prompt ?? 'Search'
-  const scopes = configuration.scopes
+  const scopes = searchScopesForText(configuration)
   return (
     <>
       <div

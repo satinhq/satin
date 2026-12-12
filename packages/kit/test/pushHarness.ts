@@ -41,6 +41,7 @@ export function worker(caches = cacheStorage()) {
       Response,
       caches,
       self: {
+        crypto,
         location: { origin: 'https://app.test' },
         clients,
         registration,

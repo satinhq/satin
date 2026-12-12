@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { installKeyboardAccessory } from '../keyboard/accessory.ts'
 
 /** The bottom field keeps its carrier after Cancel, until the keyboard has returned to rest. */
 export function useSearchKeyboardMotion(
-  row: RefObject<HTMLDivElement | null>,
+  host: HTMLElement,
   enabled: boolean,
   presented: boolean,
 ) {
@@ -11,7 +11,7 @@ export function useSearchKeyboardMotion(
   active.current = presented
   useLayoutEffect(() => {
     if (!enabled) return
-    const toolbar = row.current?.closest<HTMLElement>('[data-satin-navigation-toolbar-slot]')
+    const toolbar = host.closest<HTMLElement>('[data-satin-navigation-toolbar-slot]')
     if (!toolbar) return
     // The toolbar already resolves safe area and container geometry. Reuse that resting gap.
     return installKeyboardAccessory(
@@ -22,5 +22,5 @@ export function useSearchKeyboardMotion(
         return height > 0 ? -Math.max(0, height + 8 - restGap) : 0
       },
     )
-  }, [enabled, row])
+  }, [enabled, host])
 }

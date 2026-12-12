@@ -46,6 +46,7 @@ const NON_FONT_RUNTIME_ATTRIBUTES = new Set([
   'data-satin-presentation-moving',
   'data-satin-keyboard-moving',
   'data-satin-row-swipe-moving',
+  'data-satin-row-moving',
   'data-satin-search-moving',
   'data-satin-covered',
   'data-satin-tab-active',
@@ -89,11 +90,7 @@ function onMutations(mutations: MutationRecord[]) {
       continue
     }
     if (mutation.type !== 'attributes') continue
-    if (
-      mutation.attributeName &&
-      NON_FONT_RUNTIME_ATTRIBUTES.has(mutation.attributeName)
-    )
-      continue
+    if (mutation.attributeName && NON_FONT_RUNTIME_ATTRIBUTES.has(mutation.attributeName)) continue
     if (
       target.hasAttribute('data-satin-symbol') &&
       mutation.attributeName?.startsWith('data-satin-symbol')
@@ -107,16 +104,17 @@ function onMutations(mutations: MutationRecord[]) {
     changed.add(target)
   }
   if (!changed.size) return
-  // One pass over the symbols, each looking for a changed ancestor (or itself). Matching every
-  // record against every symbol grew with both: mounting a 1,000-row list (12,000 records, a
-  // symbol per row) spent ~5 s here.
+  // Visit disjoint changed subtrees once. A row-local change must not walk every
+  // subscription, and mounting nested content must not revisit it for each ancestor.
   const affected: Element[] = []
-  for (const element of subscriptions.keys())
-    for (let node: Element | null = element; node; node = node.parentElement)
-      if (changed.has(node)) {
-        affected.push(element)
-        break
-      }
+  for (const root of changed) {
+    let ancestor = root.parentElement
+    while (ancestor && !changed.has(ancestor)) ancestor = ancestor.parentElement
+    if (ancestor) continue
+    if (subscriptions.has(root)) affected.push(root)
+    for (const element of root.querySelectorAll('svg'))
+      if (subscriptions.has(element)) affected.push(element)
+  }
   schedule(affected)
 }
 export function useInheritedSymbolWeight(

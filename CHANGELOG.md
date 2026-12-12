@@ -2,7 +2,78 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
-## 0.3.3
+## 0.4.0
+
+### Changed
+
+- Segmented pickers now have a 32 pt track and 13 px labels. Larger Text can increase both sizes, but smaller text settings no longer shrink them. The track was 31 pt at the default size. Selected labels use medium weight (500 instead of 600), and long labels end in an ellipsis instead of wrapping. The track and thumb colours have changed slightly in light mode and more visibly in dark mode, the thumb is now a full capsule, and a pressed label no longer darkens. Inside a List, pickers now use their own colours instead of the list control and selection colours.
+
+- Search scopes now appear once you enter text. Set `scopes.showWhenPresented` to `true` to show them as soon as search opens.
+
+- Tapping a segment starts the highlight moving on release, even when the list changes. The labels stay visible as it moves.
+
+- You can drag the selected segment to change a picker. The highlight lifts as you hold it and stretches as it moves.
+
+- Long search scope names stay on one line and end in an ellipsis. VoiceOver still reads the full name.
+
+- Page glass no longer re-reads the whole page on every frame while a loading spinner or similar looping animation runs. Measured in a desktop WebKit build so far.
+
+- Page glass now notices an animation that a script starts, replays or changes while the page is otherwise still.
+
+- Opening a menu or sheet over a list skips a little repeated setup when the rows beneath it have not changed.
+
+- Page glass skips redrawing an unchanged picture while animations run.
+
+- Scrolling a refreshable list and moving a finger past menus now take less work. Satin also stops tracking finished toolbar and search animations and pauses activity indicators while the app is in the background.
+
+- Updating a single label, image or selection in a long list no longer makes Satin recheck every row.
+
+- Sheets and alerts build only the blur levels they sample, and context previews and backdrops skip unused levels.
+- Scroll edges skip blur work where clipping or a transparent mask hides the result.
+- Ordinary menus avoid an extra full-size copy of their glass material.
+- Sheets reuse their blurred backdrop while only the sheet material changes.
+- Glass skips unnecessary texture reads when building blur levels. The shader update requires a one-time cold compile on first launch after updating (about 8 seconds on iPhone 16e).
+- Pushing a screen over a long list no longer restyles the whole list behind it: on a 1,000-row list a push reaches its first frame about three times sooner (about 330 ms instead of 1 s in a WebKit benchmark), and shorter lists gain in proportion.
+
+### Fixed
+
+- Pull to refresh works on iPhone again. The pull it required was further than an iPhone list can be pulled, so a refresh never started; it now starts after the same finger travel as a native list (about 290 points on an iPhone 16e), and still refreshes if you ease back before lifting your finger.
+
+- VoiceOver reads the "Server unavailable" and "You’re offline" messages after the screen's content, where they appear, instead of before its title (Safari 17.4 and later).
+
+- Scrolling while the graphics device recovers no longer submits offsets against the lost backdrop.
+- Page glass now reads presenter bounds once for scroll coverage and placement.
+- A slow first compile of the glass compositor now reports progress while the app opens.
+- If the graphics device is lost during a resize, glass waits for the replacement picture before finishing the handoff.
+- Pending page glass requests keep their remaining timeout when the app is backgrounded.
+- Glass tracks sticky headers after a stylesheet changes their positioning, including on the next scroll.
+- Glass remeasures nearby content when an image fails to load and its fallback changes the layout.
+- An unrelated animation no longer keeps scheduling glass frames when a page uses CSS glass or reduced transparency, or has no glass effects.
+- Leaving the app during WebGPU startup no longer spends the time available to acquire a graphics device.
+- Reordering search filters during a drag no longer selects an option that has yet to appear.
+- Search filters now show the selected option while glass is starting or unavailable.
+- Dragging to another search filter no longer lets a trailing tap switch back to the original filter.
+- The search filter highlight returns to the current choice if the app declines a change.
+- Dragging a search filter away and back near a boundary now leaves the highlight on the selected filter.
+
+- Tapping a row that has a context menu while the app is still busy (for example right after going back from a long list) no longer prepares that menu in the background. That preparation could hold the tap's screen change, and the next touch, for up to a second.
+- Swiping across a segmented Picker no longer takes you back a screen. You can still scroll the list from the picker.
+- A segmented Picker starts moving its selection before a slow list update and keeps the option labels above the moving pill.
+
+- Removing an open search drawer clears its layout so a later search starts with the correct title and scope spacing.
+- Scroll restoration resumes after a pan even if the list removes the row under your finger.
+- After a tap or cancelled pan inside a sheet, scroll views can restore their position and keep following new messages.
+- Pulling to refresh again during the previous release keeps the spinner above the content and visible through the new pull.
+- When a bottom search field moves to a new toolbar, the new toolbar follows the keyboard.
+- Removing a scroll view now releases its keyboard animation and captured layout, even with the keyboard still open.
+- Opening another dialog during dismissal keeps focus in the new dialog and restores the original opener when it closes.
+- Tapping a notification can now open the intended screen while the app is still starting or returning to the foreground, even if saving the tap fails.
+- A notification tap whose route is rejected, or whose saved tap cannot be read, now dispatches a `satin-push-route-error` event on `window` (`detail.reason` is `rejected` or `inbox-unavailable`); before, the only sign was a console warning.
+- Alerts, sheets, confirmation dialogs and full-screen covers placed among the rows of a `List` or `Form`, including inside a `ForEach` with `onDelete` or swipe actions, no longer leave a blank row, square the corners of the rows next to them, or change the spacing at the top and bottom of the list.
+
+- The "Server unavailable" and "You’re offline" messages now sit above the tab bar and its accessory, so their text and buttons (Back, Try again) are no longer hidden behind them, and the glass bars no longer show content the message covers. The message moves with the screen you push or pop.
+
+## 0.3.3 - 2026-12-11
 
 ### Changed
 

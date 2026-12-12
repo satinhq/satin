@@ -56,13 +56,23 @@ export function stopRowMoves(rows: Rows) {
 }
 
 /** Content coordinates keep scrolling independent of cell movement. */
-function position(element: HTMLElement) {
-  const scroll = element.closest<HTMLElement>('[data-satin-scroll]')
+function positions() {
+  // Each read batch has one origin per scroller. Never carry it across the commit,
+  // animation cancellation or placement of an exit layer.
+  const origins = new Map<HTMLElement, number>()
   return (
-    element.getBoundingClientRect().top +
-    (scroll?.scrollTop ?? 0) -
-    (scroll?.getBoundingClientRect().top ?? 0)
-  )
+    element: HTMLElement,
+    bounds = element.getBoundingClientRect(),
+    scroll = element.closest<HTMLElement>('[data-satin-scroll]'),
+  ) => {
+    if (!scroll) return bounds.top
+    let origin = origins.get(scroll)
+    if (origin === undefined) {
+      origin = scroll.getBoundingClientRect().top - scroll.scrollTop
+      origins.set(scroll, origin)
+    }
+    return bounds.top - origin
+  }
 }
 
 export function registerRowMoves(readRows: () => Rows, beforeTransaction: () => void) {
@@ -78,6 +88,7 @@ export function registerRowMoves(readRows: () => Rows, beforeTransaction: () => 
     // A transfer has two independent painted rows, even when their logical ID agrees.
     // Keep retiring elements in the snapshot so interrupted fades retain their opacity.
     const liveRows = new Set([...readRows().values(), ...exits])
+    const beforePosition = positions()
     const before = new Map(
       [...liveRows].map(element => {
         const run = runs.get(element)
@@ -90,20 +101,21 @@ export function registerRowMoves(readRows: () => Rows, beforeTransaction: () => 
           ? sampleChannel(run.animation, run.visibility, time).velocity
           : 0
         const bounds = element.getBoundingClientRect()
+        const scroll = element.closest<HTMLElement>('[data-satin-scroll]')
         const style = getComputedStyle(element)
         return [
           element,
           {
             element,
             clipExit: Boolean(run?.clipExit || swipeRemovals.has(element)),
-            top: position(element),
+            top: beforePosition(element, bounds, scroll),
             left: bounds.left,
             width: bounds.width,
             height: bounds.height,
             velocity,
             visibility,
             visibilityVelocity,
-            scroll: element.closest<HTMLElement>('[data-satin-scroll]'),
+            scroll,
             look: {
               color: style.color,
               font: style.font,
@@ -128,7 +140,8 @@ export function registerRowMoves(readRows: () => Rows, beforeTransaction: () => 
       for (const element of ownedElements) stop(element)
       ownedElements.clear()
       exits.clear()
-      const targets = [...rows].map(element => ({ element, top: position(element) }))
+      const afterPosition = positions()
+      const targets = [...rows].map(element => ({ element, top: afterPosition(element) }))
       if (!animation || reduced || !mounted) return
       for (const previous of before.values()) {
         if (
@@ -159,7 +172,7 @@ export function registerRowMoves(readRows: () => Rows, beforeTransaction: () => 
         ;(scrollContent ?? previous.scroll).append(layer)
         const placed = layer.getBoundingClientRect()
         layer.style.left = `${previous.left - placed.left}px`
-        layer.style.top = `${previous.top - position(layer)}px`
+        layer.style.top = `${previous.top - positions()(layer, placed)}px`
         Object.assign(previous.element.style, previous.look)
         exits.add(previous.element)
         targets.push({ element: previous.element, top: previous.top })

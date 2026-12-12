@@ -12,6 +12,8 @@ export type GlassTiming = {
 }
 const events: GlassTiming[] = [],
   startup: GlassTiming[] = []
+// Cumulative page-adapter work. Reading a snapshot creates no timer or frame.
+export const pageWork = { frames: 0, scenes: 0, presents: 0, captures: 0, rasters: 0 }
 const totals = new Map<string, { count: number; ms: number; maxMs: number }>()
 let firstPresent: GlassTiming | undefined, firstReady: GlassTiming | undefined
 let presented = false,
@@ -143,6 +145,7 @@ export function glassProfile() {
     events,
     frames: frameSummaries,
     totals: Object.fromEntries(totals),
+    pageWork: { ...pageWork },
     boundary:
       'Wall time; RPC includes queueing, upload is CPU enqueue, GPU completion excludes compositor/scanout.',
   }

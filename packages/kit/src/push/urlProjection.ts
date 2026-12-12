@@ -94,16 +94,25 @@ export function connectPushRoutes<
       awaitingPersistence.delete(id)
     }
   }
+  const rejected = new Set<string>()
+  const report = (reason: 'rejected' | 'inbox-unavailable') => {
+    window.dispatchEvent?.(new CustomEvent('satin-push-route-error', { detail: { reason } }))
+  }
   const accept = (url: string, messageId?: string) => {
     const decoded = decodePushRoute(url, scope, options.routes)
     if (!decoded || (messageId !== undefined && decoded.id !== messageId)) {
-      if (messageId) {
-        // Do not log the URL or params: notification routes can contain private data.
+      const query = new URL(location.href).searchParams
+      if (messageId === undefined && !query.has('satin-push') && !query.has('satin-delivery'))
+        return
+      const id = messageId ?? query.get('satin-delivery') ?? ''
+      if (!rejected.has(id)) {
+        rejected.add(id)
+        report('rejected')
         console.warn(
           '[Satin push] Rejected delivery: route scope, version, schema or delivery ID did not match.',
         )
-        ack(messageId, 'rejected')
       }
+      if (messageId) ack(messageId, 'rejected')
       return
     }
     queue.enqueue(`push:${decoded.id}`, () => {
@@ -120,9 +129,26 @@ export function connectPushRoutes<
   }
   const claim = () => {
     try {
-      if (!disposed) worker?.postMessage({ type: 'SATIN_PUSH_CLAIM' })
+      if (disposed) return
+      if (worker) {
+        worker.postMessage({ type: 'SATIN_PUSH_CLAIM' })
+        return
+      }
+      // An uncontrolled page may mount before the registration is active.
+      // Retry on every wake, but only trust this app's exact registration.
+      void navigator.serviceWorker
+        ?.getRegistration?.(scope)
+        .then(registration => {
+          if (!disposed && !worker && registration?.scope === scope && registration.active) {
+            worker = registration.active
+            claim()
+          }
+        })
+        .catch(() => {
+          if (!disposed) report('inbox-unavailable')
+        })
     } catch {
-      /* Resume/controllerchange retries. */
+      report('inbox-unavailable') // Resume/controllerchange retries.
     }
   }
   const resume = () => {
@@ -132,8 +158,10 @@ export function connectPushRoutes<
     claim()
   }
   const message = (event: MessageEvent) => {
+    if (!worker && event.data?.type === 'SATIN_PUSH_PENDING') return claim()
     if (!worker || event.source !== worker) return
     if (event.data?.type === 'SATIN_PUSH_PENDING') claim()
+    if (event.data?.type === 'SATIN_PUSH_INBOX_ERROR') report('inbox-unavailable')
     if (
       event.data?.type === 'SATIN_PUSH_ROUTE' &&
       typeof event.data.url === 'string' &&
@@ -161,18 +189,9 @@ export function connectPushRoutes<
   navigator.serviceWorker?.addEventListener('message', message)
   navigator.serviceWorker?.addEventListener('controllerchange', controllerChanged)
   window.addEventListener('pageshow', resume)
+  window.addEventListener('focus', resume)
   document.addEventListener('visibilitychange', resume)
   resume()
-  // An existing uncontrolled document must claim from the same scoped registration too.
-  void navigator.serviceWorker
-    ?.getRegistration?.(scope)
-    .then(registration => {
-      if (!disposed && !worker && registration?.scope === scope && registration.active) {
-        worker = registration.active
-        resume()
-      }
-    })
-    .catch(() => {})
   return () => {
     disposed = true
     unsubscribe()
@@ -180,6 +199,7 @@ export function connectPushRoutes<
     navigator.serviceWorker?.removeEventListener('message', message)
     navigator.serviceWorker?.removeEventListener('controllerchange', controllerChanged)
     window.removeEventListener('pageshow', resume)
+    window.removeEventListener('focus', resume)
     document.removeEventListener('visibilitychange', resume)
   }
 }

@@ -105,13 +105,22 @@ it.each([
 ])('rejects invalid click URL %s: warm focus only, cold opens only shell', async url => {
   const { dispatch, clients, caches } = worker(),
     client = windowClient()
-  clients.matchAll.mockResolvedValueOnce([client])
+  clients.matchAll.mockResolvedValue([client])
   await dispatch('notificationclick', { notification: { close: vi.fn(), data: { url } } })
   expect(client.focus).toHaveBeenCalledTimes(1)
-  expect(client.postMessage).not.toHaveBeenCalled()
+  expect(client.postMessage).toHaveBeenCalledWith({ type: 'SATIN_PUSH_PENDING' })
+  await dispatch('message', { source: client, data: { type: 'SATIN_PUSH_CLAIM' } })
+  expect(client.postMessage).toHaveBeenLastCalledWith({
+    type: 'SATIN_PUSH_ROUTE',
+    id: expect.any(String),
+    url: '',
+  })
   expect(client.navigate).not.toHaveBeenCalled()
   expect(clients.openWindow).not.toHaveBeenCalled()
-  expect(caches.stores.size).toBe(0)
+  for (const store of caches.stores.values())
+    for (const response of store.values())
+      expect(await response.clone().json()).toMatchObject({ url: '' })
+  clients.matchAll.mockResolvedValue([])
   await dispatch('notificationclick', { notification: { close: vi.fn(), data: { url } } })
   expect(clients.openWindow).toHaveBeenCalledWith('https://app.test/app/')
 })
@@ -143,4 +152,84 @@ it('treats a live document below the app scope as existing, including uncontroll
   expect(client.focus).toHaveBeenCalledOnce()
   expect(client.navigate).not.toHaveBeenCalled()
   expect(clients.openWindow).not.toHaveBeenCalled()
+})
+
+it.each(['running', 'background', 'cold'])(
+  'delivers while %s window activation is still pending',
+  async mode => {
+    const { dispatch, clients } = worker()
+    const client = { ...windowClient(), focused: mode === 'running' }
+    let started!: () => void, finish!: () => void
+    const activating = new Promise<void>(resolve => {
+      started = resolve
+    })
+    const activation = new Promise<void>(resolve => {
+      finish = resolve
+    })
+    const activate = () => {
+      started()
+      return activation
+    }
+    if (mode === 'cold') clients.openWindow.mockImplementation(activate)
+    else {
+      clients.matchAll.mockResolvedValue([client])
+      client.focus.mockImplementation(activate)
+    }
+    const click = dispatch('notificationclick', {
+      notification: { close: vi.fn(), data: { url: target() } },
+    })
+    await activating
+    clients.matchAll.mockResolvedValue([client])
+    const claim = dispatch('message', { source: client, data: { type: 'SATIN_PUSH_CLAIM' } })
+    try {
+      // Flush pending promise work, without resolving the OS operation.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(client.postMessage).toHaveBeenCalledWith({
+        type: 'SATIN_PUSH_ROUTE',
+        id: 'one',
+        url: target(),
+      })
+    } finally {
+      finish()
+      await Promise.all([click, claim])
+    }
+  },
+)
+
+it.each(['warm', 'cold'])('still hands off a %s tap when the inbox write fails', async mode => {
+  const { dispatch, clients, caches } = worker()
+  const client = windowClient()
+  if (mode === 'warm') clients.matchAll.mockResolvedValue([client])
+  vi.spyOn(caches, 'open').mockRejectedValueOnce(new Error('quota'))
+  await dispatch('notificationclick', { notification: { close: vi.fn(), data: { url: target() } } })
+  if (mode === 'cold') expect(clients.openWindow).toHaveBeenCalledWith(target())
+  else {
+    expect(client.focus).toHaveBeenCalledOnce()
+    expect(client.postMessage).toHaveBeenCalledWith({
+      type: 'SATIN_PUSH_ROUTE',
+      id: 'one',
+      url: target(),
+    })
+    expect(client.navigate).not.toHaveBeenCalled()
+  }
+})
+
+it('keeps schema-owned numeric and boolean route parameters through display and click', async () => {
+  const { dispatch, registration, clients } = worker()
+  const url = encodePushRoute(
+    'https://app.test/app/',
+    {
+      screen: 'detail',
+      params: { id: 42, unread: false },
+      version: 1,
+    },
+    { detail: { schemaOwned: true, params: ['id', 'unread'], version: 1 } },
+    'typed',
+  )
+  await dispatch('push', {
+    data: { json: () => ({ satin_push: 1, routeURL: url, notification: { title: 'Test' } }) },
+  })
+  const notification = registration.showNotification.mock.calls[0]![1]
+  await dispatch('notificationclick', { notification: { ...notification, close: vi.fn() } })
+  expect(clients.openWindow).toHaveBeenCalledWith(url)
 })

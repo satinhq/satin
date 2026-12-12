@@ -37,9 +37,9 @@ export function observeToolbarMinimization(
   const notify = () =>
     scroller.dispatchEvent(new CustomEvent('satin:toolbar-minimization', { bubbles: true }))
   const update = () => {
-    const offset = Math.max(0, scroller.scrollTop)
+    const offset = scroller.scrollTop
     // Rubber-band movement is not a direction reversal in the content.
-    if (scroller.scrollTop < 0) return
+    if (offset < 0) return
     const next = nextToolbarMinimization(minimized, previousOffset, offset, behavior, restoration)
     if (next && !minimized && offset <= minimumOffset) {
       previousOffset = offset

@@ -42,6 +42,7 @@ import {
   flushMaterialRowTiming,
   materialContextAreas,
   measurePlane,
+  presentationPlane,
   TAB_CONTEXT_RADIUS,
   planeDiagnostics,
   planeSetContextKey,
@@ -341,6 +342,19 @@ async function prepareRevision(
     }
     for (const host of discoverBackdropHosts(scene, elements.contentHost)) {
       if (isDeferred(host)) continue
+      if (reason === 'presentation-backdrop') {
+        const id = planeId(host)
+        const installed = runtime.planes.get(id)
+        if (installed?.window && !runtime.photoRecovery.pending(id, 'main')) {
+          const kept = presentationPlane(id, host, frame, installed, windowHint(id, host))
+          if (kept) {
+            glassTiming('presentation-plane-reused')
+            captureChosen(id, kept)
+            planes.push(kept)
+            continue
+          }
+        }
+      }
       const found = await measurePlane(
         host,
         frame,
@@ -451,7 +465,6 @@ async function prepareRevision(
     let capture: { context: MaterialContext } | undefined
     const overlay = contextBackdrop(scene.ownerDocument)
     const overlayKey = JSON.stringify(overlay ?? null)
-    let contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
     for (const plane of planes) {
       if (
         runtime.photoRecovery.pending(plane.id, 'main') &&
@@ -548,7 +561,6 @@ async function prepareRevision(
     if (yieldTile && (captures.size > 0 || pinned.images.length > 0)) {
       if (!(await yieldTile())) return abortYield()
     }
-    contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
     if (!current()) return dropped(runtime, revision, opened)
     // The context is also rebuilt when only the visible plane SET changed (a popped page's plane
     // leaving): reusing it kept the popped page's context and tab ink regime. Geometry alone (a
@@ -560,7 +572,11 @@ async function prepareRevision(
       geometry,
       overlayKey,
     )
-    const cached = !captures.size && reused.size ? runtime.resident.context(contextKey) : undefined
+    // A context key includes every tile fingerprint. Only a resident lookup
+    // needs one before composition, which can change the final plane set.
+    const cached = !captures.size && reused.size
+      ? runtime.resident.context(planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey)
+      : undefined
     let contextBytes = 0
     const contextUnchanged =
       !reused.size && contextGeometry === runtime.contextGeometry && runtime.context
@@ -631,7 +647,7 @@ async function prepareRevision(
       capture = { context: composed.context }
       contextBytes = composed.bytes
     }
-    contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
+    const contextKey = planeSetContextKey(planes, contentPlane, geometry, page) + overlayKey
     if (yieldState) {
       const preCommitWhy = yieldState.checkInterrupt()
       if (preCommitWhy) {
@@ -708,6 +724,7 @@ async function prepareRevision(
       plane.fill,
     ])
     const preparedSignature = JSON.stringify([
+      overlayKey,
       planeGeometry,
       contentPlane.id,
       baseSpecs,

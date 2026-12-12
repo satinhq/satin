@@ -1020,12 +1020,19 @@ it('drops a keyboard the window no longer has room for when the page comes back 
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const dispose = installKeyboardAdapter(root as unknown as HTMLElement)
   expect(currentKeyboardHeight()).toBe(300)
+  vi.advanceTimersByTime(1000)
+  const pending = vi.getTimerCount()
+  viewport.height = 400
+  viewport.dispatchEvent(new Event('resize'))
+  expect(vi.getTimerCount()).toBeGreaterThan(pending)
   // Backgrounded with the keyboard up; the window changes size while hidden (another posture).
   doc.visibilityState = 'hidden'
   doc.dispatchEvent(new Event('visibilitychange'))
   page.innerHeight = 600
   doc.documentElement.clientHeight = 600
   viewport.height = 600
+  viewport.dispatchEvent(new Event('resize'))
+  expect.soft(vi.getTimerCount()).toBe(pending)
   // Back in front, the field still focused and no keyboard on screen: viewport fit must be chosen
   // for the new window, not the layout height kept for the keyboard before it hid.
   doc.visibilityState = 'visible'

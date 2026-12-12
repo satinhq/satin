@@ -676,6 +676,8 @@ export function installKeyboardAdapter(root: HTMLElement) {
     }, VIEWPORT_SETTLE_MS)
   }
   const viewportResize = (event: Event) => {
+    // Snapshot dimensions cannot settle the foreground layout. Return measures it synchronously.
+    if (document.visibilityState === 'hidden') return
     // WebKit stamps the visual viewport's report when the keyboard starts to move, but a busy page
     // dispatches it after the window's resize, whose stamp is the late dispatch (~240 ms on an
     // iPad hide). The motion starts from the first report; a later visual viewport report of the
@@ -807,7 +809,7 @@ export function installKeyboardAdapter(root: HTMLElement) {
   root.addEventListener('pointerup', up, { passive: true })
   // Document focus scrolling can arrive after WebKit's final viewport event.
   // This listens only to the window; declared scroll surfaces retain ownership.
-  window.addEventListener('scroll', update)
+  window.addEventListener('scroll', update, { passive: true })
   window.addEventListener('resize', viewportResize)
   const shown = () => {
     returned = true
@@ -824,6 +826,8 @@ export function installKeyboardAdapter(root: HTMLElement) {
       frame = 0
       resetReveal()
       endReturnHold()
+      clearTimeout(resizeTimer)
+      resizing = false
       wasHidden = true
       // The window the keyboard was measured in, not the hidden page's: iOS reports other sizes
       // while the app is in the switcher.
@@ -836,7 +840,7 @@ export function installKeyboardAdapter(root: HTMLElement) {
   }
   document.addEventListener('visibilitychange', visibilityChanged)
   viewport?.addEventListener('resize', viewportResize)
-  viewport?.addEventListener('scroll', update)
+  viewport?.addEventListener('scroll', update, { passive: true })
   // Safe-area changes can precede innerHeight/visualViewport events on launch.
   const geometryObserver =
     typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)

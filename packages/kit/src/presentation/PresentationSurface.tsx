@@ -626,7 +626,7 @@ export function Surface({
     measure()
     update()
     window.addEventListener('resize', update)
-    document.addEventListener('scroll', update, true)
+    document.addEventListener('scroll', update, { capture: true, passive: true })
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', update)

@@ -744,3 +744,35 @@ it('keeps a following view on its end when an abandoned switch commits a new lay
   expect(run.surface.scrollTop).toBe(1900)
   expect(run.controller.followsEnd()).toBe(true)
 })
+
+it.each(['pointerup', 'pointercancel'])(
+  'ends a scroll contact when a sheet stops %s bubbling',
+  end => {
+    const run = fixture({ defaultScrollAnchor: 'bottom' })
+    run.controller.scrollTo('39', 'bottom')
+    run.idle()
+    const dialog = document.createElement('dialog')
+    document.body.append(dialog)
+    dialog.append(run.surface)
+    dialog.addEventListener(end, event => event.stopPropagation())
+    run.content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    run.content.dispatchEvent(new Event(end, { bubbles: true }))
+    run.idle()
+    expect(run.controller.canRestoreReadingPosition()).toBe(true)
+    run.grow(100)
+    expect(run.surface.scrollTop).toBe(1900)
+  },
+)
+
+it.each(['touchend', 'touchcancel'])(
+  'releases a pan on %s after its starting row is removed',
+  end => {
+    const run = fixture()
+    const row = run.targets.get('10')!
+    row.dispatchEvent(new Event('touchstart', { bubbles: true }))
+    row.remove()
+    row.dispatchEvent(new Event(end, { bubbles: true }))
+    run.idle()
+    expect(run.controller.canRestoreReadingPosition()).toBe(true)
+  },
+)

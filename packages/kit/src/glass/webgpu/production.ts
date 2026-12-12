@@ -1751,6 +1751,9 @@ export class ProductionGlassRuntime {
   }
   private hasAnimatingScrollEdge(scene: ParentNode): boolean {
     for (const edge of scene.querySelectorAll<HTMLElement>('[data-satin-scroll-edge]')) {
+      // readScrollEdges excludes boxes with no layout. Their fades have
+      // nothing to sample until the next screen or tab installation.
+      if (!edge.getClientRects().length) continue
       if (edge.getAttribute('data-satin-scroll-edge-fading') === 'true') return true
       if (
         edge.getAttribute('data-satin-scroll-edge-visible') === 'true' &&
@@ -1769,10 +1772,10 @@ export class ProductionGlassRuntime {
       '[data-satin-scene-paint-layer]',
     ) ?? this.options.elements.contentHost,
   ) {
-    if (this.edgeFrame || !this.attached) return
+    if (this.edgeFrame || !this.attached || this.lifecycleHidden || document.hidden) return
     this.edgeFrame = requestAnimationFrame(() => {
       this.edgeFrame = 0
-      if (!this.attached || !this.installedSource) return
+      if (!this.attached || !this.installedSource || this.lifecycleHidden || document.hidden) return
       const edges = readScrollEdges(
         scene,
         this.options.appearance === 'dark',
@@ -1817,6 +1820,8 @@ export class ProductionGlassRuntime {
     cancelAnimationFrame(this.resumeFrame)
     this.resumeFrame = 0
     if (this.lifecycleHidden) {
+      cancelAnimationFrame(this.edgeFrame)
+      this.edgeFrame = 0
       this.cancelBackgroundYield('hidden')
       clearTimeout(this.growTimer)
       this.growTimer = 0

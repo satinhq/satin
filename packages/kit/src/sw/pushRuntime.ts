@@ -4,9 +4,12 @@ export function installPushHandlers(self: any, shellPath: string) {
   // Deliberately outside the revisioned app-shell cache prefix: updates retain taps.
   const inboxName = `satin-push-inbox-v1:${shell.pathname}`
   let operations = Promise.resolve()
-  const serial = (run: () => Promise<void>) => {
+  const serial = <T>(run: () => Promise<T>) => {
     const next = operations.then(run)
-    operations = next.catch(() => {})
+    operations = next.then(
+      () => {},
+      () => {},
+    )
     return next
   }
   const scoped = (input: string, descendants = false) => {
@@ -39,8 +42,10 @@ export function installPushHandlers(self: any, shellPath: string) {
           (!route.params ||
             typeof route.params !== 'object' ||
             Array.isArray(route.params) ||
-            Object.values(route.params).some(
-              value => typeof value !== 'string' || value.length > 256,
+            Object.values(route.params).some(value =>
+              typeof value === 'string'
+                ? value.length > 256
+                : typeof value !== 'boolean' && !Number.isFinite(value),
             )))
       )
         return null
@@ -54,9 +59,9 @@ export function installPushHandlers(self: any, shellPath: string) {
     (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(
       (client: any) => scoped(client.url, true),
     )
-  const wake = (client: any) => {
+  const wake = (client: any, data: unknown) => {
     try {
-      client.postMessage({ type: 'SATIN_PUSH_PENDING' })
+      client.postMessage(data)
     } catch {
       /* Inbox survives a suspended or disappearing client. */
     }
@@ -102,34 +107,47 @@ export function installPushHandlers(self: any, shellPath: string) {
     )
   })
   self.addEventListener('notificationclick', (event: any) => {
+    const target = landing(event.notification.data?.url)
     event.notification.close()
     event.waitUntil(
       serial(async () => {
-        const target = landing(event.notification.data?.url)
         const clients = await windows()
         const client =
           clients.find((value: any) => value.focused) ??
           clients.find((value: any) => value.visibilityState === 'visible') ??
           clients[0]
-        if (target) {
+        // Never retain or open an untrusted URL. A claimable empty delivery lets
+        // even a page that mounts after the tap report the rejection.
+        const delivery = target ?? { id: self.crypto.randomUUID(), url: '' }
+        let saved = false
+        try {
           const inbox = await caches.open(inboxName)
           await inbox.put(
-            key(target.id),
-            new Response(JSON.stringify({ ...target, clientId: client?.id ?? null })),
+            key(delivery.id),
+            new Response(JSON.stringify({ ...delivery, clientId: client?.id ?? null })),
           )
+          saved = true
+        } catch {
+          // Storage failure must not prevent focus, direct delivery or launch.
         }
-        if (client) {
-          // Never navigate an existing document, even if focus/message/decoding fails.
+        // Serialize inbox writes, never window activation. The document may
+        // claim the tap while focus/openWindow is still pending.
+        return async () => {
+          if (!client) {
+            await self.clients.openWindow(target?.url ?? shell.href)
+            return
+          }
+          wake(
+            client,
+            saved ? { type: 'SATIN_PUSH_PENDING' } : { type: 'SATIN_PUSH_ROUTE', ...delivery },
+          )
           try {
             await client.focus()
           } catch {
-            /* Keep the pending route for resume. */
+            // A starting document may not yet be focusable. Never reload it.
           }
-          if (target) wake(client)
-        } else {
-          await self.clients.openWindow(target?.url ?? shell.href)
         }
-      }),
+      }).then(activate => activate()),
     )
   })
   self.addEventListener('message', (event: any) => {
@@ -168,10 +186,15 @@ export function installPushHandlers(self: any, shellPath: string) {
             clients.some((client: any) => client.id === record.clientId)
           )
             continue
-          record.clientId = event.source.id
-          await inbox.put(request, new Response(JSON.stringify(record)))
+          if (record.clientId !== event.source.id) {
+            record.clientId = event.source.id
+            await inbox.put(request, new Response(JSON.stringify(record)))
+          }
           event.source.postMessage({ type: 'SATIN_PUSH_ROUTE', id: record.id, url: record.url })
         }
+      }).catch(() => {
+        if (event.data.type === 'SATIN_PUSH_CLAIM')
+          wake(event.source, { type: 'SATIN_PUSH_INBOX_ERROR' })
       }),
     )
   })

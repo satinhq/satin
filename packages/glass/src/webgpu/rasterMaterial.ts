@@ -1,3 +1,4 @@
+import { submissionReceipt } from './canvasSubmission.ts'
 import { morphFieldUniforms, morphFieldSampleBounds } from '../morphField.ts'
 import { contextBackdropFit, contextPreviewShadow, contextMenuShadow } from './contextComposite.ts'
 import type { FrameGraph } from './frameGraph.ts'
@@ -9,7 +10,7 @@ import {
   type Target,
   type Values,
 } from './passes.ts'
-import { alertDiffusionUniforms } from './presentationDiffusion.ts'
+import { alertDiffusionUniforms, presentationMip } from './presentationDiffusion.ts'
 import { presentationBlurUniforms, presentationUniforms } from './presentationMaterial.ts'
 import { clearRestValues } from './restMaterial.ts'
 import { fieldInkUniforms } from './fieldInk.ts'
@@ -183,6 +184,18 @@ function drawMaterialInk(
     )
 }
 
+// A vertical target is shared scratch. Its last writer owns the cache entry, including
+// across equal-sized rasters. Device replacement creates a different texture. The capture
+// key fixes the pyramid content, sample grid, resolution (hence LOD) and treatment.
+// Sheet opacity, corner shape and tint are applied only by the following presentation pass.
+const sheetDiffusions = new WeakMap<
+  GPUTexture,
+  {
+    capture: object
+    receipt: ReturnType<typeof submissionReceipt>
+  }
+>()
+
 export function encodeMaterial(
   encoder: GPUCommandEncoder,
   passes: Passes,
@@ -191,11 +204,14 @@ export function encodeMaterial(
   material: Values,
   directTextures?: { uTexture: Target },
   clearSource?: ClearDirectSource,
+  sheetCapture?: object,
 ) {
   const { spec, appearance, resolution, sampleWidth, sampleHeight } = layout
   const fieldBounds = tabMaterialBounds(spec) ?? morphFieldSampleBounds(spec)
   const fieldScissor = materialScissor(layout)
   const first = spec.shape.first
+  const vertical = targets.presentationVertical?.texture
+  if (vertical && (spec.treatment !== 'sheet' || !sheetCapture)) sheetDiffusions.delete(vertical)
   if (spec.treatment === 'contextBackdrop' || spec.treatment === 'contextPreview') {
     const fit = contextBackdropFit[appearance]
     const preview = spec.treatment === 'contextPreview'
@@ -228,35 +244,44 @@ export function encodeMaterial(
     spec.treatment === 'sheet'
   ) {
     const diffusion = spec.treatment === 'sheet' ? 'sheetDiffusion' : 'presentationDiffusion'
-    const mip = Math.max(0, Math.log2(resolution * 0.5))
-    passes.kernel(
-      encoder,
-      diffusion,
-      targets.presentationHorizontal,
-      alertDiffusionUniforms(
-        sampleWidth,
-        sampleHeight,
-        [1, 0],
-        targets.pyramid.width,
-        targets.pyramid.height,
-        resolution * 0.5,
-        mip,
-      ),
-      { uTexture: targets.pyramid },
-    )
-    passes.kernel(
-      encoder,
-      diffusion,
-      targets.presentationVertical,
-      alertDiffusionUniforms(
-        sampleWidth,
-        sampleHeight,
-        [0, 1],
-        targets.presentationHorizontal.width,
-        targets.presentationHorizontal.height,
-      ),
-      { uTexture: targets.presentationHorizontal },
-    )
+    const cached = sheetDiffusions.get(vertical)
+    if (!cached?.receipt.submitted || cached.capture !== sheetCapture) {
+      sheetDiffusions.delete(vertical)
+      const mip = presentationMip(resolution)
+      passes.kernel(
+        encoder,
+        diffusion,
+        targets.presentationHorizontal,
+        alertDiffusionUniforms(
+          sampleWidth,
+          sampleHeight,
+          [1, 0],
+          targets.pyramid.width,
+          targets.pyramid.height,
+          resolution * 0.5,
+          mip,
+        ),
+        { uTexture: targets.pyramid },
+      )
+      passes.kernel(
+        encoder,
+        diffusion,
+        targets.presentationVertical,
+        alertDiffusionUniforms(
+          sampleWidth,
+          sampleHeight,
+          [0, 1],
+          targets.presentationHorizontal.width,
+          targets.presentationHorizontal.height,
+        ),
+        { uTexture: targets.presentationHorizontal },
+      )
+      if (spec.treatment === 'sheet' && sheetCapture)
+        sheetDiffusions.set(vertical, {
+          capture: sheetCapture,
+          receipt: submissionReceipt(encoder),
+        })
+    }
     passes.kernel(
       encoder,
       'presentation',

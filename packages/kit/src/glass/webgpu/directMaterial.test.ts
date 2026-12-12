@@ -842,3 +842,215 @@ it("a minimized tab bar's direct draw puts one bar kernel draw per part inside i
   const [a, b] = [...scissors].sort((p, q) => p[0] - q[0])
   expect(a[0] + a[2]).toBeLessThan(b[0])
 })
+
+// Keep the real capture and material paths. Replace only the GPU operations so each
+// case observes the actual capture key, last vertical writer and submission receipt.
+function sheetSurface() {
+  const state = button({ treatment: 'sheet', variant: 'clear' })
+  const { raster } = state
+  Reflect.deleteProperty(raster, 'encodeCapture')
+  const targets = Reflect.get(raster, 'targets')
+  targets.presentationHorizontal = target(84, 84)
+  targets.presentationVertical = target(84, 84)
+  const passes = Reflect.get(raster, 'passes')
+  passes.pyramid = vi.fn()
+  const draws = vi.spyOn(passes, 'kernel')
+  const images = [{ key: 'front' }, { key: 'rear' }]
+  Object.assign(raster, { imageLeases: images })
+  const draw = (spec = {}, setup = {}, x = 0) => {
+    const current = Reflect.get(raster, 'setup')
+    Reflect.set(raster, 'setup', {
+      ...current,
+      ...setup,
+      spec: { ...current.spec, ...spec },
+    })
+    draws.mockClear()
+    raster.draw(x)
+    return draws.mock.calls.map(call => call[1])
+  }
+  return { ...state, targets, images, draws, draw }
+}
+
+it('reuses submitted sheet diffusion while reapplying the new opacity and corner shape', () => {
+  const { draw, draws, targets } = sheetSurface()
+  expect(draw()).toEqual(['sheetDiffusion', 'sheetDiffusion', 'presentation'])
+  const vertical = targets.presentationVertical
+  expect(draw({ sheetOpaqueMix: 0.75, radius: 17 })).toEqual(['presentation'])
+  expect(draws.mock.calls[0]![3]).toMatchObject({ uSheetTreatment: 1.75 })
+  expect(draws.mock.calls[0]![4]).toMatchObject({ uTexture: vertical })
+})
+
+it.each([
+  ['sample width', { sampleWidth: 83.9 }],
+  ['sample height', { sampleHeight: 83.9 }],
+  ['fractional x', { frameX: 20.1 }],
+  ['fractional y', { frameY: 20.1 }],
+  ['horizontal inset', { sampleInsetX: 20.1 }],
+  ['vertical inset', { sampleInsetY: 20.1 }],
+  ['material profile', { materialProfile: 'searchField' }],
+] as const)('recomputes sheet diffusion on changed %s', (_, spec) => {
+  const { draw } = sheetSurface()
+  draw()
+  expect(draw(spec)).toContain('sheetDiffusion')
+})
+
+it.each([
+  ['source width', { sourceWidth: 91 }],
+  ['source origin', { sourceOrigin: { x: 1, y: 2 } }],
+  ['appearance', { appearance: 'dark' }],
+  ['resolution and LOD', { resolution: 2 }],
+  ['layer width', { width: 85 }],
+  ['navigation atlas', { navigationAtlas: 2 }],
+] as const)('rejects a stale sheet when changing %s', (_, setup) => {
+  const { draw } = sheetSurface()
+  draw()
+  expect(draw({ sheetOpaqueMix: 0.2 }, setup)).toContain('sheetDiffusion')
+})
+
+it.each([
+  'front',
+  'rear',
+  'scroll',
+  'navigation',
+  'drag',
+  'backdrop',
+  'source',
+  'pyramid',
+  'vertical',
+])('invalidates sheet diffusion after changing %s', input => {
+  const { raster, graph, targets, images, draw } = sheetSurface()
+  draw()
+  if (input === 'front' || input === 'rear') images[input === 'front' ? 0 : 1]!.key += '2'
+  if (input === 'scroll') Reflect.set(raster, 'scrollY', 1)
+  if (input === 'navigation') Reflect.set(raster, 'navigation', { frontX: 1, rearX: -83 })
+  if (input === 'backdrop') {
+    const backdrop = Backdrop.for(Reflect.get(raster, 'owner'))
+    Object.defineProperty(backdrop, 'installed', { value: true })
+    backdrop.keyFor = () => 'different plane or edge'
+    Reflect.set(raster, 'composeBackdrop', vi.fn())
+  }
+  if (input === 'source' || input === 'pyramid') graph.mark(targets[input], 'overwritten')
+  if (input === 'vertical') targets.presentationVertical = target(84, 84)
+  expect(draw({ sheetOpaqueMix: 0.5 }, {}, input === 'drag' ? 1 : 0)).toContain('sheetDiffusion')
+})
+
+it.each(['sheet', 'alert', 'confirmation', 'expandedSheet', 'contextMenu'])(
+  'does not reuse vertical scratch overwritten by another %s',
+  treatment => {
+    const a = sheetSurface()
+    const b = sheetSurface()
+    b.targets.presentationVertical = a.targets.presentationVertical
+    a.draw()
+    b.draw({
+      treatment,
+      variant: 'regular',
+      materialProfile: treatment === 'contextMenu' ? 'menu' : 'chrome',
+    })
+    expect(a.draw({ sheetOpaqueMix: 0.8 })).toContain('sheetDiffusion')
+  },
+)
+
+it('never reuses a diffusion from an abandoned encoder', () => {
+  const { raster, draw } = sheetSurface()
+  raster.encodeResult({} as GPUCommandEncoder, 0)
+  expect(draw({ sheetOpaqueMix: 0.5 })).toContain('sheetDiffusion')
+})
+
+it.each([0, 0.5, 1])('keeps menu draw coordinates and inputs at recipe mix %s', recipeMix => {
+  function render(forced: boolean) {
+    const state = button({
+      materialProfile: 'menu',
+      variant: 'regular',
+      recipeMix,
+      frameX: 20.125,
+      frameY: 19.875,
+      sampleWidth: 83,
+      sampleHeight: 81,
+    })
+    const { raster } = state
+    const targets = Reflect.get(raster, 'targets')
+    targets.pyramid = target(63, 61)
+    targets.material = target(253, 245)
+    targets.result = target(253, 245)
+    Reflect.set(raster, 'localResult', true)
+    const kernel = vi.spyOn(Reflect.get(raster, 'passes'), 'kernel')
+    setResultPathForced(forced)
+    try {
+      raster.draw(0)
+      const [, name, output, values, inputs, blend, scissor] = kernel.mock.calls[0]!
+      expect(output).toBe(forced ? targets.material : targets.result)
+      expect(inputs).toMatchObject({ uTexture: targets.pyramid })
+      expect(state.names()).toEqual(
+        forced ? ['menu', 'copy', 'present-canvas'] : ['menu', 'present-canvas'],
+      )
+      return { name, values, blend, scissor }
+    } finally {
+      setResultPathForced(false)
+    }
+  }
+  expect(render(false)).toEqual(render(true))
+  // Bound the old normalized equal-grid copy for any RGBA8 input. The sum of
+  // the two axis errors bounds the bilinear contribution of other texels.
+  const error = (size: number) =>
+    Math.max(
+      ...Array.from({ length: size }, (_, i) =>
+        Math.abs(Math.fround((i + 0.5) / size) * size - (i + 0.5)),
+      ),
+    )
+  expect(255 * (error(253) + error(245))).toBeLessThan(0.5)
+})
+
+it('keeps the menu copy for tint, ink or a differently sized attachment', () => {
+  for (const extra of [{ tint: [1, 1, 1, 0.5] }, { ink: { layers: [] } }, {}]) {
+    const { raster, names } = button({ materialProfile: 'menu', variant: 'regular', ...extra })
+    if (!Object.keys(extra).length) Reflect.get(raster, 'targets').material = target(251, 252)
+    raster.draw(0)
+    expect(names()).toContain('copy')
+  }
+})
+
+it.each([1, 2, 2.5, 3, 4, 4.25])('keeps every mip sampled by diffusion at %s×', resolution => {
+  const { raster, draw, draws } = sheetSurface()
+  Reflect.set(raster, 'regionPresenter', true)
+  const levels = Reflect.get(raster, 'pyramidLevels').bind(raster)
+  for (const treatment of ['sheet', 'alert', 'confirmation']) {
+    draw({ treatment, sampleWidth: 83.125, sampleHeight: 82.75 }, { resolution })
+    const count = levels({ treatment }, resolution)
+    const horizontal = draws.mock.calls[0]![3] as { uAxis: number[] }
+    const vertical = draws.mock.calls[1]![3] as { uAxis: number[] }
+    const mip = Math.fround(horizontal.uAxis[2]!)
+    expect(vertical.uAxis[2]).toBe(0)
+    expect(count).toBe(1 + Math.ceil(mip))
+    // Distinct sentinel values at every level. Compare both neighbours and weight.
+    const chain = [251, 7, 221, 14, 194, 23, 167, 38]
+    const sample = (values: number[]) => {
+      const lo = Math.floor(mip),
+        hi = Math.ceil(mip)
+      return values[lo]! + (values[hi]! - values[lo]!) * (mip - lo)
+    }
+    expect(sample(chain.slice(0, count))).toBe(sample(chain))
+  }
+  expect(levels({ treatment: 'contextMenu' }, resolution)).toBe(true)
+  expect(levels({}, resolution)).toBe(true)
+})
+
+it.each(['contextPreview', 'contextBackdrop'])(
+  'skips only unread %s levels on region presenters',
+  treatment => {
+    const { raster, draw, draws, targets } = sheetSurface()
+    const passes = Reflect.get(raster, 'passes')
+    Reflect.set(raster, 'regionPresenter', true)
+    expect(draw({ treatment, variant: 'regular' })).toEqual([
+      'contextComposite',
+      'contextComposite',
+    ])
+    expect(passes.pyramid).not.toHaveBeenCalled()
+    const input = (i: number) => (draws.mock.calls[i]![4] as { uTexture: Target }).uTexture
+    expect(input(0)).toBe(treatment === 'contextPreview' ? targets.glyphs : targets.source)
+    expect(input(1)).toBe(targets.presentationHorizontal)
+    // The root stage diagnostic can request any mip, regardless of treatment.
+    Reflect.set(raster, 'regionPresenter', false)
+    draw({ frameX: 21 })
+    expect(passes.pyramid).toHaveBeenCalledOnce()
+  },
+)

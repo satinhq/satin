@@ -406,3 +406,58 @@ it('writes nothing on an ancestor of the rows while the primary list scrolls', (
   expect(ancestorWrites).toEqual([])
   expect(frame.dataset.satinScreenScroll).toBe('primary')
 })
+
+it('observes only newly mounted content and releases detached children', async () => {
+  const observe = vi.fn()
+  const unobserve = vi.fn()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = observe
+      unobserve = unobserve
+      disconnect() {}
+    },
+  )
+  const { scroller } = fixture()
+  const stable = document.createElement('div')
+  const departing = document.createElement('div')
+  scroller.append(stable, departing)
+  await Promise.resolve()
+  observe.mockClear()
+  const next = document.createElement('div')
+  departing.replaceWith(next)
+  await Promise.resolve()
+  expect(observe.mock.calls.map(([element]) => element)).toEqual([next])
+  expect(unobserve).toHaveBeenCalledWith(departing)
+})
+
+// The sheet's content position depends on the thumb's layer (see styles.css). A sheet must draw
+// the same before its indicator is first placed as after, so the layer is reserved from mount.
+it('reserves the sheet thumb layer before and after the indicator is placed', () => {
+  const style = document.createElement('style')
+  style.textContent = frameworkStyleDeclarations()
+  document.head.append(style)
+  const { scroller, track, thumb } = fixture(true)
+  track.dataset.satinScrollIndicatorTrack = 'true'
+  thumb.dataset.satinScrollIndicatorThumb = 'true'
+  expect(getComputedStyle(thumb).getPropertyValue('will-change')).toContain('transform')
+  scroll(scroller)
+  animation?.(performance.now())
+  expect(getComputedStyle(thumb).getPropertyValue('will-change')).toContain('transform')
+})
+
+it('does not reserve a transform layer for a resting thumb or tab selection', () => {
+  const style = document.createElement('style')
+  style.textContent = frameworkStyleDeclarations()
+  document.head.append(style)
+  const { thumb, frame } = fixture()
+  thumb.dataset.satinScrollIndicatorThumb = 'true'
+  const selection = document.createElement('span')
+  selection.dataset.satinTabSelection = 'true'
+  frame.append(selection)
+  for (const element of [thumb, selection]) {
+    const computed = getComputedStyle(element)
+    expect.soft(computed.getPropertyValue('will-change')).not.toContain('transform')
+    expect(computed.position).toBe('absolute')
+  }
+})

@@ -18,7 +18,7 @@ export type GlassLift = {
   source: 'transmissive' | 'composed'
   /** Lens lighting/field profile; by default a composed non-tab lift is 'button', otherwise 'tab'.
    * 'tabBar' is the bottom or top tab bar's own lens. */
-  profile?: 'tab' | 'tabBar' | 'button' | 'control'
+  profile?: 'tab' | 'tabBar' | 'button' | 'control' | 'scope'
   glyphAnchors?: readonly [number, number]
   glyphCount?: number
 }

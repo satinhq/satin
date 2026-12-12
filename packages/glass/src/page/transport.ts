@@ -33,9 +33,32 @@ export class PageTransport {
    * each answered within its frame; a timer armed and cleared for each of them cost more than the
    * request. The timer is armed for the oldest request and moved on only when it fires. */
   private watchdog?: ReturnType<typeof setTimeout>
+  private readonly view: Window
+  private hiddenAt?: number
+  private hiddenMs = 0
+  // One foreground clock keeps deadlines ordered, including requests made while hidden.
+  private visibleNow() {
+    return (this.hiddenAt ?? performance.now()) - this.hiddenMs
+  }
+  private visibility = (event?: Event) => {
+    if (event?.type === 'pagehide' || this.view.document.hidden) {
+      this.hiddenAt ??= performance.now()
+      clearTimeout(this.watchdog)
+      this.watchdog = undefined
+    } else if (this.hiddenAt !== undefined) {
+      this.hiddenMs += performance.now() - this.hiddenAt
+      this.hiddenAt = undefined
+      this.armWatchdog()
+    }
+  }
   private readonly failure: (error: Error) => void
   private readonly device: DeviceEvents
   constructor(failure: (error: Error) => void, view: Window, device: DeviceEvents) {
+    this.view = view
+    view.document.addEventListener('visibilitychange', this.visibility)
+    view.addEventListener('pagehide', this.visibility)
+    view.addEventListener('pageshow', this.visibility)
+    this.visibility()
     this.failure = failure
     this.device = device
     this.starting = import('../webgpu/renderer.ts').then(({ createWebGPURenderer }) => {
@@ -105,7 +128,7 @@ export class PageTransport {
     }
     const id = ++this.next
     return new Promise<unknown>((resolve, reject) => {
-      const deadline = performance.now() + REQUEST_TIMEOUT_MS
+      const deadline = this.visibleNow() + REQUEST_TIMEOUT_MS
       this.pending.set(id, { resolve, reject, type: request.type, deadline })
       this.armWatchdog()
       try {
@@ -126,14 +149,14 @@ export class PageTransport {
     })
   }
   private armWatchdog() {
-    if (this.watchdog !== undefined || this.closed) return
+    if (this.watchdog !== undefined || this.closed || this.hiddenAt !== undefined) return
     const oldest = this.pending.values().next()
     if (oldest.done) return
-    this.watchdog = setTimeout(this.expire, Math.max(0, oldest.value.deadline - performance.now()))
+    this.watchdog = setTimeout(this.expire, Math.max(0, oldest.value.deadline - this.visibleNow()))
   }
   private expire = () => {
     this.watchdog = undefined
-    const now = performance.now()
+    const now = this.visibleNow()
     for (const [id, pending] of this.pending) {
       if (pending.deadline > now) break
       this.pending.delete(id)
@@ -147,6 +170,9 @@ export class PageTransport {
   close() {
     if (this.closed) return
     this.closed = true
+    this.view.document.removeEventListener('visibilitychange', this.visibility)
+    this.view.removeEventListener('pagehide', this.visibility)
+    this.view.removeEventListener('pageshow', this.visibility)
     const drained = this.starting.then(renderer => renderer.stop())
     clearTimeout(this.watchdog)
     this.watchdog = undefined

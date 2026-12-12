@@ -321,13 +321,13 @@ it('owns tab stacks, entry chrome, typed params and adaptive form controls', () 
   ).toBe('Detail one')
   expect(
     document.querySelector(
-      '[data-satin-entry-toolbar]:not([hidden]) [data-satin-navigation-toolbar-slot="leading"]',
+      '[data-satin-entry-toolbar]:not([data-satin-covered]) [data-satin-navigation-toolbar-slot="leading"]',
     )?.textContent,
   ).toBe('Done')
   click('Ada:0:false')
   expect(
     document.querySelector(
-      '[data-satin-entry-toolbar]:not([hidden]) [data-satin-navigation-toolbar-slot=trailing]',
+      '[data-satin-entry-toolbar]:not([data-satin-covered]) [data-satin-navigation-toolbar-slot=trailing]',
     )?.textContent,
   ).toBe('Ada:1:false')
   click('Rename')
@@ -342,7 +342,7 @@ it('owns tab stacks, entry chrome, typed params and adaptive form controls', () 
   click('Done')
   expect(
     document.querySelector(
-      '[data-satin-entry-toolbar]:not([hidden]) [data-satin-navigation-toolbar-slot="trailing"]',
+      '[data-satin-entry-toolbar]:not([data-satin-covered]) [data-satin-navigation-toolbar-slot="trailing"]',
     )?.textContent,
   ).toBe('Open')
 })
@@ -612,7 +612,7 @@ it('retains toolbar-local state and the original focused trigger through cover a
   expect(document.activeElement).toBe(trigger)
   click('Open detail')
   expect(trigger.isConnected).toBe(true)
-  expect(trigger.closest('[data-satin-entry-toolbar]')?.hasAttribute('hidden')).toBe(true)
+  expect(trigger.closest<HTMLElement>('[data-satin-entry-toolbar]')?.style.display).toBe('none')
   expect(trigger.closest('[data-satin-entry-toolbar]')?.hasAttribute('inert')).toBe(true)
   expect(document.activeElement).not.toBe(trigger)
   click('Return')
@@ -1649,7 +1649,13 @@ it('keeps wide NavigationStack single-column and requires explicit NavigationSpl
   ).toBe('stack')
 })
 
-function SearchHome({ suggestions }: { suggestions?: boolean }) {
+function SearchHome({
+  suggestions,
+  showWhenPresented,
+}: {
+  suggestions?: boolean
+  showWhenPresented?: boolean
+}) {
   const [text, setText] = useState('')
   const [scope, setScope] = useState('all')
   return (
@@ -1662,6 +1668,7 @@ function SearchHome({ suggestions }: { suggestions?: boolean }) {
           onTextChange: setText,
           prompt: 'Artists, Songs, Albums',
           scopes: {
+            showWhenPresented,
             selection: scope,
             onSelectionChange: setScope,
             options: [
@@ -1678,11 +1685,15 @@ function SearchHome({ suggestions }: { suggestions?: boolean }) {
   )
 }
 
-function renderSearch(suggestions?: boolean) {
+function renderSearch(suggestions?: boolean, showWhenPresented?: boolean) {
   vi.spyOn(Element.prototype, 'animate').mockImplementation(
     () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation,
   )
-  const routes = defineRoutes({ home: route(() => <SearchHome suggestions={suggestions} />) })
+  const routes = defineRoutes({
+    home: route(() => (
+      <SearchHome suggestions={suggestions} showWhenPresented={showWhenPresented} />
+    )),
+  })
   act(() => {
     root = runApp({ app: app, routes: routes, navigation: { stack: { root: 'home' } } })
   })
@@ -1752,8 +1763,27 @@ it('rests the search field as glass only in a drawer fixed under an inline title
   expect(resting()).toEqual({ glass: '0', pinned: false, edge: '0' })
 })
 
-it('keeps search presented across a blur and closes only from its close button, which owns that touch', () => {
+it('shows search scopes only with a query by default and removes their layout when cleared', () => {
   const { scroller, input } = renderSearch()
+  const scope = () => scroller.querySelector('[role=group][aria-label="Search Scope"]')
+  act(() => input.focus())
+  expect(scope()).toBeNull()
+  const enter = (text: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  enter('m')
+  expect(scope()?.textContent).toContain('Songs')
+  expect(scroller.dataset.satinSearchable).toBe('scoped')
+  enter('')
+  expect(scope()).toBeNull()
+  expect(scroller.dataset.satinSearchable).toBe('plain')
+  expect(scroller.hasAttribute('data-satin-search-presented')).toBe(true)
+})
+
+it('keeps search presented across a blur and closes only from its close button, which owns that touch', () => {
+  const { scroller, input } = renderSearch(false, true)
   const close = scroller.querySelector<HTMLButtonElement>('[data-satin-search-close]')!
   const scopes = scroller.querySelector('[data-satin-search-scopes]')!
   expect(scroller.querySelector('h1')?.textContent).toBe('Search')
@@ -1924,6 +1954,7 @@ function BottomSearch({
           ...(scoped
             ? {
                 scopes: {
+                  showWhenPresented: true,
                   selection: scope,
                   onSelectionChange: setScope,
                   options: [
@@ -2907,4 +2938,63 @@ it.each(['uncontrolled', 'controlled'] as const)(
     }
   },
   6000,
+)
+
+it.each(['cold', 'loading', 'mounted'])(
+  'opens a tabless notification in the compact primary split view (%s)',
+  mode => {
+    const params = { id: param.string() }
+    const routes = defineRoutes({
+      inbox: route(() => <p>Inbox</p>),
+      conversation: route(({ id }) => <p>Conversation {id}</p>, { params }),
+    })
+    const navigation = defineNavigation(routes, { stack: { root: 'inbox' } })
+    const scope = 'https://app.test/ios/'
+    const url = encodePushRoute(
+      scope,
+      { screen: 'conversation', version: 1, params: { id: 'abc' } },
+      notificationRoutes({ conversation: { params } }),
+      'delivery',
+    )
+    const controller = { postMessage: vi.fn() }
+    const serviceWorker = Object.assign(new EventTarget(), { controller })
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, { serviceWorker: { value: serviceWorker } }),
+    )
+    vi.stubGlobal('location', { href: mode === 'cold' ? url : scope, origin: 'https://app.test' })
+    function Content() {
+      const [ready, setReady] = useState(mode === 'mounted')
+      return ready ? (
+        <NavigationSplitView<typeof navigation> />
+      ) : (
+        <button onClick={() => setReady(true)}>Finish loading</button>
+      )
+    }
+    act(() => {
+      root = runApp({
+        app: { ...app, scope: '/ios/', startRoute: '/ios/' },
+        routes,
+        navigation,
+        content: Content,
+      })
+    })
+    const deliver = () =>
+      serviceWorker.dispatchEvent(
+        Object.assign(new Event('message'), {
+          source: controller,
+          data: { type: 'SATIN_PUSH_ROUTE', id: 'delivery', url },
+        }),
+      )
+    if (mode !== 'cold')
+      act(() => {
+        deliver()
+      })
+    if (mode !== 'mounted') click('Finish loading')
+    expect(document.body.textContent).toContain('Conversation abc')
+    act(() => {
+      deliver()
+    })
+    expect(document.body.textContent?.match(/Conversation abc/g)).toHaveLength(1)
+  },
 )

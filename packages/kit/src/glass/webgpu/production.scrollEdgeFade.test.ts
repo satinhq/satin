@@ -477,3 +477,23 @@ it('schedules large-title-collapse recapture only on bar-overlapping collapse, k
   expect(runtime.deferredPrepareReason).toBe('dom-damage')
   clearTimeout(runtime.scrollIdle)
 })
+
+it('does not poll fades on a hidden page or a tab with no layout box', () => {
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+  const scene = document.createElement('div')
+  scene.innerHTML = '<div data-satin-scroll-edge data-satin-scroll-edge-fading="true"></div>'
+  // Happy DOM returns a synthetic zero rect even for display:none.
+  vi.spyOn(scene.firstElementChild!, 'getClientRects').mockReturnValue([] as unknown as DOMRectList)
+  const runtime = Object.create(ProductionGlassRuntime.prototype) as ProductionGlassRuntime
+  Object.assign(runtime, {
+    attached: true, installedSource: {}, options: { appearance: 'light' },
+    installedEdges: '[]', lifecycleHidden: true,
+  })
+  runtime.scheduleEdges(scene)
+  expect(frames).toHaveLength(0)
+  runtime.lifecycleHidden = false
+  runtime.scheduleEdges(scene)
+  frames.shift()!(0)
+  expect(frames).toHaveLength(0)
+})

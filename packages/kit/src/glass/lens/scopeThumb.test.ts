@@ -5,6 +5,7 @@ import samples from './scopeThumbSlideSamples.json'
 import { SCOPE_THUMB, SCOPE_THUMB_HELD } from '../../../../glass/dist/lens/controlLift.js'
 import { regionSpec, selectionInk } from '../../../../glass/dist/webgpu/regionScene.js'
 import { SelectionThumb } from '../../../../glass/dist/webgpu/selectionThumb.js'
+import { liftLighting, liftVisibleAmount } from '../../../../glass/dist/webgpu/rasterUniforms.js'
 import { retainedAppearanceSpec } from '../../../../glass/dist/webgpu/raster.js'
 import { Glass, type GlassRegion } from '../../../../glass/dist/regions.js'
 import { TAB_BAR_BLUR_SIGMA } from '../../../../glass/dist/lens/tabSelectionMaterial.js'
@@ -170,13 +171,24 @@ it('paints no CSS pill in the scope bar: the glass renderer draws the thumb', ()
   const style = document.createElement('style')
   style.textContent = frameworkStyleDeclarations()
   document.head.append(style)
-  document.body.innerHTML =
-    '<div data-satin-search-scopes><div data-satin-segmented="true"><span data-satin-segmented-selection="true"></span></div></div>' +
-    '<div data-satin-segmented="true"><span id="plain" data-satin-segmented-selection="true"></span></div>'
-  const pill = document.querySelector<HTMLElement>(
-    '[data-satin-search-scopes] [data-satin-segmented-selection]',
-  )!
-  expect(getComputedStyle(pill).display).toBe('none')
+  // Mount each ownership state afresh. happy-dom caches sibling styles across attribute changes.
+  const check = (canvasAttributes: string, glassOwnsInk: boolean) => {
+    document.body.innerHTML =
+      `<div data-satin-search-scopes data-satin-glass-ink="true"><canvas ${canvasAttributes}></canvas><div data-satin-segmented="true"><span data-satin-segmented-selection="true"></span></div></div>` +
+      '<div data-satin-segmented="true"><span id="plain" data-satin-segmented-selection="true"></span></div>'
+    const pill = document.querySelector<HTMLElement>(
+      '[data-satin-search-scopes] [data-satin-segmented-selection]',
+    )!
+    expect(getComputedStyle(pill).display === 'none').toBe(glassOwnsInk)
+    // happy-dom drops WebKit-only computed properties. Match the actual rule on the live group.
+    const transparent = [
+      ...style.textContent!.matchAll(/([^{}]+)\{\s*-webkit-text-fill-color: transparent;/g),
+    ].some(([, selector]) => pill.parentElement!.matches(selector.split('*/').at(-1)!.trim()))
+    expect(transparent).toBe(glassOwnsInk)
+  }
+  check('data-satin-glass-presented="true"', true)
+  check('data-satin-glass-presented="true" data-satin-fallback-owned="true"', false)
+  check('', false)
   expect(getComputedStyle(document.getElementById('plain')!).display).not.toBe('none')
 })
 
@@ -229,9 +241,6 @@ it('sizes the scope bar like native: compact, centred, equal segments of at leas
   expect(rule).toContain('margin: 10px auto 0')
   // Two scopes: the native reference's 385.4 pt bar.
   expect(2 * 188.7 + 8).toBeCloseTo(385.4)
-  expect(css).toMatch(
-    /\[data-satin-search-scopes\]\[data-satin-glass-ink='true'\] \[data-satin-segmented='true'\] \{\s*-webkit-text-fill-color: transparent;/,
-  )
 })
 
 // Native (iPhone 17 Pro Max Simulator, iOS 27.0, a 1.2 s hold): pressed anywhere, the 400 pt bar
@@ -263,4 +272,52 @@ it('grows the pressed bar wider but not taller, with its pill and labels, and re
   run(2000)
   expect(posed().shape.first.halfWidth * 2).toBeCloseTo(400, 1)
   expect(thumb.live(now())).toBe(false)
+})
+
+it('grows the phone scope row immediately, dims one cell and travels on release with a clear lens', () => {
+  const selection = { phone: true, index: 0, count: 4 }
+  const region = { ...scopes, selection, frame: { x: 16, y: 100, width: 358, height: 34 } }
+  const spec = regionSpec(region, presenter, { ...scene, regions: [region] })
+  const ink = selectionInk(spec, { width: spec.sampleWidth, height: spec.sampleHeight })
+  const thumb = new SelectionThumb(region.frame, selection)
+  const draw = (at: number) => {
+    thumb.sample(at, false, 'dark')
+    return thumb.pose(ink, selection)
+  }
+  expect(draw(0).tabSelection!.capsule).toMatchObject({
+    centerX: 44.75,
+    halfHeight: 13,
+    halfWidth: 40.75,
+  })
+  thumb.input({ regionId: 'scopes', epoch: 0, phase: 'pressed', contact: { x: 313, y: 17 } }, false)
+  expect(draw(17).shape.first.halfWidth).toBeGreaterThan(179)
+  const held = draw(500)
+  expect(held.shape.first.halfWidth).toBeCloseTo(187, 1)
+  expect(held.shape.first.halfHeight).toBe(17)
+  expect(held.tabSelection!.capsule.centerX).toBeCloseTo(38.75, 1)
+  const dim = held.ink!.layers.filter(layer => layer.opacity < 1)
+  expect(dim).toHaveLength(1)
+  expect(dim[0].opacity).toBeCloseTo(0.55)
+  expect(dim[0].frame.x).toBeCloseTo(272.5, 1)
+  expect(dim[0].frame.width).toBeCloseTo(93.5, 1)
+  expect(thumb.lift().amount).toBe(0)
+  thumb.input({ regionId: 'scopes', epoch: 1200, phase: 'releasing', selectionRelease: 3 }, false)
+  const moving = draw(1350)
+  expect(moving.ink!.layers).toHaveLength(1)
+  expect(moving.tabSelection!.capsule.centerX).toBeGreaterThan(80)
+  expect(thumb.lift().amount).toBe(1)
+  expect(moving.tabSelection!.restMix).toBe(0)
+  for (const appearance of ['dark', 'light'] as const) {
+    const face = liftLighting(thumb.lift(), moving, appearance)
+    expect(face.faceGain).toBe(1)
+    expect(face.faceBias).toBe(0)
+    expect(face.spectrumSeparation).toBeGreaterThan(0)
+  }
+  draw(1690)
+  expect(thumb.lift().amount).toBeCloseTo(0.5, 1)
+  expect(draw(1980).tabSelection!.capsule.centerX).toBeCloseTo(313.25, 1)
+  expect(thumb.lift().amount).toBe(0)
+  expect(liftVisibleAmount(thumb.lift(), 'dark')).toBe(0)
+  expect(draw(3400).tabSelection!.restMix).toBe(1)
+  expect(thumb.live(3400)).toBe(false)
 })

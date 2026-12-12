@@ -1,4 +1,5 @@
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
+import { Picker, List, Section } from '../index.ts'
 import { Row, Toggle } from '../list-form/ListForm.tsx'
 // @vitest-environment happy-dom
 import { act, useState, type ReactNode } from 'react'
@@ -279,13 +280,18 @@ it('never starts a ScrollTimeline scrub while another pop is still releasing', (
 it('commits vertical native panning before a pushed row contact and keeps interior swipes on the row', () => {
   const { navigator, pops } = setup(true)
   act(() => root.render(<NavigatorHost navigator={navigator} />))
-  expect(host().style.getPropertyValue('--satin-row-swipe-touch-action')).toBe('pan-y')
+  const home = element.querySelector<HTMLElement>('[data-satin-screen="home"]')!
+  expect(home.style.getPropertyValue('--satin-row-swipe-touch-action')).toBe('pan-y')
   act(() => {
     navigator.push('detail')
   })
-  expect(host().style.getPropertyValue('--satin-row-swipe-touch-action')).toBe(
+  const detail = element.querySelector<HTMLElement>('[data-satin-screen="detail"]')!
+  expect(detail.style.getPropertyValue('--satin-row-swipe-touch-action')).toBe(
     'pan-y pan-right pinch-zoom',
   )
+  expect(detail.style.getPropertyValue('--satin-row-compositor-touch-action')).toBe('pan-y')
+  expect(home.style.getPropertyValue('--satin-row-compositor-touch-action')).toBe('auto')
+  expect(host().style.getPropertyValue('--satin-row-compositor-touch-action')).toBe('')
   const row = element.querySelector<HTMLElement>('[data-satin-row-swipe]')!
   expect(getComputedStyle(row).touchAction).toBe('pan-y')
   touch('touchstart', 180, now, true, row)
@@ -393,6 +399,62 @@ it.each([4, 180])('leaves vertical-dominant pushed-row contacts at x=%s to nativ
   expect(row.dataset.satinSwipeActive).not.toBe('true')
   expect(pops).toHaveLength(0)
   touch('touchcancel', x + 5, now + 50, false, row, 360)
+})
+
+it('keeps a segmented Picker drag on the pushed list and accepts Back from its gutter', () => {
+  const changed = vi.fn()
+  const { navigator, pops } = setup(false, () => (
+    <List id="mail" listStyle="plain">
+      <Section>
+        <Picker
+          pickerStyle="segmented"
+          label="Filter"
+          options={['Important', 'Other', 'All'].map(id => ({ id, label: id }))}
+          selection="Important"
+          onSelectionChange={changed}
+        />
+      </Section>
+    </List>
+  ))
+  act(() => {
+    navigator.push('detail')
+    root.render(<NavigatorHost navigator={navigator} />)
+  })
+  const label = element.querySelector('[aria-pressed=true] span')!
+  const drag = (target: Element, x: number) => {
+    const pointer = (type: string, clientX: number) =>
+      act(() => {
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            isPrimary: true,
+            bubbles: true,
+            pointerType: 'touch',
+            pointerId: 7,
+            clientX,
+            clientY: 300,
+          }),
+        )
+      })
+    pointer('pointerdown', x)
+    touch('touchstart', x, now, true, target)
+    for (const dx of [45, 160, 260]) {
+      pointer('pointermove', x + dx)
+      touch('touchmove', x + dx, now + dx, true, target)
+      flushFrames()
+    }
+    pointer('pointerup', x + 260)
+    touch('touchend', x + 260, now + 280, false, target)
+    now += 300
+  }
+  label.closest('[role=group]')!.getBoundingClientRect = () => new DOMRect(16, 284, 358, 32)
+  drag(label, 70)
+  // A surface without a ticking animation clock still commits within six frames.
+  for (let i = 0; i < 6; i++) flushFrames()
+  expect(changed.mock.calls).toEqual([['All']])
+  expect(pops).toHaveLength(0)
+  expect(element.querySelector('[aria-pressed=true]')?.textContent).toBe('Important')
+  drag(label.closest('[role=group]')!.parentElement!, 4)
+  expect(pops).toHaveLength(1)
 })
 
 it('lets a Toggle thumb drag change the switch on a pushed screen', () => {
@@ -873,4 +935,22 @@ it('a host resize under a recognized pointer back swipe keeps the glass pressed 
   expect(vi.mocked(glassPressHighlight).mock.calls.at(-1)?.[1]).toBe('releasing')
   expect(changed).not.toHaveBeenCalled()
   act(() => root.render(null))
+})
+
+it('keeps a retained screen’s inherited row styles unchanged through push and pop', () => {
+  const { navigator } = setup()
+  act(() => root.render(<NavigatorHost navigator={navigator} />))
+  const home = element.querySelector<HTMLElement>('[data-satin-screen="home"]')!
+  const style = home.style.cssText
+  // The row policy lives on each screen: pushing a sibling changes nothing a retained list
+  // inherits, so the browser has no reason to restyle it.
+  act(() => navigator.push('detail'))
+  expect(home.style.cssText).toBe(style)
+  expect(host().style.getPropertyValue('--satin-row-swipe-touch-action')).toBe('')
+  expect(home.getAttribute('aria-hidden')).toBe('true')
+  expect(home.hasAttribute('inert')).toBe(true)
+  act(() => navigator.pop())
+  expect(home.style.cssText).toBe(style)
+  expect(home.hasAttribute('aria-hidden')).toBe(false)
+  expect(home.hasAttribute('inert')).toBe(false)
 })

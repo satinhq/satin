@@ -387,7 +387,7 @@ function clearAll(reason: PressClearReason, document: Document | undefined) {
 }
 
 function listen(document: Document) {
-  document.addEventListener('pointermove', onPointer, true)
+  document.addEventListener('pointermove', onPointer, { capture: true, passive: true })
   document.addEventListener('pointerup', onPointer, true)
   document.addEventListener('pointercancel', onPointer, true)
   document.addEventListener('touchend', onTouchEnd, true)

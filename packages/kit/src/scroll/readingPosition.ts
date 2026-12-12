@@ -53,7 +53,7 @@ export function createReadingPosition(
   let hiddenRequest = false
   let touching = false
   let pointerDown = false
-  let touchDown = false
+  const touchTargets = new Set<EventTarget>()
   let scrolling = false
   let version = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -166,16 +166,33 @@ export function createReadingPosition(
     lastOffset = surface.scrollTop
   }
   const onDown = (event: Event) => {
-    if (event.type === 'touchstart') touchDown = true
-    else pointerDown = true
+    if (event.type === 'touchstart' && event.target) {
+      // A virtualized row can leave the surface before WebKit delivers lift
+      // to that original row. Listen there for the lifetime of its touches.
+      touchTargets.add(event.target)
+      event.target.addEventListener('touchend', onUp, true)
+      event.target.addEventListener('touchcancel', onUp, true)
+    } else pointerDown = true
     touching = true
     userIntent()
   }
+  const releaseTarget = (target: EventTarget) => {
+    target.removeEventListener('touchend', onUp, true)
+    target.removeEventListener('touchcancel', onUp, true)
+    touchTargets.delete(target)
+  }
   const onUp = (event: Event) => {
-    if (event.type === 'touchend' || event.type === 'touchcancel') touchDown = false
-    else pointerDown = false
+    if (event.type === 'touchend' || event.type === 'touchcancel') {
+      if (event.target !== event.currentTarget || (event as TouchEvent).targetTouches?.length) return
+      if (event.target) releaseTarget(event.target)
+    } else {
+      // Modal boundaries stop pointer events while bubbling. Capture the
+      // release, but leave unrelated windows of idle work alone.
+      if (!pointerDown) return
+      pointerDown = false
+    }
     // WebKit cancels pointer delivery when it claims a native pan; the touch still owns it.
-    touching = touchDown || pointerDown
+    touching = touchTargets.size > 0 || pointerDown
     scheduleIdle()
   }
   // Restores against the returning window's committed layout (see resumeGeometry.ts).
@@ -186,7 +203,7 @@ export function createReadingPosition(
     scrolling = false
     touching = false
     pointerDown = false
-    touchDown = false
+    touchTargets.forEach(releaseTarget)
     // Native anchoring may have moved the offset, or a hidden edit may have left it unchanged.
     if (snapshot) requested = { snapshot, version }
     width = surface.clientWidth
@@ -209,10 +226,8 @@ export function createReadingPosition(
   surface.addEventListener('touchstart', onDown, { passive: true })
   surface.addEventListener('wheel', userIntent, { passive: true })
   surface.addEventListener('keydown', userIntent)
-  window.addEventListener('pointerup', onUp, { passive: true })
-  window.addEventListener('pointercancel', onUp, { passive: true })
-  surface.addEventListener('touchend', onUp, { passive: true })
-  surface.addEventListener('touchcancel', onUp, { passive: true })
+  window.addEventListener('pointerup', onUp, { passive: true, capture: true })
+  window.addEventListener('pointercancel', onUp, { passive: true, capture: true })
   surface.ownerDocument.addEventListener('visibilitychange', visibility)
   scheduleIdle()
   return {
@@ -284,10 +299,9 @@ export function createReadingPosition(
       surface.removeEventListener('touchstart', onDown)
       surface.removeEventListener('wheel', userIntent)
       surface.removeEventListener('keydown', userIntent)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      surface.removeEventListener('touchend', onUp)
-      surface.removeEventListener('touchcancel', onUp)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onUp, true)
+      touchTargets.forEach(releaseTarget)
       surface.ownerDocument.removeEventListener('visibilitychange', visibility)
       stopResume()
       // A pending return fallback must not restore a disposed surface.

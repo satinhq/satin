@@ -1,4 +1,4 @@
-import { traceStage, traceStageStart } from '../webgpu/profile.ts'
+import { pageWork, traceStage, traceStageStart } from '../webgpu/profile.ts'
 import {
   GLASS_RENDERER_PROTOCOL,
   type GlassPresenter,
@@ -18,6 +18,8 @@ import {
   type PagePlane,
 } from './planes.ts'
 import { PageTransport } from './transport.ts'
+import { observeAnimationChanges } from './animationChanges.ts'
+import { PageAnimations } from './animations.ts'
 import { pageFrames } from './frames.ts'
 import { IMAGE_FETCH_INTERRUPTED } from './staticImages.ts'
 import { pagePaintState, pageStyleRules, samePagePaint } from './paintState.ts'
@@ -80,8 +82,9 @@ export class PageAdapter {
   private paintCheck = false
   /** Only another provider's glass changed since the last update (`checkForeignGlass`). */
   private foreignCheck = false
-  /** This provider's glass frames when its canvases were last placed (`refreshGeometry`). */
-  private placedFrames = ''
+  private sentAppearance = ''
+  private presented = ''
+  private interactionRevision = 0
   /** The renderer's GPU device is lost and not yet rebuilt and answered: nothing can draw. */
   private deviceDown = false
   private restoreAttempts = 0
@@ -95,6 +98,7 @@ export class PageAdapter {
   private generation = 0
   /** Counts invalidations that can change what the page paints, not where its glass is. */
   private sourceGeneration = 0
+  private animations = new PageAnimations()
   private frame = 0
   private active = false
   private busy = false
@@ -124,6 +128,7 @@ export class PageAdapter {
   }
   interaction = (interaction: GlassInteraction) => {
     if (!this.active || this.currentStatus.material !== 'gpu' || !this.transport) return
+    this.interactionRevision++
     void this.transport.canonical({ type: 'interaction', interaction }).catch(this.fail)
   }
   register(effect: PageEffect) {
@@ -141,6 +146,7 @@ export class PageAdapter {
       )
     )
       throw new Error('Duplicate active glassEffectID')
+    this.presented = ''
     this.effects.set(effect.id, effect)
     glassOwners.set(effect.element, this)
     this.invalidateGeometry()
@@ -189,6 +195,11 @@ export class PageAdapter {
     return () => this.dispose()
   }
   private connect() {
+    this.cleanups.push(observeAnimationChanges(this.document!, () => {
+      if (this.effects.size && this.options.mode !== 'css' && this.view.navigator.gpu &&
+        this.currentStatus.material !== 'opaque' && !this.document!.hidden)
+        this.invalidatePaint()
+    }))
     const listen = (target: EventTarget, name: string, outsideGlass = this.invalidate) => {
       const changed = (event: Event) => {
         const glass = event.target instanceof this.view.Element
@@ -209,8 +220,8 @@ export class PageAdapter {
     for (const name of [
       'resize',
       'animationstart',
-      'animationiteration',
       'animationend',
+      'animationcancel',
       'pointerover',
       'pointerout',
       'pointerdown',
@@ -223,8 +234,15 @@ export class PageAdapter {
       'hashchange',
       'transitionrun',
       'transitionend',
+      'transitioncancel',
     ])
       listen(this.view, name, this.invalidatePaint)
+    // A new iteration of an already bounded spinner has the same sweep.
+    // Recheck its bounds, but do not raster the page just because it looped.
+    listen(this.view, 'animationiteration', () => {
+      if (this.animations.sleeping) this.recheckAnimations()
+      else this.invalidatePaint()
+    })
     this.view.addEventListener('scroll', this.scroll, { capture: true, passive: true })
     this.cleanups.push(() => this.view.removeEventListener('scroll', this.scroll, true))
     const visual = this.view.visualViewport
@@ -243,7 +261,10 @@ export class PageAdapter {
         lastOffset = currentOffset
         if (current === last) {
           // Fixed glass moved against the page it samples (screenRect), without a repaint.
-          if (moved && this.currentStatus.material === 'gpu') void this.refreshGeometry().catch(this.fail)
+          if (moved && this.currentStatus.material === 'gpu') {
+            void this.refreshGeometry().catch(this.fail)
+            this.recheckAnimations()
+          }
           return
         }
         last = current
@@ -254,6 +275,7 @@ export class PageAdapter {
     }
     for (const query of [
       '(prefers-color-scheme: dark)',
+      '(prefers-reduced-motion: reduce)',
       '(prefers-reduced-transparency: reduce)',
       '(prefers-contrast: more)',
     ])
@@ -331,6 +353,7 @@ export class PageAdapter {
     this.generation++
     this.glassLocal = false
     this.dirty = true
+    this.animations.reset()
     this.pinned = new WeakMap()
     if (!hide) this.geometryDirty = true
     if (hide) {
@@ -339,7 +362,7 @@ export class PageAdapter {
       this.hide()
       if (this.currentStatus.material === 'gpu') this.status({ material: 'pending' })
     }
-    if (!this.frame && !this.busy)
+    if (!this.frame && !this.busy && !this.document?.hidden)
       this.frame = pageFrames(this.view).request('update', () => {
         this.frame = 0
         void this.update()
@@ -362,14 +385,12 @@ export class PageAdapter {
     const owner = effect ? glassOwners.get(effect) : undefined
     return owner !== undefined && owner !== this
   }
-  /** Another provider's glass changed. The next update only compares the frame's shared paint
-   * snapshot with the installed one; anything else that invalidates in the meantime takes the
-   * full update. */
+  /** Recheck page paint and placement without marking the source dirty. */
   private checkForeignGlass() {
     if (!this.active || this.failed) return
     this.foreignCheck = true
     this.dirty = true
-    if (!this.frame && !this.busy)
+    if (!this.frame && !this.busy && !this.document?.hidden)
       this.frame = pageFrames(this.view).request('update', () => {
         this.frame = 0
         void this.update()
@@ -380,6 +401,7 @@ export class PageAdapter {
   private deviceLost = () => {
     if (!this.active || this.failed) return
     // An update already in flight must not show its canvases or upload to the lost device.
+    this.sentAppearance = ''
     this.deviceDown = true
     this.restoreAttempts = 0
     this.generation++
@@ -420,7 +442,8 @@ export class PageAdapter {
   }
   private scroll = () => {
     // Author-chosen CSS material has nothing to capture or move.
-    if (!this.active || this.failed || this.options.mode === 'css') return
+    if (!this.active || this.failed || this.deviceDown || this.document!.hidden ||
+      this.options.mode === 'css') return
     const at = performance.now()
     const y = this.document!.scrollingElement?.scrollTop ?? this.view.scrollY
     this.velocity = this.lastScroll.at
@@ -434,7 +457,8 @@ export class PageAdapter {
       return
     }
     // Never submit offsets outside the admitted texture. Pending CSS is expected motion.
-    if (!pageWindowsCover(this.planes, this.presenterFrames())) {
+    const frames = this.presenterFrames()
+    if (!pageWindowsCover(this.planes, frames)) {
       this.fallback({ material: 'pending' })
       this.invalidateGeometry()
       return
@@ -456,7 +480,8 @@ export class PageAdapter {
         })
         .catch(this.fail)
     this.overflowVisible = overflowVisible
-    void this.refreshGeometry().catch(this.fail)
+    void this.refreshGeometry(frames).catch(this.fail)
+    this.recheckAnimations(frames)
     if (!pageWindowsCurrent(this.planes, this.view.devicePixelRatio, this.velocity)) {
       this.dirty = true
       if (!pageWindowsCover(this.planes, this.presenterFrames())) this.fallback({ material: 'pending' })
@@ -467,9 +492,30 @@ export class PageAdapter {
         })
     }
   }
-  private async refreshGeometry() {
-    if (!this.transport || !this.active || !pageWindowsCover(this.planes, this.presenterFrames())) return
-    this.placedFrames = JSON.stringify(this.presenterFrames())
+  private liveCSS() {
+    return this.currentStatus.material === 'css' && this.currentStatus.reason === 'unsupported-paint'
+  }
+  // Movement can bring previously unrelated ink into reach. Check only its
+  // bounds after sending the immediate scroll scene, never recapture merely
+  // because a distant spinner advanced since the last paint snapshot.
+  private recheckAnimations(frames?: PageBounds[]) {
+    if (!this.animations.sleeping) return
+    const follows = this.animations.follows(
+      this.document!, () => frames ?? this.presenterFrames(), this.invalidatePaint, this.liveCSS(),
+    )
+    if (follows) this.invalidate()
+  }
+  // Scroll has already validated these bounds in this synchronous turn. Other callers
+  // (including post-upload placement) must take a fresh reading.
+  private async refreshGeometry(
+    coveredFrames?: PageBounds[],
+    reuse = false,
+    appearance?: string,
+    reducedMotion?: boolean,
+  ) {
+    if (!this.transport || !this.active || this.deviceDown) return
+    const frames = coveredFrames ?? this.presenterFrames()
+    if (!coveredFrames && !pageWindowsCover(this.planes, frames)) return
     const layer = { id: 'chrome', depth: 0, attachment: { kind: 'fixed' as const } }
     for (const [id, presenter] of this.presenters) {
       const members = [...this.effects.values()].filter(
@@ -508,17 +554,33 @@ export class PageAdapter {
         },
       ]
     })
-    await this.transport.canonical({
+    // Fast scroll and visual viewport moves always submit synchronously. Only an
+    // admitted reuse of the same paint can skip. Compare the wire values, including
+    // all region material/shape fields and the actual held container envelopes.
+    const key = appearance === undefined ? '' : JSON.stringify([
+      this.installedRevision, this.interactionRevision, appearance, reducedMotion,
+      pageLayers(this.planes), frames, regions,
+      [...this.presenters.values()].map(p => p.descriptor),
+    ])
+    if (reuse && key && key === this.presented && this.currentStatus.material === 'gpu') return
+    this.presented = ''
+    const revision = ++this.sceneRevision
+    const transport = this.transport
+    pageWork.scenes++
+    pageWork.presents++
+    await transport.canonical({
       type: 'scene',
       present: true,
       snapshot: {
-        revision: ++this.sceneRevision,
+        revision,
         sourceRevision: this.installedRevision,
         layers: [layer],
         scrolls: [],
         regions,
       },
     })
+    // A scroll can overtake an asynchronous reply, or the transport can be replaced.
+    if (revision === this.sceneRevision && transport === this.transport) this.presented = key
   }
   /** Where a presenter's glass can draw, and the element its canvas is placed in. A lone effect
    * draws inside its frame and the sample inset. A container draws around its members only,
@@ -666,10 +728,11 @@ export class PageAdapter {
     )
   }
   private releaseRenderer() {
+    this.sentAppearance = ''
     this.planes = []
     // A new transport brings a new renderer and device.
     this.deviceDown = false
-    this.placedFrames = ''
+    this.presented = ''
     const transport = this.transport
     if (transport) {
       const closed = transport.close()
@@ -699,6 +762,7 @@ export class PageAdapter {
     // was rasterized or uploaded keeps it, and the next update places the glass again. An update
     // that reuses the installed capture is cheap, and its light paint check below relies on any
     // event during it starting another update, so for it every invalidation counts.
+    let followAnimations = false
     let reused = false
     const stale = () =>
       !this.active ||
@@ -728,6 +792,9 @@ export class PageAdapter {
         this.fallback({ material: 'css', reason: 'capability' }, new Error('WebGPU is unavailable'))
         return
       }
+      // Only live effects that can use GPU paint need animation sampling. An unrelated
+      // spinner must not keep a CSS, accessibility, hidden or empty provider awake.
+      followAnimations = this.effects.size > 0
       const entries = [...this.effects.values()].filter(entry => {
         const rect = entry.element.getBoundingClientRect()
         return (
@@ -802,17 +869,6 @@ export class PageAdapter {
       const paintState = pageFrames(this.view).shared(scope, () =>
         pagePaintState(scope, this.glassLocal ? this.paintState : undefined),
       )
-      if (
-        foreignOnly &&
-        !paintState.container &&
-        samePagePaint(this.paintState, paintState) &&
-        pageWindowsCurrent(this.planes, resolution, this.velocity) &&
-        pagePaintCovers(this.planes, this.presenterFrames()) &&
-        // Another provider's glass can push this provider's glass without moving anything the
-        // paint snapshot records; then its canvases are placed again below.
-        JSON.stringify(this.presenterFrames()) === this.placedFrames
-      )
-        return
       const reuse = !paintState.container && !this.sourceDirty && samePagePaint(this.paintState, paintState) &&
         pageWindowsCurrent(this.planes, resolution, this.velocity) &&
         pagePaintCovers(this.planes, this.presenterFrames())
@@ -828,6 +884,7 @@ export class PageAdapter {
       // Hidden glass shows its CSS material until the capture is installed, so a capture that is
       // not replacing visible glass is spread over frames instead of holding one.
       const spread = this.currentStatus.material === 'gpu' ? undefined : { stale }
+      if (!reuse) pageWork.captures++
       const capture = reuse ? { planes: this.planes, images: [] } : await capturePagePlanes(
         scope,
         frames,
@@ -875,11 +932,13 @@ export class PageAdapter {
         for (const { image } of capture.images) image.close()
         return
       }
-      await transport.canonical({
-        type: 'appearance',
-        value: this.appearance(),
-        reducedMotion: this.view.matchMedia('(prefers-reduced-motion: reduce)').matches,
-      })
+      const appearance = this.appearance()
+      const reducedMotion = this.view.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const appearanceKey = appearance + reducedMotion
+      if (this.sentAppearance !== appearanceKey) {
+        await transport.canonical({ type: 'appearance', value: appearance, reducedMotion })
+        if (transport === this.transport && !this.deviceDown) this.sentAppearance = appearanceKey
+      }
       const groups = new Map<string, PageEffect[]>()
       for (const entry of entries) {
         const id = entry.container?.id ?? entry.id
@@ -914,6 +973,10 @@ export class PageAdapter {
         const existing = this.presenters.get(id)
         if (existing) {
           placeCanvas(existing.canvas, bounds, anchor, element)
+          if (JSON.stringify(existing.descriptor) === JSON.stringify(descriptor)) {
+            existing.anchorSize = `${anchor.width},${anchor.height}`
+            continue
+          }
           for (const message of this.presenterMoves(existing, descriptor, anchor))
             await transport.canonical({ type: 'update-presenter', presenter: message })
         } else {
@@ -965,16 +1028,26 @@ export class PageAdapter {
         this.dirty = true
         return
       }
-      await this.refreshGeometry()
+      await this.refreshGeometry(undefined, reuse, appearance, reducedMotion)
       if (stale()) return
       // Async renderer work can span hover, CSSOM and Web Animation paint changes.
       // Never publish a bitmap paired with a snapshot from before those changes. A reused
       // capture is kept while glass moves, often every frame: hover, animation and DOM changes
       // during its update arrive as events that start another update, so it only needs to see
       // a CSSOM edit, which nothing announces.
-      const repainted = reuse
-        ? pageStyleRules(this.document!).rules !== paintState.rules
-        : !samePagePaint(paintState, pagePaintState(scope, this.glassLocal ? paintState : undefined))
+      let repainted: boolean
+      if (reuse) repainted = pageStyleRules(this.document!).rules !== paintState.rules
+      else {
+        const after = pagePaintState(scope, this.glassLocal ? paintState : undefined)
+        repainted = !samePagePaint(paintState, after)
+        // A strip capture can span several frames. An animated leaf present
+        // at both ends could not have been rasterized (admission rejects it).
+        // Its changing matrix must not invalidate every upload when its whole
+        // sweep still misses the lens. Check every other snapshot field as usual.
+        if (repainted && paintState.animatedLeaves.size &&
+          !this.animations.follows(this.document!, () => this.presenterFrames(), this.invalidatePaint))
+          repainted = !samePagePaint(paintState, after, this.animations.distant)
+      }
       if (repainted) {
         this.invalidate()
         return
@@ -1015,9 +1088,14 @@ export class PageAdapter {
       traceStage('page-update', started)
       this.busy = false
       const animated =
+        followAnimations &&
         this.active &&
-        this.document!.getAnimations().some(animation => animation.playState === 'running')
-      if ((this.dirty || animated) && this.active && !this.failed && !this.frame)
+        !this.failed &&
+        !this.document!.hidden &&
+        this.animations.follows(
+          this.document!, () => this.presenterFrames(), this.invalidatePaint, this.liveCSS(),
+        )
+      if ((this.dirty || animated) && this.active && !this.failed && !this.frame && !this.document!.hidden)
         this.frame = pageFrames(this.view).request('update', () => {
           this.frame = 0
           void this.update()
@@ -1066,6 +1144,7 @@ export class PageAdapter {
   }
   dispose() {
     this.active = false
+    this.animations.reset()
     for (const cleanup of this.pendingImages.values()) cleanup()
     this.pendingImages.clear()
     this.generation++

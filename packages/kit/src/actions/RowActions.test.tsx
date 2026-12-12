@@ -6,7 +6,7 @@ import { Row, NavigationRow, ButtonRow, ValueRow } from '../list-form/ListForm.t
 import { setFocusVisibleOptionSupportForTesting } from '../focus/programmaticFocus.ts'
 import { resetPointerClickSuppression } from '../press/activation.ts'
 import { ContextMenu } from './RowActions.tsx'
-import { CONTEXT_STILL_MS } from './contextMotion.ts'
+import { CONTEXT_HOLD_MS, CONTEXT_STILL_MS } from './contextMotion.ts'
 import { MaterialEffectContext } from '../glass/liquidContext.ts'
 import { GlassRegionRegistry } from '../../../glass/dist/regionRegistry.js'
 import { MenuStack } from '../glass/MenuStack.tsx'
@@ -895,6 +895,93 @@ it.each([
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+function busyRow() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  // The page clock, moved by hand: a blocked main thread makes the timer fire late.
+  let clock = 1000
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  class TouchPointer extends Event {
+    pointerId = 21
+    pointerType = 'touch'
+    isPrimary = true
+    button = 0
+    clientX = 80
+    clientY = 220
+  }
+  vi.stubGlobal('PointerEvent', TouchPointer)
+  render(<Row label="Note" contextMenu={[{ id: 'pin', label: 'Pin', onPress() {} }]} />)
+  const row = node.querySelector<HTMLElement>('[data-satin-row]')!
+  const touch = (type: 'touchstart' | 'touchend') =>
+    act(() =>
+      row.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          changedTouches: [{ identifier: 9, clientX: 80, clientY: 220 }],
+          touches: type === 'touchend' ? [] : [{ identifier: 9, clientX: 80, clientY: 220 }],
+        }),
+      ),
+    )
+  return {
+    press() {
+      act(() => row.dispatchEvent(new TouchPointer('pointerdown', { bubbles: true })))
+      touch('touchstart')
+    },
+    lift() {
+      touch('touchend')
+      act(() => row.dispatchEvent(new TouchPointer('pointerup', { bubbles: true })))
+    },
+    // Time passes on the page clock, then the due timers run (late if the clock ran ahead).
+    elapse(clockMs: number, timersMs: number) {
+      clock += clockMs
+      act(() => vi.advanceTimersByTime(timersMs))
+    },
+    menu: () => document.querySelector('[data-satin-general-menu]'),
+    shown: () => document.documentElement.hasAttribute('data-satin-menu-shown'),
+  }
+}
+
+describe('context menu preparation on a busy page', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('prepares nothing when the stillness timer fires late, even if the lift is still queued', () => {
+    const row = busyRow()
+    row.press()
+    // The main thread was blocked: 400 ms pass before the 150 ms timer can run.
+    row.elapse(400, CONTEXT_STILL_MS)
+    expect(row.menu()).toBeNull()
+    expect(row.shown()).toBe(false)
+    // The queued lift then lands: it was a tap, and no menu was ever prepared for it.
+    row.lift()
+    row.elapse(100, 100)
+    expect(row.menu()).toBeNull()
+    expect(row.shown()).toBe(false)
+  })
+
+  it('prepares as before when the stillness timer is on time', () => {
+    const row = busyRow()
+    row.press()
+    row.elapse(CONTEXT_STILL_MS + 20, CONTEXT_STILL_MS)
+    expect(row.menu()).not.toBeNull()
+  })
+
+  it('still opens the menu of a real hold on a busy page when the hold is recognized', () => {
+    const row = busyRow()
+    row.press()
+    row.elapse(400, CONTEXT_STILL_MS)
+    expect(row.menu()).toBeNull()
+    // The finger stays down: the hold recognizer opens the menu without the early preparation.
+    row.elapse(CONTEXT_HOLD_MS, CONTEXT_HOLD_MS)
+    expect(row.menu()).not.toBeNull()
+  })
 })
 
 it('mounts a row menu for a held touch and prepares it at the stillness threshold', () => {

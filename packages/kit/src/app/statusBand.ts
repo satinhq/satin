@@ -199,8 +199,9 @@ export function installStatusBand(root: HTMLElement) {
               ? 1
               : 0
             : Number(rawAmount)
-        const animating =
-          typeof edge.getAnimations === 'function' && edge.getAnimations().length > 0
+        const animating = edge
+          .getAnimations?.()
+          .some(animation => animation.pending || animation.playState === 'running')
         if (amount > 0 && amount < 1) edgeRamping = true
         if (animating) {
           edgeRamping = true
@@ -274,7 +275,7 @@ export function installStatusBand(root: HTMLElement) {
   // `deferring`: the pending frame is still the outer, skipped frame of an edge-only repaint.
   let deferring = false
   const schedule = (edgeOnly = false) => {
-    if (disposed) return
+    if (disposed || document.hidden) return
     if (frame) {
       // Any other change paints on the next frame as before, taking the edge's change with it.
       // The reverse (an edge switch while an ordinary paint is already queued) rides that paint:
@@ -332,28 +333,29 @@ export function installStatusBand(root: HTMLElement) {
     if (needsInvalidate) changed()
     else if (needsSchedule) schedule(true)
   })
-  observer.observe(root, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: [
-      'style',
-      'class',
-      'hidden',
-      'open',
-      'data-satin-presentation-moving',
-      'data-satin-transition',
-      'data-satin-render-suspended',
-      'data-satin-covered',
-      'data-satin-tab-active',
-      // Primary election happens after a surface mounts. Its fill and List
-      // variant can change without a child/style mutation on the screen.
-      'data-satin-primary',
-      'data-satin-list',
-      'data-satin-scroll-content-background',
-      'data-satin-scroll-edge-visible',
-    ],
-  })
+  const watch = () =>
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: [
+        'style',
+        'class',
+        'hidden',
+        'open',
+        'data-satin-presentation-moving',
+        'data-satin-transition',
+        'data-satin-render-suspended',
+        'data-satin-covered',
+        'data-satin-tab-active',
+        // Primary election happens after a surface mounts. Its fill and List
+        // variant can change without a child/style mutation on the screen.
+        'data-satin-primary',
+        'data-satin-list',
+        'data-satin-scroll-content-background',
+        'data-satin-scroll-edge-visible',
+      ],
+    })
   // The head has already published the appearance and background before this
   // subscriber runs. Recompute now, rather than leaving the previous strip colour
   // until the mutation observer's next animation frame.
@@ -373,7 +375,19 @@ export function installStatusBand(root: HTMLElement) {
     appearance.observe(node, { attributes: true, attributeFilter: ['class'] })
   window.addEventListener('resize', changed)
   window.addEventListener('pageshow', changed)
-  document.addEventListener('visibilitychange', changed)
+  const visibilityChanged = () => {
+    if (document.hidden) {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      deferring = false
+      frame = 0
+    } else {
+      watch()
+      changed()
+    }
+  }
+  if (!document.hidden) watch()
+  document.addEventListener('visibilitychange', visibilityChanged)
   paint()
   return () => {
     disposed = true
@@ -384,7 +398,7 @@ export function installStatusBand(root: HTMLElement) {
     unsubscribeAppearance?.()
     window.removeEventListener('pageshow', changed)
     window.removeEventListener('resize', changed)
-    document.removeEventListener('visibilitychange', changed)
+    document.removeEventListener('visibilitychange', visibilityChanged)
     probe.remove()
     clearDirect()
     if (previous) html.style.setProperty('--satin-status-band', previous)

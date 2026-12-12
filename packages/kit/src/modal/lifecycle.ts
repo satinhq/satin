@@ -8,7 +8,12 @@ import {
 import { focusFromFramework, quietUserAgentFocus } from '../focus/programmaticFocus.ts'
 import { editable } from '../keyboard/adapter.ts'
 
-type ModalState = { sessions: Map<HTMLDialogElement, () => void>; isolation?: Isolation }
+type ModalSession = {
+  close(): void
+  presenter: HTMLDialogElement | undefined
+  trigger: HTMLElement | null
+}
+type ModalState = { sessions: Map<HTMLDialogElement, ModalSession>; isolation?: Isolation }
 const documents = new WeakMap<Document, ModalState>()
 function stateFor(document: Document): ModalState {
   const state = documents.get(document) ?? { sessions: new Map() }
@@ -46,8 +51,8 @@ function updateModalIsolation(document: Document) {
     isolation = {
       elements: new Set(),
       observer: new MutationObserver(() => {
-        for (const [dialog, close] of stateFor(document).sessions) {
-          if (!dialog.isConnected || !dialog.open) close()
+        for (const [dialog, session] of stateFor(document).sessions) {
+          if (!dialog.isConnected || !dialog.open) session.close()
         }
         updateModalIsolation(document)
       }),
@@ -99,7 +104,7 @@ function retainPresentingScroll(presenter: HTMLElement): () => void {
       }
       if (target.scrollLeft !== scrollLeft) target.scrollLeft = scrollLeft
     }
-    target.addEventListener('scroll', restore, { signal: retention.signal })
+    target.addEventListener('scroll', restore, { signal: retention.signal, passive: true })
   }
   return () => retention.abort()
 }
@@ -129,6 +134,7 @@ export function openModal(dialog: HTMLDialogElement, options: ModalOptions = {})
   const state = stateFor(document)
   const trigger =
     document.activeElement instanceof HTMLElement ? document.activeElement : (fallback ?? null)
+  const presenter = topModal(document)
   const headingSelector = '[data-satin-modal-heading]'
   const title = dialog.querySelector<HTMLElement>(headingSelector) ?? visibleHeading(dialog)
   const autofocus = initial instanceof HTMLInputElement ? dialog : (initial ?? title)
@@ -153,12 +159,20 @@ export function openModal(dialog: HTMLDialogElement, options: ModalOptions = {})
     dialog.removeEventListener('keydown', keydown)
     dialog.removeEventListener('close', nativeClose)
     document.removeEventListener('focusin', focusin)
+    // A replacement may already be editing while its presenter finishes fading.
+    // Pass the return path forward even if the old action button has unmounted.
+    const wasTop = [...state.sessions.keys()].at(-1) === dialog
+    for (const next of state.sessions.values()) {
+      if (next.presenter !== dialog) continue
+      next.presenter = session.presenter
+      next.trigger = session.trigger
+    }
     state.sessions.delete(dialog)
     updateModalIsolation(document)
     releaseScroll()
     if (dialog.open) dialog.close()
     if (!hadAutofocus) autofocus?.removeAttribute('autofocus')
-    restoreModalFocus(document, trigger)
+    if (wasTop) restoreModalFocus(document, session.trigger)
   }
   const nativeClose = () => !dialog.open && close()
   const keydown = (event: KeyboardEvent) => {
@@ -179,7 +193,8 @@ export function openModal(dialog: HTMLDialogElement, options: ModalOptions = {})
     const target = visibleHeading(dialog) ?? firstVisibleControl(dialog)
     if (target) focusFromFramework(target, { preventScroll: true })
   }
-  state.sessions.set(dialog, close)
+  const session: ModalSession = { close, presenter, trigger }
+  state.sessions.set(dialog, session)
   updateModalIsolation(document)
   dialog.addEventListener('keydown', keydown)
   dialog.addEventListener('close', nativeClose)

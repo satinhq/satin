@@ -916,3 +916,18 @@ it('reference close cancels queued collection and deferred URL callbacks without
     vi.useRealTimers()
   }
 })
+
+it('an empty store owns no periodic wakeups', () => {
+  vi.stubGlobal('window', new EventTarget())
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
+  vi.useFakeTimers()
+  try {
+    const files = store('empty')
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(600_000)
+    files.close()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})

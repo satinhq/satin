@@ -14,7 +14,6 @@ vi.mock('../root/runtimeContext.ts', () => ({
     metrics: { layoutViewport: { width: 951 }, screen: { width: 951, height: 669 } },
   }),
 }))
-vi.mock('./NavigationChrome.tsx', () => ({ NavigationChrome: () => null }))
 vi.mock('../reachability/react.tsx', () => ({
   ReachabilityRoute: ({ children }: { children: React.ReactNode }) => children,
 }))
@@ -68,12 +67,9 @@ function inputOffSelectors() {
 function backTakesInput(html: string) {
   const wrapper = document.createElement('div')
   wrapper.innerHTML = html
-  const host = wrapper.querySelector<HTMLElement>('[data-satin-navigator-host]')!
-  host.replaceChildren()
-  const back = document.createElement('button')
-  back.setAttribute('data-satin-navigation-back-button', 'true')
-  back.setAttribute('data-satin-navigation-back-visible', 'true')
-  host.append(back)
+  const back = wrapper.querySelector<HTMLElement>(
+    '[data-satin-navigation-chrome]:not([data-satin-pane="sidebar"]) [data-satin-navigation-back-button]',
+  )!
   document.body.append(wrapper)
   const selectors = inputOffSelectors()
   expect(selectors.length).toBeGreaterThan(0)

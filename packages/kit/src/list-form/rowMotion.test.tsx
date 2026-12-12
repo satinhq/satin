@@ -599,3 +599,12 @@ it('lets an opacity-only insertion follow the measured spring through 99 percent
   expect(Number(halfway.opacity)).toBeLessThan(0.95)
   expect(Number(fade.frames.at(-2)!.opacity)).toBeGreaterThanOrEqual(0.98)
 })
+
+it('reads each moving row and its shared scroller once per geometry snapshot', async () => {
+  const read = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+  read.mockClear()
+  await act(() => reorder(false))
+  // Three keyed rows and one scroll origin, before and after the commit.
+  expect(read.mock.calls.length).toBeLessThanOrEqual(8)
+  expect(active(row('A'))).toBeDefined()
+})

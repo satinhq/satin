@@ -145,7 +145,7 @@ function chat(withOverlay = false, transcriptHeight = TRANSCRIPT, systemInset = 
   }
   surface.scrollTop = TRANSCRIPT
   const geometry = createBottomInsetGeometry()
-  geometry.attach(surface)
+  const detach = geometry.attach(surface)
   if (withOverlay) geometry.attach(overlayLayer)
   const dispose = installKeyboardCarrier(boundary, accessory, geometry, () => ({
     systemInset,
@@ -159,6 +159,7 @@ function chat(withOverlay = false, transcriptHeight = TRANSCRIPT, systemInset = 
     surface,
     room,
     dispose,
+    detach,
     overlay,
     growComposer: (points: number) => {
       composerHeight += points
@@ -551,3 +552,21 @@ it('preserves a reader who scrolls away from the bottom during dismissal', async
   expect(thread.lastRowTop()).toBe(readingPosition)
   thread.dispose()
 })
+
+it.each(['moving', 'settled'])(
+  'releases a removed transcript while the keyboard is %s',
+  async phase => {
+    const thread = chat()
+    keyboardListener!({ height: 400, startTime: performance.now() })
+    if (phase === 'settled') await settle()
+    expect(keyboardBackdropPose(thread.surface)).toBeDefined()
+    thread.detach()
+    thread.surface.remove()
+    expect(keyboardBackdropPose(thread.surface)).toBeUndefined()
+    expect(animations.some(entry => entry.element === thread.content)).toBe(false)
+    await settle()
+    expect(keyboardCarrierPose(thread.content)).toBeUndefined()
+    expect(thread.room()).toBe(400)
+    thread.dispose()
+  },
+)

@@ -34,7 +34,7 @@ export function SearchSuggestionsPopover({
     const observer = new ResizeObserver(update)
     observer.observe(element)
     window.addEventListener('resize', update)
-    document.addEventListener('scroll', update, true)
+    document.addEventListener('scroll', update, { capture: true, passive: true })
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', update)

@@ -71,3 +71,9 @@ export function alertDiffusionUniforms(
     ],
   }
 }
+
+/** The first axis reads an explicit LOD with linear mip filtering. Only its two
+ * neighbours can contribute. The second axis reads the horizontal target at 0. */
+export function presentationMip(resolution: number) {
+  return Math.max(0, Math.log2(resolution * 0.5))
+}

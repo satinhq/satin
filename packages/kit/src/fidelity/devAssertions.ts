@@ -276,7 +276,7 @@ export function startDevFidelityAssertions(initialHistoryLength = window.history
   const initialScan = window.setTimeout(scan, 0)
   const stopPeriodicScan = visibleInterval(scan, 1_000)
   document.addEventListener('focusin', onFocusIn, true)
-  document.addEventListener('scroll', onDocumentScroll, true)
+  document.addEventListener('scroll', onDocumentScroll, { capture: true, passive: true })
   window.addEventListener('scroll', onDocumentScroll, { passive: true })
   window.addEventListener('popstate', onPopstate)
 

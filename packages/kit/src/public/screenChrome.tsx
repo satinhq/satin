@@ -278,7 +278,6 @@ export function ScreenToolbar({
       data-satin-entry-toolbar={entryKey}
       // Portal content retains the screen's covered ownership when its toolbar leaves layout.
       data-satin-covered={!active && !motion ? 'true' : undefined}
-      hidden={!active && !motion}
       inert={!active || motion === 'outgoing' || (motion === 'incoming' && !incomingVisible)}
       aria-hidden={
         !active || motion === 'outgoing' || (motion === 'incoming' && !incomingVisible) || undefined

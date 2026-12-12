@@ -104,7 +104,7 @@ export type GlassRegion = Readonly<{
   /** @internal A segmented selection drawn inside the region (the search scope bar's thumb):
    * the selected segment of `count` equal segments. The renderer moves the thumb
    * (webgpu/selectionThumb.ts); the page sends its finger as interactions. */
-  selection?: Readonly<{ index: number; count: number }>
+  selection?: Readonly<{ index: number; count: number; phone?: boolean }>
   material: GlassMaterial
   /** @internal Sampling follows the compositor even when ink stays in the document. */
   accessoryViewportTrack?: AccessoryViewportTrack

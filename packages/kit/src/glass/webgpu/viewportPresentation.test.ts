@@ -88,3 +88,53 @@ it('leaves the latest picture in every drawable of each surface after an event-t
   forgetPresentation(lens.context)
   forgetPresentation(field.context)
 })
+
+it('retires lost-device redraws and settles a pending resize on the replacement device', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(navigator, 'vendor', 'get').mockReturnValue('Apple Computer, Inc.')
+  const { LayerDevice } = await import('../../../../glass/dist/webgpu/layers.js')
+  const canvas = document.createElement('canvas')
+  const context = { configure: vi.fn(), unconfigure: vi.fn() } as unknown as GPUCanvasContext
+  vi.spyOn(canvas, 'getContext').mockReturnValue(context)
+  const makeDevice = () => {
+    let lose!: () => void
+    const lost = new Promise(resolve => { lose = () => resolve({ reason: 'unknown' }) })
+    return {
+      lost, lose, addEventListener() {}, pushErrorScope() {}, popErrorScope: async () => null,
+      queue: { submit() {} },
+    }
+  }
+  const first = makeDevice(), next = makeDevice()
+  const devices = [first, next]
+  vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, COPY_SRC: 1 })
+  Object.defineProperty(navigator, 'gpu', {
+    configurable: true, value: { requestAdapter: async () => ({ requestDevice: async () => devices.shift() }) },
+  })
+  const owner = new LayerDevice()
+  const write = (draw: () => void) => {
+    const encoder = {} as GPUCommandEncoder
+    recordPresentation(encoder, context, draw)
+    trackCanvasWrite(encoder, context, 1)
+    submitCanvasCommands(owner.liveDevice!, encoder, {} as GPUCommandBuffer)
+  }
+  try {
+    await owner.attach({ id: 'dock', depth: 0, attachment: { kind: 'fixed' } }, canvas)
+    const oldDraw = vi.fn(), freshDraw = vi.fn(), finished = vi.fn()
+    write(oldDraw)
+    const ready = settleViewportCanvases([canvas]).then(finished)
+    first.lose()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(owner.liveDevice).toBe(next)
+    expect(oldDraw).not.toHaveBeenCalled()
+    expect(finished).not.toHaveBeenCalled()
+    write(freshDraw)
+    await vi.advanceTimersByTimeAsync(200)
+    await ready
+    expect(freshDraw).toHaveBeenCalledTimes(3)
+    expect(finished).toHaveBeenCalledWith(true)
+  } finally {
+    owner.detach('dock')
+    Reflect.deleteProperty(navigator, 'gpu')
+    vi.unstubAllGlobals()
+  }
+})
