@@ -10,7 +10,17 @@ export function bindMenuTriggerHold(
   /** Where the held finger touched down: it may drift up to 10 px before the hold opens. */
   let downPoint = { x: 0, y: 0 }
   let timer: ReturnType<typeof setTimeout> | undefined
+  const doc = element.ownerDocument
+  const visibility = () => {
+    if (doc.hidden) clear()
+  }
   const clear = () => {
+    if (!pending) return
+    doc.removeEventListener('pointermove', move, true)
+    doc.removeEventListener('pointerup', end, true)
+    doc.removeEventListener('pointercancel', end, true)
+    doc.removeEventListener('visibilitychange', visibility)
+    doc.defaultView?.removeEventListener('pagehide', clear)
     clearTimeout(timer)
     pending = undefined
   }
@@ -19,10 +29,15 @@ export function bindMenuTriggerHold(
     clear()
     pending = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
     downPoint = { x: event.clientX, y: event.clientY }
+    doc.addEventListener('pointermove', move, { capture: true, passive: true })
+    doc.addEventListener('pointerup', end, true)
+    doc.addEventListener('pointercancel', end, true)
+    doc.addEventListener('visibilitychange', visibility)
+    doc.defaultView?.addEventListener('pagehide', clear)
     timer = setTimeout(() => {
       if (!pending) return
       const sample = pending
-      pending = undefined
+      clear()
       show(sample)
       cancelPointerPressForOwnedGesture(sample.pointerId, 'menu-hold')
     }, 400)
@@ -42,15 +57,9 @@ export function bindMenuTriggerHold(
   }
   element.addEventListener('pointerdown', down, true)
   element.addEventListener('touchstart', touchStart, { passive: true })
-  element.ownerDocument.addEventListener('pointermove', move, true)
-  element.ownerDocument.addEventListener('pointerup', end, true)
-  element.ownerDocument.addEventListener('pointercancel', end, true)
   return () => {
     clear()
     element.removeEventListener('pointerdown', down, true)
     element.removeEventListener('touchstart', touchStart)
-    element.ownerDocument.removeEventListener('pointermove', move, true)
-    element.ownerDocument.removeEventListener('pointerup', end, true)
-    element.ownerDocument.removeEventListener('pointercancel', end, true)
   }
 }

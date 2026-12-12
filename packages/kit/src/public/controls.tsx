@@ -758,7 +758,7 @@ export function Picker({
     onChange: onSelectionChange,
   }
   const navigate = usePickerNavigation(props)
-  if (pickerStyle === 'segmented') return <Rows.SegmentedControl {...props} />
+  if (pickerStyle === 'segmented') return <Rows.SegmentedPicker {...props} />
   if (pickerStyle === 'inline') return <Rows.PickerOptions {...props} />
   return (
     <Rows.PickerRow

@@ -172,8 +172,10 @@ function refreshAnimatedChrome(elements: readonly HTMLElement[]) {
       )
     )
       continue
-    const running =
-      typeof element.getAnimations === 'function' && element.getAnimations().length > 0
+    // A forward fill remains in getAnimations even after its last changing frame.
+    const running = element
+      .getAnimations?.()
+      .some(animation => animation.pending || animation.playState === 'running')
     if (running) {
       element.style.setProperty('--satin-measured-frame', String(++measuredFrame % 1024))
       animating = true
@@ -249,7 +251,7 @@ export function ToolbarGlass() {
     const measure = () => {
       animationFrame = 0
       const container = root.current
-      if (!container) return
+      if (!container || document.hidden) return
       const style = getComputedStyle(container)
       // Untransformed size: the scale is read from the same sample as each item's origin.
       const layout = { width: parseFloat(style.width), height: parseFloat(style.height) }
@@ -599,7 +601,12 @@ export function ToolbarGlass() {
       if (key || presenting() || chromeAnimating) animationFrame = requestAnimationFrame(measure)
     }
     const schedule = () => {
-      if (!animationFrame) animationFrame = requestAnimationFrame(measure)
+      if (!animationFrame && !document.hidden) animationFrame = requestAnimationFrame(measure)
+    }
+    const visibilityChanged = () => {
+      cancelAnimationFrame(animationFrame)
+      animationFrame = 0
+      if (!document.hidden) measure()
     }
     const mutation = new MutationObserver(records => {
       if (
@@ -630,6 +637,7 @@ export function ToolbarGlass() {
         attributes: true,
         attributeFilter: ['data-satin-presentation-moving'],
       })
+    document.addEventListener('visibilitychange', visibilityChanged)
     header.addEventListener('satin-toolbar-material', schedule)
     measure()
     return () => {
@@ -637,6 +645,7 @@ export function ToolbarGlass() {
       mutation.disconnect()
       motion.disconnect()
       resize.disconnect()
+      document.removeEventListener('visibilitychange', visibilityChanged)
       header.removeEventListener('satin-toolbar-material', schedule)
     }
   }, [liquid, occupied, motions])

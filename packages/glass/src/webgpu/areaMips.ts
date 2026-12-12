@@ -96,16 +96,23 @@ const areaMipCompute = `@group(0) @binding(0) var source: texture_2d<f32>;
  let size = textureDimensions(destination);
  if (id.x >= size.x || id.y >= size.y) { return; }
  let sourceSize = vec2i(textureDimensions(source));
- let ratio = vec2f(sourceSize) / vec2f(size);
+ // WGSL allows f32 division 2.5 ULP of error, so 2n / n need not be exactly 2. Use the
+ // exact ratio on halved axes: a ratio just below 2 floors start one texel early, and
+ // the two-tap span below would then drop a whole contributing texel.
+ let halved = sourceSize == vec2i(size) * 2;
+ let ratio = select(vec2f(sourceSize) / vec2f(size), vec2f(2.0), halved);
  let start = vec2f(id.xy) * ratio;
  let end = start + ratio;
  let first = vec2i(floor(start));
  var sum = vec4f(0.0);
  var weight = 0.0;
  // A footprint spans at most four texels per axis: level sizes halve rounding down, so the
- // ratio is at most 3.
- for (var dy = 0; dy < 4; dy++) {
-  for (var dx = 0; dx < 4; dx++) {
+ // ratio is at most 3. On an exactly halved axis, start and end are exact integers.
+ // Skip only the two trailing zero overlaps. Keep fractional content weighting and
+ // the original accumulation order, including the fallback for wholly padded cells.
+ let span = select(vec2i(4), vec2i(2), halved);
+ for (var dy = 0; dy < span.y; dy++) {
+  for (var dx = 0; dx < span.x; dx++) {
    let texel = first + vec2i(dx, dy);
    if (any(texel >= sourceSize)) { continue; }
    let corner = vec2f(texel);

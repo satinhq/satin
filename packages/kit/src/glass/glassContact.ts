@@ -53,6 +53,7 @@ export type GlassContactOptions = Readonly<{
     point: { x: number; y: number } | undefined,
     epoch: number,
     end?: GlassContactEnd,
+    session?: LivePressSession,
   ) => void
   /**
    * Whether a gesture that claims this touch ends the contact. By default every claim does: the
@@ -160,7 +161,8 @@ export class GlassContact {
           this.send('releasing', undefined, transition.at, 'gesture')
         }
         return
-      case 'end':
+      case 'end': {
+        const session = this.session
         this.detach()
         if (transition.cause === 'clear') this.send('rest', undefined, transition.at, 'clear')
         else
@@ -169,8 +171,10 @@ export class GlassContact {
             transition.cause === 'up' ? transition.point : undefined,
             transition.at,
             transition.cause,
+            session,
           )
         return
+      }
       // `press` was sent at down; `deactivate` and `reactivate` change nothing while
       // GLASS_DRAG_OFF is 'hold'.
     }
@@ -181,6 +185,7 @@ export class GlassContact {
     point: { x: number; y: number } | undefined,
     at: number,
     end?: GlassContactEnd,
+    session = this.session,
   ) {
     const epoch = this.options.region ? glassRegionClock.stamp(this.options.region(), at) : at
     if (lagTraceEnabled())
@@ -189,7 +194,7 @@ export class GlassContact {
         at: performance.timeOrigin + performance.now(),
         values: { phase, end, eventAt: at, epoch, shift: epoch - at, clock: this.clock },
       })
-    this.options.send(phase, point, epoch, end)
+    this.options.send(phase, point, epoch, end, session)
   }
 
   private readonly retainNativePan = (event: TouchEvent) => {

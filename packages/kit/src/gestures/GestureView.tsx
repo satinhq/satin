@@ -86,6 +86,12 @@ export function GestureView({
     let pinch: { distance: number; anchor: GesturePoint } | undefined
 
     const clear = () => {
+      element.ownerDocument.removeEventListener('visibilitychange', visibility)
+      view.removeEventListener('pointermove', move)
+      view.removeEventListener('pointerup', end)
+      view.removeEventListener('pointercancel', end)
+      view.removeEventListener('blur', cancel)
+      view.removeEventListener('pagehide', cancel)
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       stopObserving?.()
@@ -244,6 +250,12 @@ export function GestureView({
           })),
         ],
       })
+      element.ownerDocument.addEventListener('visibilitychange', visibility)
+      view.addEventListener('pointermove', move, { passive: true })
+      view.addEventListener('pointerup', end)
+      view.addEventListener('pointercancel', end)
+      view.addEventListener('blur', cancel)
+      view.addEventListener('pagehide', cancel)
       consume({
         kind: 'pointer',
         phase: 'start',
@@ -309,22 +321,12 @@ export function GestureView({
     const visibility = () => {
       if (element.ownerDocument.hidden) cancel()
     }
-    element.ownerDocument.addEventListener('visibilitychange', visibility)
     element.addEventListener('pointerdown', down)
     element.addEventListener('touchmove', touchMove, { passive: false })
-    view.addEventListener('pointermove', move)
-    view.addEventListener('pointerup', end)
-    view.addEventListener('pointercancel', end)
-    view.addEventListener('blur', cancel)
     return () => {
       regions.delete(element)
-      element.ownerDocument.removeEventListener('visibilitychange', visibility)
       element.removeEventListener('pointerdown', down)
       element.removeEventListener('touchmove', touchMove)
-      view.removeEventListener('pointermove', move)
-      view.removeEventListener('pointerup', end)
-      view.removeEventListener('pointercancel', end)
-      view.removeEventListener('blur', cancel)
       cancel()
     }
   }, [])

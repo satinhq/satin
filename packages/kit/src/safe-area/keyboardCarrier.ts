@@ -114,6 +114,15 @@ export function installKeyboardCarrier(
     for (const element of current?.animations.keys() ?? []) transports.park(element)
   }
 
+  const releaseParticipant = (content: HTMLElement) => {
+    transports.release(content)
+    run?.animations.delete(content)
+    clearKeyboardCarrierPose(content)
+    restTops.delete(content)
+    originTops.delete(content)
+    backdropAdjustments.delete(content)
+  }
+
   const carry = ({ height, startTime: reportedStart }: KeyboardMotion) => {
     synchronizeAccessoryHeight()
     // The same change reported again with an earlier stamp: the keyboard started sooner than the
@@ -231,7 +240,9 @@ export function installKeyboardCarrier(
       // A reader can scroll away during transport. Preserve the visible row at the commit,
       // not the native offset that still includes the transform being removed.
       const readingTops = surfaces.map((view, index) =>
-        pinned[index] && !stillPinned[index] ? contentTop(view) : undefined,
+        pinned[index] && !stillPinned[index] && contentOrigins.has(view.content)
+          ? contentTop(view)
+          : undefined,
       )
       // Remove transport before publishing the new inset: scroll anchoring must measure the
       // final layout, never the positive transform's temporary scrollable overflow.
@@ -242,13 +253,16 @@ export function installKeyboardCarrier(
       if (height === 0) transports.releaseAll()
       surfaces.forEach((view, index) => {
         const { surface } = view
+        if (!contentOrigins.has(view.content)) return
         if (stillPinned[index]) scrollToBottom(surface)
         else if (readingTops[index] !== undefined)
           surface.scrollTop += contentTop(view) - readingTops[index]!
       })
       accessoryRestTop = accessory.getBoundingClientRect().top
       restPose(accessory, accessoryRestTop)
-      for (const view of surfaces) restPose(view.content, contentTop(view))
+      for (const view of surfaces) {
+        if (contentOrigins.has(view.content)) restPose(view.content, contentTop(view))
+      }
       for (const { content } of overlays) restPose(content, content.getBoundingClientRect().top)
       announce()
     }
@@ -290,11 +304,7 @@ export function installKeyboardCarrier(
       const retained = new Set(next.map(({ content }) => content))
       for (const { content } of overlays) {
         if (retained.has(content)) continue
-        transports.release(content)
-        current.animations.delete(content)
-        clearKeyboardCarrierPose(content)
-        restTops.delete(content)
-        originTops.delete(content)
+        releaseParticipant(content)
       }
       const previous = new Set(overlays.map(({ content }) => content))
       for (const { content, share } of next) {
@@ -341,6 +351,16 @@ export function installKeyboardCarrier(
     if (document.visibilityState === 'hidden') run?.finish()
   }
   const unsubscribeParticipants = geometry.subscribeParticipants(() => {
+    // The inset can outlive many screens. A parked animation and its capture
+    // origin belong to the attached surface only, even during a keyboard run.
+    const attached = geometry.attached()
+    for (const [content, { surface }] of contentOrigins) {
+      if (attached.has(surface) && content.parentElement === surface) continue
+      run?.pinnedOffsets.delete(surface)
+      releaseParticipant(content)
+      clearKeyboardCarrierContent(surface)
+      contentOrigins.delete(content)
+    }
     if (run) {
       run.refreshOverlays()
       return
@@ -350,9 +370,7 @@ export function installKeyboardCarrier(
     )
     for (const element of originTops.keys()) {
       if (!element.hasAttribute('data-satin-overlay-content') || retained.has(element)) continue
-      clearKeyboardCarrierPose(element)
-      originTops.delete(element)
-      restTops.delete(element)
+      releaseParticipant(element)
     }
   })
   const unsubscribe = onKeyboardMotion(carry)

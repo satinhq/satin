@@ -12,6 +12,7 @@ type ContactReceipt = {
   suppressTouchEnd?: boolean
   consumed?: () => void
   nativeLabel?: HTMLLabelElement
+  matchGesture?: boolean
 }
 type ContactState = {
   sequence: number
@@ -117,6 +118,8 @@ export function ownPhysicalContact(
     suppressTouchEnd?: boolean
     consumed?: () => void
     nativeLabel?: HTMLLabelElement
+    /** Require this exact gesture, or its immediately following legacy mouse click. */
+    matchGesture?: boolean
   } = {},
 ): void {
   const state = contactState(target)
@@ -150,6 +153,7 @@ export function ownPhysicalContact(
     suppressTouchEnd: options.suppressTouchEnd,
     consumed: options.consumed,
     nativeLabel: options.nativeLabel,
+    matchGesture: options.matchGesture,
   })
   if (Number.isFinite(windowMs)) {
     gesture.released = true
@@ -175,6 +179,8 @@ function takePhysicalContact(
   const receipt = candidates.find(
     receipt =>
       now <= receipt.deadline &&
+      (!receipt.matchGesture ||
+        receipt.gesture === (pointerId && pointerId !== -1 ? knownGesture : state?.latest)) &&
       (pointerId !== undefined && pointerId !== 0 && pointerId !== -1
         ? receipt.gesture.pointerId === pointerId ||
           receipt.gesture.pointerId === undefined ||

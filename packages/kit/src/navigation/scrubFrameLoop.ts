@@ -86,7 +86,8 @@ export function createInteractiveScrubFrameLoop(
       options.resolve(resolution.target, resolution.velocityPointsPerSecond)
       return
     }
-    scheduleFrame()
+    // Only diagnostics count empty display frames. Input and release both schedule their own.
+    if (options.onFrame) scheduleFrame()
   }
 
   const scheduleFrame = () => {

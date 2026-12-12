@@ -35,7 +35,7 @@ import { ContentAdmission } from '../image/ContentAdmission.tsx'
 import { SearchToolbarField } from '../search/SearchToolbarField.tsx'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import { resolveSearchPlacement } from '../search/searchPlacement.ts'
-import type { Searchable } from '../search/searchable.ts'
+import { searchScopesForText, type Searchable } from '../search/searchable.ts'
 
 import {
   Children,
@@ -470,7 +470,11 @@ export const ScrollSurface = forwardRef<ScrollSurfaceHandle, ScrollSurfaceProps>
         data-satin-scroll-edge-hidden={edgePolicy.hidden || undefined}
         data-satin-scroll-edge-style={edgePolicy.style}
         data-satin-searchable={
-          searchable && !toolbarSearch ? (searchable.scopes ? 'scoped' : 'plain') : undefined
+          searchable && !toolbarSearch
+            ? searchScopesForText(searchable)
+              ? 'scoped'
+              : 'plain'
+            : undefined
         }
         data-satin-search-placement={bottomSearch ? 'toolbar' : undefined}
         data-satin-bottom-bar={

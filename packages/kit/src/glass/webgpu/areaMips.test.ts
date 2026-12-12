@@ -57,3 +57,49 @@ it('rounds pyramid storage up to whole coarse texels and counts the content the 
   expect(pyramidContent(100.3)).toBe(100)
   expect(pyramidContent(100.7)).toBe(101)
 })
+
+it('keeps the ordered nonzero footprint and fallback across moving partial windows and odd tails', async () => {
+  const { prewarmAreaMips } = await import('../../../../glass/dist/webgpu/areaMips.js')
+  let code = ''
+  await prewarmAreaMips({
+    createShaderModule: (descriptor: GPUShaderModuleDescriptor) => {
+      code = descriptor.code
+      return { getCompilationInfo: async () => ({ messages: [] }) }
+    },
+    createComputePipeline: () => ({}),
+  } as unknown as GPUDevice, [])
+  expect(code).toContain('let halved = sourceSize == vec2i(size) * 2;')
+  // The two-tap span is only safe when start and end are exact integers, which GPU
+  // division does not guarantee: the halved ratio must be the literal 2.
+  expect(code).toContain('select(vec2f(sourceSize) / vec2f(size), vec2f(2.0), halved)')
+  expect(code).toContain('select(vec2i(4), vec2i(2), halved)')
+  expect(code).toContain('dy < span.y')
+  expect(code).toContain('dx < span.x')
+  // The 2D weights are products of these independent axis weights. Compare ordered
+  // terms, not just the average of one particular input image.
+  for (const width of [128, 64, 12, 11, 7, 5, 3, 2, 1]) {
+    const size = Math.max(1, width >> 1)
+    const ratio = Math.fround(width / size)
+    for (const content of [width, width - 0.25, width / 2, 0.125]) {
+      for (let x = 0; x < size; x++) {
+        const start = Math.fround(x * ratio)
+        const end = Math.fround(start + ratio)
+        const first = Math.floor(start)
+        const terms = (span: number) => {
+          const taps = []
+          for (let i = first; i < Math.min(width, first + span); i++) {
+            const overlap = Math.max(0, Math.min(i + 1, end) - Math.max(i, start))
+            const weight = overlap * Math.min(1, Math.max(0, content - i))
+            if (weight) taps.push([i, weight])
+          }
+          return taps.length ? taps : [[Math.min(first, Math.ceil(content) - 1), 1]]
+        }
+        expect(terms(width === 2 * size ? 2 : 4)).toEqual(terms(4))
+      }
+    }
+  }
+  // Why the shader uses the literal 2: a quotient one ULP low floors start a texel early.
+  const low = Math.fround(2 - 2 ** -23)
+  expect(Math.floor(Math.fround(1 * low))).toBe(1)
+  expect(Math.floor(Math.fround(5 * low))).toBe(9)
+})

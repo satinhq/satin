@@ -339,3 +339,72 @@ it('keeps an accepted ACK pending without blocking later navigation or acknowled
   expect(navigate).toHaveBeenCalledTimes(2)
   dispose()
 })
+
+it('reports a rejected launch and its worker replay once without exposing the URL', () => {
+  const url = target('private').replace('detail', 'unknown')
+  const { controller, listeners } = browser(url)
+  const dispatchEvent = vi.fn()
+  Object.assign(window, { dispatchEvent })
+  const dispose = connectPushRoutes({
+    scope,
+    routes,
+    navigate: () => true,
+    subscribeNavigation: () => () => {},
+  })
+  expect(dispatchEvent).toHaveBeenCalledOnce()
+  expect(dispatchEvent.mock.calls[0]![0]).toMatchObject({
+    type: 'satin-push-route-error',
+    detail: { reason: 'rejected' },
+  })
+  expect(JSON.stringify(dispatchEvent.mock.calls[0]![0].detail)).not.toContain('private')
+  listeners.get('message')!({
+    source: controller,
+    data: { type: 'SATIN_PUSH_ROUTE', id: 'private', url },
+  })
+  expect(dispatchEvent).toHaveBeenCalledOnce()
+  expect(controller.postMessage).toHaveBeenCalledWith({
+    type: 'SATIN_PUSH_ACK',
+    id: 'private',
+    result: 'rejected',
+  })
+  dispose()
+})
+
+it('discovers a scoped worker that became active after the uncontrolled page mounted', async () => {
+  const { controller, listeners } = browser()
+  const getRegistration = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValue({ scope, active: controller })
+  Object.assign(navigator.serviceWorker, { controller: null, getRegistration })
+  const dispose = connectPushRoutes({
+    scope,
+    routes,
+    navigate: () => true,
+    subscribeNavigation: () => () => {},
+  })
+  await Promise.resolve()
+  listeners.get('visibilitychange')!()
+  await Promise.resolve()
+  expect(controller.postMessage).toHaveBeenCalledWith({ type: 'SATIN_PUSH_CLAIM' })
+  dispose()
+})
+
+it('reports a worker inbox failure without acknowledging any route', () => {
+  const { controller, listeners } = browser()
+  const dispatchEvent = vi.fn()
+  Object.assign(window, { dispatchEvent })
+  const dispose = connectPushRoutes({
+    scope,
+    routes,
+    navigate: () => true,
+    subscribeNavigation: () => () => {},
+  })
+  listeners.get('message')!({ source: controller, data: { type: 'SATIN_PUSH_INBOX_ERROR' } })
+  expect(dispatchEvent.mock.calls[0]![0]).toMatchObject({
+    type: 'satin-push-route-error',
+    detail: { reason: 'inbox-unavailable' },
+  })
+  expect(controller.postMessage).toHaveBeenCalledTimes(1)
+  dispose()
+})

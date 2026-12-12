@@ -4137,7 +4137,7 @@ export type Searchable = Readonly<{
     isPresented: boolean;
     onPresentedChange(presented: boolean): void;
 })>;
-// Resolved: Readonly<{ text: string; onTextChange(text: string): void; prompt?: string | undefined; placement?: SearchFieldPlacement | undefined; scopes?: Readonly<{ selection: string; onSelectionChange(selection: string): void; options: readonly Readonly<{ id: string; label: string; }>[]; }> | undefined; suggestions?: readonly Readonly<{ id: string; text: string; label?: ReactNode; }>[] | undefined; onSubmit?(): void; } & { isPresented?: undefined; onPresentedChange?(presented: boolean): void; }> | Readonly<{ text: string; onTextChange(text: string): void; prompt?: string | undefined; placement?: SearchFieldPlacement | undefined; scopes?: Readonly<{ selection: string; onSelectionChange(selection: string): void; options: readonly Readonly<{ id: string; label: string; }>[]; }> | undefined; suggestions?: readonly Readonly<{ id: string; text: string; label?: ReactNode; }>[] | undefined; onSubmit?(): void; } & { isPresented: boolean; onPresentedChange(presented: boolean): void; }>
+// Resolved: Readonly<{ text: string; onTextChange(text: string): void; prompt?: string | undefined; placement?: SearchFieldPlacement | undefined; scopes?: Readonly<{ showWhenPresented?: boolean | undefined; selection: string; onSelectionChange(selection: string): void; options: readonly Readonly<{ id: string; label: string; }>[]; }> | undefined; suggestions?: readonly Readonly<{ id: string; text: string; label?: ReactNode; }>[] | undefined; onSubmit?(): void; } & { isPresented?: undefined; onPresentedChange?(presented: boolean): void; }> | Readonly<{ text: string; onTextChange(text: string): void; prompt?: string | undefined; placement?: SearchFieldPlacement | undefined; scopes?: Readonly<{ showWhenPresented?: boolean | undefined; selection: string; onSelectionChange(selection: string): void; options: readonly Readonly<{ id: string; label: string; }>[]; }> | undefined; suggestions?: readonly Readonly<{ id: string; text: string; label?: ReactNode; }>[] | undefined; onSubmit?(): void; } & { isPresented: boolean; onPresentedChange(presented: boolean): void; }>
 ```
 
 ## SearchFieldPlacement
@@ -4159,8 +4159,10 @@ export type SearchFieldPlacement = 'automatic' | 'navigationBarDrawer' | 'toolba
 Type
 
 ```ts
-/** A controlled scope bar, shown under the search field while search is presented. */
+/** A controlled scope bar, shown during search once the field contains text. */
 export type SearchScopes = Readonly<{
+    /** Show the scopes as soon as search opens, even with an empty field. Defaults to false. */
+    showWhenPresented?: boolean;
     selection: string;
     onSelectionChange(selection: string): void;
     options: readonly Readonly<{
@@ -4168,7 +4170,7 @@ export type SearchScopes = Readonly<{
         label: string;
     }>[];
 }>;
-// Resolved: { readonly selection: string; readonly onSelectionChange: (selection: string) => void; readonly options: readonly Readonly<{ id: string; label: string; }>[]; }
+// Resolved: { readonly showWhenPresented?: boolean | undefined; readonly selection: string; readonly onSelectionChange: (selection: string) => void; readonly options: readonly Readonly<{ id: string; label: string; }>[]; }
 ```
 
 ## SearchSuggestion
@@ -14448,8 +14450,10 @@ export type Searchable = Readonly<{
 export type SearchFieldPlacement = 'automatic' | 'navigationBarDrawer' | 'toolbar';
 
 // search/searchable.d.ts :: SearchScopes
-/** A controlled scope bar, shown under the search field while search is presented. */
+/** A controlled scope bar, shown during search once the field contains text. */
 export type SearchScopes = Readonly<{
+    /** Show the scopes as soon as search opens, even with an empty field. Defaults to false. */
+    showWhenPresented?: boolean;
     selection: string;
     onSelectionChange(selection: string): void;
     options: readonly Readonly<{
@@ -14472,6 +14476,10 @@ selection: string
 
 // search/searchable.d.ts :: selection
 selection: string;
+
+// search/searchable.d.ts :: showWhenPresented
+/** Show the scopes as soon as search opens, even with an empty field. Defaults to false. */
+showWhenPresented?: boolean;
 
 // search/searchable.d.ts :: suggestions
 suggestions?: readonly SearchSuggestion[];

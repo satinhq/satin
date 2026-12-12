@@ -65,6 +65,7 @@ const SEARCH_LARGE_TITLE_COLLAPSE_START_PX = 13.333333
 const SEARCH_LARGE_TITLE_COLLAPSE_END_PX = 54.333333
 
 type NavigationChromeProps = Readonly<{
+  motion?: 'push' | 'transition'
   trailing?: ReactNode
   backButtonMaskRef?: Ref<HTMLSpanElement>
   backButtonRef?: Ref<HTMLButtonElement>
@@ -79,6 +80,7 @@ type NavigationChromeProps = Readonly<{
 }>
 
 export function NavigationChrome({
+  motion,
   trailing,
   backButtonMaskRef,
   backButtonRef,
@@ -495,10 +497,10 @@ export function NavigationChrome({
           aria-hidden="true"
           data-satin-navigation-edge-host="true"
           style={{
+            display: edgeMoving ? 'none' : undefined,
             ['--satin-inline-title-content-height' as string]: `${barHidden ? 0 : (chromeStore?.inlineTitleHeights.get(topEntry?.key ?? '') ?? 0)}px`,
           }}
           data-satin-pane={pane}
-          hidden={edgeMoving}
         >
           <div ref={edgeRef} data-satin-scroll-edge="true" />
           {/* The material's upper layers; backdrop layers must be siblings (styles.css). */}
@@ -512,6 +514,7 @@ export function NavigationChrome({
         ref={headerRef}
         aria-label={topEntry ? `${topEntry.screenId} navigation` : 'Navigation'}
         data-satin-navigation-chrome="true"
+        data-satin-chrome-motion={motion}
         data-satin-system-toolbar={
           onToggleSidebar ? (pane === 'sidebar' ? 'trailing' : 'leading') : undefined
         }

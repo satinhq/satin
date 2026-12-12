@@ -448,6 +448,32 @@ export function liftVisibleAmount(lift: RasterSetup['lift'], appearance: Appeara
 export function liftLighting(lift: Lift, spec: Spec, appearance: Appearance) {
   const profile =
     lift.profile ?? (lift.source === 'composed' && !spec.tabSelection ? 'button' : 'tab')
+  // The phone scope lifts a fully composed row. Its face is neutral,
+  // with a small inward bend and dispersion confined to the last few
+  // points of the rim. Unlike a tab, it has no separate icon plane.
+  if (profile === 'scope')
+    return {
+      ...NO_TOP_SHADE,
+      ...NO_RIM_PROFILE,
+      ...lightingFit.tab[appearance],
+      faceGain: 1,
+      faceBias: 0,
+      depthShade: [0, 0.025, 0, 0],
+      lensMap: [0.65, 16, 0],
+      fieldGain: [0.18, 0.5, 0.5, 1],
+      bandScale: 1,
+      capBandScale: 1,
+      bottomBandScale: 1,
+      rimLineGain: 0.09,
+      rimLineWidthPt: 0.55,
+      rimLineCapGain: 0.14,
+      straightFringeWidthPt: 6,
+      capFringeWidthPt: 8,
+      straightFringeGain: 0.25,
+      capFringeGain: 0.9,
+      spectrumSeparation: 1.55,
+      spectrumPlateau: 0.25,
+    }
   return {
     ...TAB_LENS_MAP,
     ...NO_RIM_LINE,
@@ -457,13 +483,13 @@ export function liftLighting(lift: Lift, spec: Spec, appearance: Appearance) {
     ...lightingFit[profile][appearance],
   }
 }
-/** Only the control profile and the tab bar's lens (light and dark) draw a rim line (gain, width
+/** Control, phone scope and tab bar lenses draw a rim line (gain, width
  * in points), with a device-pixel edge; the others keep their 0.4 pt edge. */
 const NO_RIM_LINE = { rimLineGain: 0, rimLineWidthPt: 0 } as const
 /** Only the control profile has native's top inner shadow (amplitude, centre in points below the
  * rim, rim-side and centre-side sigma in points). */
 const NO_TOP_SHADE = { topShade: [0, 0, 1, 1] } as const
-/** Only the tab bar's lens splits its edge refraction into a spectrum: blue refracts furthest, so
+/** Tab bar and phone scope lenses split edge refraction into a spectrum: blue refracts furthest, so
  * the separation (a multiple of the fringe offset) spreads a backdrop edge into a rainbow across
  * the rim band, full strength out to `spectrumPlateau` of the band, fading to none at its inner edge.
  * Its rim line subtracts a fixed amount (the same outline over a photo as over a flat card, in

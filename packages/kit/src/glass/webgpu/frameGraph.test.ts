@@ -358,3 +358,15 @@ it('a spare that last held another plane is written in full by the capture that 
     [{ texture: b2Texture.value.texture, origin: [0, 4] }, [8, 2]],
   ])
 })
+
+it('keeps shortened and full mip chains distinct and clamps at the last physical level', () => {
+  const { graph, device } = fixture()
+  const sheet = graph.target('pyramid', 645, 660, 2)
+  const full = graph.target('pyramid', 645, 660, true)
+  expect(sheet.value.levels).toBe(2)
+  expect(full.value.levels).toBe(10)
+  expect(sheet.value.texture).not.toBe(full.value.texture)
+  expect(device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ mipLevelCount: 2 }))
+  expect(graph.target('pyramid', 1, 1, 2).value.levels).toBe(1)
+  expect(graph.target('pyramid', 127, 125, 0).value.levels).toBe(1)
+})

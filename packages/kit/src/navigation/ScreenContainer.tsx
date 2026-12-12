@@ -268,6 +268,7 @@ export function ScreenContainer({
             data-satin-screen-key={entry.key}
             data-satin-screen-container="true"
             style={{
+              ...props.style,
               ['--satin-inline-title-content-height' as string]: `${display === 'none' ? 0 : (chromeStore?.inlineTitleHeights.get(entry.key) ?? 0)}px`,
             }}
             data-satin-transition={entry.transition.phase}
@@ -296,7 +297,11 @@ export function ScreenContainer({
                 </RestoredScreenMountContext>
               </SystemScrollRegistryContext>
               {scrollIndicator}
-              <span aria-hidden="true" data-satin-navigation-dim="true" />
+              <span
+                aria-hidden="true"
+                data-satin-navigation-dim="true"
+                style={{ willChange: transitioning ? 'opacity' : undefined }}
+              />
             </div>
           </div>
         </DismissContext>

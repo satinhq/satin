@@ -67,6 +67,45 @@ describe('interactive scrub frame loop', () => {
     loop.dispose()
   })
 
+  it('paints the first sample after a held finger resumes', () => {
+    const frames = frameHarness()
+    const applyProgress = vi.fn()
+    const loop = createInteractiveScrubFrameLoop({
+      applyProgress,
+      cancelFrame: frames.cancelFrame,
+      requestFrame: frames.requestFrame,
+      resolve: vi.fn(),
+    })
+    loop.record(0.2, 0)
+    for (let i = 1; i <= 60; i++) frames.flush((i * 1000) / 60)
+    expect(frames.pending()).toBe(0)
+    loop.record(0.35, 1100)
+    expect(frames.pending()).toBe(1)
+    frames.flush(1117)
+    expect(applyProgress).toHaveBeenLastCalledWith(0.35)
+    expect(applyProgress).toHaveBeenCalledTimes(2)
+  })
+
+  it('sleeps between input samples unless reporting display cadence', () => {
+    const frames = frameHarness()
+    const applyProgress = vi.fn()
+    const resolve = vi.fn()
+    const loop = createInteractiveScrubFrameLoop({
+      applyProgress,
+      cancelFrame: frames.cancelFrame,
+      requestFrame: frames.requestFrame,
+      resolve,
+    })
+    loop.record(0.2, 0)
+    for (let i = 1; i <= 600; i++) frames.flush((i * 1000) / 60)
+    expect(frames.requestFrame.mock.calls.length).toBe(1)
+    loop.resolve('cancel', 0.15, -60, 10001)
+    frames.flush(10017)
+    expect(applyProgress).toHaveBeenLastCalledWith(0.15)
+    expect(resolve).toHaveBeenCalledWith('cancel', -60)
+    expect(frames.pending()).toBe(0)
+  })
+
   it('paints the final raw sample before resolving with raw release velocity', () => {
     const frames = frameHarness()
     const calls: string[] = []

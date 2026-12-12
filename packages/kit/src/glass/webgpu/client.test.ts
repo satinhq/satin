@@ -238,7 +238,7 @@ it('reports an unreconstructed settled device at the visible deadline and cancel
 it.each(['error', 'timeout', 'constructor'] as const)(
   'retries a worker startup %s before transferring its canvas',
   async failure => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     let created = 0
     class Worker {
       number = ++created
@@ -282,3 +282,42 @@ it.each(['error', 'timeout', 'constructor'] as const)(
     }
   },
 )
+
+it('counts only visible time while the adapter waits for the page to return', async () => {
+  vi.useFakeTimers()
+  const terminate = vi.fn()
+  let ready!: () => void
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      terminate = terminate
+      postMessage({ id, request }: { id: number; request: { type: string } }) {
+        const reply = () => this.onmessage?.({ data: { id, value: {} } })
+        if (request.type === 'capability') ready = reply
+        else reply()
+      }
+    },
+  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => callback(0))
+  const client = new WebGPUClient()
+  try {
+    const init = client.init(
+      { transferControlToOffscreen: () => ({}) } as HTMLCanvasElement,
+      1,
+      true,
+      true,
+    )
+    await vi.advanceTimersByTimeAsync(1000)
+    window.dispatchEvent(new Event('pagehide'))
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(terminate).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.advanceTimersByTimeAsync(1499)
+    ready()
+    await init
+  } finally {
+    client.close()
+    vi.useRealTimers()
+  }
+})

@@ -339,7 +339,6 @@ body[data-satin-document='true'] {
     0 2px 10px rgb(18 20 29 / 12%);
   transform: translate3d(var(--satin-tab-selection-offset), 0, 0);
   transition: transform var(--satin-glass-selection-duration) var(--satin-glass-selection-easing);
-  will-change: transform;
 }
 
 [data-satin-tab-items='true'] {
@@ -669,22 +668,17 @@ body[data-satin-document='true'] {
   will-change: transform;
 }
 
-[data-satin-navigator-host='true'][data-satin-transition-active='true']
+[data-satin-navigation-chrome='true'][data-satin-chrome-motion]
   [data-satin-navigation-title-layer='true'],
-[data-satin-navigator-host='true'][data-satin-transition-active='true']
+[data-satin-navigation-chrome='true'][data-satin-chrome-motion]
   [data-satin-navigation-title-rear='true']
   :is([data-satin-navigation-title-clip='true'], [data-satin-navigation-title-content='true']) {
   will-change: transform;
 }
 
 /* The back control fades (never slides) when a transition changes whether it is shown. */
-[data-satin-navigator-host='true'][data-satin-transition-active='true']
+[data-satin-navigation-chrome='true'][data-satin-chrome-motion]
   [data-satin-navigation-back-visual='true'] {
-  will-change: opacity;
-}
-
-[data-satin-navigator-host='true'][data-satin-transition-active='true']
-  [data-satin-navigation-dim='true'] {
   will-change: opacity;
 }
 
@@ -701,9 +695,7 @@ body[data-satin-document='true'] {
   pointer-events: none;
 }
 
-[data-satin-navigator-host='true'][data-satin-transition-active='true']:not(
-    [data-satin-automatic-push='true']
-  )
+[data-satin-navigation-chrome='true'][data-satin-chrome-motion='transition']
   [data-satin-navigation-back-button='true'] {
   pointer-events: none;
 }
@@ -933,6 +925,30 @@ body[data-satin-document='true'] {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+}
+/* Inside the top screen's sampled content (reachability/offlinePlane.ts): a zero-height layer pinned
+   to the top of the plane's scrollport holds the view, so it paints with the content the glass
+   samples. Its margins cancel the plane's top padding without moving the content. The banner sits
+   just above the bottom chrome; the full-screen view fills the plane. */
+[data-satin-offline-layer] {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  height: 0;
+  margin-top: var(--satin-offline-top, 0px);
+  margin-bottom: calc(-1 * var(--satin-offline-top, 0px));
+  overflow: visible;
+}
+[data-satin-offline-layer] > [data-satin-offline] {
+  top: var(--satin-offline-end, 0px);
+  bottom: auto;
+  transform: translateY(-100%);
+}
+[data-satin-offline-layer] > [data-satin-offline='full-screen'] {
+  top: 0;
+  box-sizing: border-box;
+  height: var(--satin-offline-fill, 0px);
+  transform: none;
 }
 [data-satin-offline] button {
   min-height: 44px;
@@ -3484,17 +3500,17 @@ body[data-satin-document='true'] {
 }
 /* Section spacing belongs between sections. Terminal margins retain the stock
    rules, including in untitled Lists and opaque section components. */
-[data-satin-list] > [data-satin-list-section]:last-child,
-[data-satin-list] > :last-child > [data-satin-list-section]:last-child {
+[data-satin-list] > [data-satin-list-section]:is(:last-child, [data-satin-list-end]),
+[data-satin-list] > :is(:last-child, [data-satin-list-end]) > [data-satin-list-section]:is(:last-child, [data-satin-list-end]) {
   --satin-list-section-spacing: initial;
   --satin-list-section-default-gap: initial;
   --satin-list-section-header-gap: initial;
 }
-[data-satin-list] > [data-satin-scroll-content] > [data-satin-list-section]:last-child,
+[data-satin-list] > [data-satin-scroll-content] > [data-satin-list-section]:is(:last-child, [data-satin-list-end]),
 [data-satin-list]
   > [data-satin-scroll-content]
-  > :last-child
-  > [data-satin-list-section]:last-child {
+  > :is(:last-child, [data-satin-list-end])
+  > [data-satin-list-section]:is(:last-child, [data-satin-list-end]) {
   --satin-list-section-spacing: initial;
   --satin-list-section-default-gap: initial;
   --satin-list-section-header-gap: initial;
@@ -4224,32 +4240,65 @@ body[data-satin-document='true'] {
 [data-satin-segmented='true'] {
   position: relative;
   display: flex;
-  /* The 44 pt tap targets overflow the 31 pt track evenly, so labels centre on the track. */
+  /* The 44 pt tap targets overflow the 32 pt track evenly, so labels centre on the track. */
   align-items: center;
   gap: 0;
   width: 100%;
   box-sizing: border-box;
-  height: calc(31px * var(--satin-text-scale, 1));
+  height: calc(32px * max(1, var(--satin-text-scale, 1)));
   padding: 0;
   margin-inline: 0;
+}
+[data-satin-segmented='true'][data-satin-horizontal-drag] {
+  touch-action: pan-y;
+  isolation: isolate;
+}
+[data-satin-segmented='true'] > [data-satin-sensory-button] {
+  z-index: 1;
+}
+/* On the 16e the raised aperture is 138×42 at the centre. The centre
+   transmits the actual track and live text. Narrow coloured highlights on
+   the curved ends suggest dispersion without a second copy of the ink. */
+[data-satin-segment-rim] {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  left: -10px;
+  width: calc(100% / var(--satin-segment-count) + 20px);
+  top: -5px;
+  bottom: -5px;
+  border-radius: 999px;
+  background: linear-gradient(to bottom, rgb(255 255 255 / 10%), transparent 13%, transparent 87%, rgb(255 255 255 / 9%));
+  box-shadow: inset 0 0 0 0.65px rgb(0 0 0 / 39%), inset 0 1.25px 0 rgb(255 255 255 / 11%),
+    inset 0 -1px 0 rgb(255 255 255 / 9%), 0 2px 5px rgb(0 0 0 / 12%);
+}
+[data-satin-segment-rim]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(ellipse 21px 50% at 21px 50%, transparent 82%, rgb(255 171 76 / 8%) 90%, rgb(97 184 255 / 14%) 96%, transparent 100%) left center / 21px 100% no-repeat,
+    radial-gradient(ellipse 21px 50% at 0 50%, transparent 82%, rgb(97 184 255 / 10%) 90%, rgb(255 171 76 / 14%) 96%, transparent 100%) right center / 21px 100% no-repeat;
+  mask-image: linear-gradient(to right, black, transparent 21px, transparent calc(100% - 21px), black);
 }
 [data-satin-segmented='true']::before {
   content: '';
   position: absolute;
   --satin-mirror-paint: contained;
   inset: 0;
-  border-radius: 16px;
-  background: var(--satin-list-control, var(--satin-segmented-track));
+  border-radius: 999px;
+  background: var(--satin-segmented-track);
 }
-/* Outside a List the control keeps its own appearance colours (reference: a dark control outside a
-   List drew a white thumb under its white label). Inside a List the list's roles still win. */
+/* The opaque picker has its own material, including inside a List. */
 :root {
-  --satin-segmented-track: #eeeef0;
-  --satin-segmented-thumb: #fff;
+  --satin-segmented-track: #efeff0;
+  --satin-segmented-thumb: #fdfdfe;
 }
 :root[data-satin-appearance='dark'] {
-  --satin-segmented-track: #313136;
-  --satin-segmented-thumb: #636366;
+  --satin-segmented-track: #1c1c1f;
+  --satin-segmented-thumb: #5a5a5f;
 }
 [data-satin-segmented-selection='true'] {
   position: absolute;
@@ -4258,20 +4307,22 @@ body[data-satin-document='true'] {
   bottom: 2px;
   left: 2px;
   width: calc(100% / var(--satin-segment-count) - 4px);
-  border-radius: 16px;
-  background: var(--satin-list-segment-selected, var(--satin-segmented-thumb));
+  border-radius: 999px;
+  background: var(--satin-segmented-thumb);
   box-shadow: inset 0 0 0 1px rgb(128 128 136 / 14%);
   transform: translateX(calc(var(--satin-segment-index) * (100% + 4px)));
+}
+:where([data-satin-search-scopes]) [data-satin-segmented-selection='true'] {
   transition: transform 460ms ease;
 }
 [data-satin-segmented='true'] :where([data-satin-sensory-button]) {
-  display: inline-flex;
   position: relative;
   display: grid;
   place-items: center;
   text-align: center;
   flex: 1 1 0;
-  min-width: 44px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 44px;
   border: 0;
   padding: 0;
@@ -4283,16 +4334,24 @@ body[data-satin-document='true'] {
     sans-serif;
 }
 [data-satin-segmented='true'] [data-satin-sensory-button] span {
-  display: grid;
-  place-items: center;
-  height: calc(27px * var(--satin-text-scale, 1));
-  border-radius: 16px;
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 [data-satin-segmented='true'] [data-satin-sensory-button][aria-pressed='true'] {
-  font-weight: 600;
+  font-weight: 500;
 }
-[data-satin-segmented='true'] [data-satin-sensory-button]:active:not([aria-disabled='true']) {
-  filter: brightness(0.95);
+:dir(rtl)[data-satin-segmented]:has(> [data-satin-segment-rim]) > [data-satin-segmented-selection] {
+  transform: translateX(calc((var(--satin-segment-count) - 1 - var(--satin-segment-index)) * (100% + 4px)));
+}
+:root[data-satin-appearance='dark'] [data-satin-segmented-selection='true'] {
+  box-shadow: none;
+}
+@media (prefers-contrast: more) {
+  [data-satin-segmented-selection='true'] { outline: 1px solid currentColor; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-satin-segmented-selection='true'],
@@ -4333,16 +4392,16 @@ body[data-satin-document='true'] {
   height: 20px;
 }
 
-[data-satin-section-item='true']:first-child
+[data-satin-section-item='true']:is(:first-child, [data-satin-first-row])
   [data-satin-row='true']:not([data-satin-context-lift]) {
   border-radius: var(--satin-settings-group-radius, 25px) var(--satin-settings-group-radius, 25px) 0
     0;
 }
-[data-satin-section-item='true']:last-child [data-satin-row='true']:not([data-satin-context-lift]) {
+[data-satin-section-item='true']:is(:last-child, [data-satin-last-row='true']) [data-satin-row='true']:not([data-satin-context-lift]) {
   border-radius: 0 0 var(--satin-settings-group-radius, 25px)
     var(--satin-settings-group-radius, 25px);
 }
-[data-satin-section-item='true']:only-child [data-satin-row='true']:not([data-satin-context-lift]) {
+[data-satin-section-item='true']:is(:only-child, :where([data-satin-first-row][data-satin-last-row='true'])) [data-satin-row='true']:not([data-satin-context-lift]) {
   border-radius: var(--satin-settings-group-radius, 25px);
 }
 /* Only a card has corners. Plain and grouped rows run edge to edge, and a split sidebar row's
@@ -4366,7 +4425,9 @@ body[data-satin-document='true'] {
   border-radius: var(--satin-sidebar-rowRadius);
 }
 
-/* Cached segmented control: x40, width360, height31; row padding15 pt. */
+[data-satin-list='plain'] [data-satin-section-item='true']:has(> [data-satin-segmented='true']) {
+  padding-inline: 16px;
+}
 [data-satin-section-item='true']:has([data-satin-segmented='true']) {
   padding: 15px 20px;
 }
@@ -4962,16 +5023,12 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
     font-size: calc(16px * var(--satin-text-scale));
   }
   [data-satin-segmented='true'] [data-satin-sensory-button] {
-    font-size: calc(14px * var(--satin-text-scale));
+    font-size: calc(13px * max(1, var(--satin-text-scale)));
   }
 }
 /* Text may grow without hiding an adjacent control or changing its hit target. */
 [data-satin-row-label='true'] {
   overflow-wrap: anywhere;
-}
-[data-satin-segmented='true'] [data-satin-sensory-button] span {
-  min-height: calc(27px * var(--satin-text-scale, 1));
-  height: auto;
 }
 .satin-presentation-actions > button {
   overflow-wrap: anywhere;
@@ -5045,19 +5102,19 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
 /* Stock Form terminal gap is 20 pt plus the safe bottom, not the 35 pt
    inter-section gap. Measured from full-bleed phone/iPad end-scroll pairs. */
 [data-satin-list-navigation]
-  > [data-satin-list-section]:last-child:not(:has([data-satin-section-footer])),
+  > [data-satin-list-section]:is(:last-child, [data-satin-list-end]):not(:has([data-satin-section-footer])),
 [data-satin-list-navigation]
-  > :last-child
-  > [data-satin-list-section]:last-child:not(:has([data-satin-section-footer])) {
+  > :is(:last-child, [data-satin-list-end])
+  > [data-satin-list-section]:is(:last-child, [data-satin-list-end]):not(:has([data-satin-section-footer])) {
   margin-bottom: 20px;
 }
 [data-satin-list-navigation]
   > [data-satin-scroll-content]
-  > [data-satin-list-section]:last-child:not(:has([data-satin-section-footer])),
+  > [data-satin-list-section]:is(:last-child, [data-satin-list-end]):not(:has([data-satin-section-footer])),
 [data-satin-list-navigation]
   > [data-satin-scroll-content]
-  > :last-child
-  > [data-satin-list-section]:last-child:not(:has([data-satin-section-footer])) {
+  > :is(:last-child, [data-satin-list-end])
+  > [data-satin-list-section]:is(:last-child, [data-satin-list-end]):not(:has([data-satin-section-footer])) {
   margin-bottom: 20px;
 }
 [data-satin-list-navigation='large'] {
@@ -5293,6 +5350,18 @@ html[data-satin-appearance='dark'] .satin-sheet-grabber > span {
   border-radius: 1.5px;
   background: rgb(0 0 0 / 35%);
   contain: layout style paint;
+}
+/* Load-bearing: the sheet's content position depends on this layer. A sheet thumb sits inside
+   the transformed .satin-sheet-content-scale. While the thumb has its own layer, WebKit draws
+   the scaled content in a layer of its own as well; without one, the content is painted into the
+   surface and its text, separators and row edges land a device pixel lower. Placing the thumb
+   (a paused translate3d animation) creates that layer anyway, but only once the content scrolls,
+   so without this hint a sheet would draw one way until its indicator is placed and another way
+   after. The hint keeps the layer from the first frame. Screens draw the same either way and do
+   not reserve it. */
+.satin-sheet-content-scale
+  > [data-satin-scroll-indicator-track='true']
+  > [data-satin-scroll-indicator-thumb='true'] {
   will-change: transform;
 }
 html[data-satin-appearance='dark'] [data-satin-scroll-indicator-thumb='true'] {
@@ -5839,11 +5908,11 @@ html[data-satin-glass-appearance='dark'] [data-satin-navigation-chrome] {
   --satin-action-destructive: #ff4245;
 }
 /* Preserve inset group corners when an opaque swipe content layer moves. */
-[data-satin-section-item]:first-child {
+[data-satin-section-item][data-satin-first-row] {
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
 }
-[data-satin-section-item]:last-child {
+[data-satin-section-item][data-satin-last-row='true'] {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
 }
@@ -6041,17 +6110,17 @@ html[data-satin-glass-appearance='dark'] [data-satin-navigation-chrome] {
    List form that same implicit section (iOS 27 native reference loose-inline: first card at 151 pt on
    iPhone; installed iPad pushed detail: 35 pt below the bar). */
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
-  > [data-satin-list-section]:first-child:not(:has([data-satin-section-header])),
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]):not(:has([data-satin-section-header])),
 /* A component returning Section has a display:contents row wrapper. Its margin cannot
    reserve the header gap; the section's own box must receive it. */
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
-  > [data-satin-list-direct-row]:first-child
-  > [data-satin-list-section]:first-child:not(:has([data-satin-section-header])),
+  > [data-satin-list-direct-row]:is(:first-child, [data-satin-list-start])
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]):not(:has([data-satin-section-header])),
 [data-satin-list-navigation='inline']:is(
     [data-satin-list='insetGrouped'],
     [data-satin-list='grouped']
   )
-  > [data-satin-section-item]:first-child,
+  > [data-satin-section-item]:is(:first-child, [data-satin-list-start]),
 /* A search drawer belongs to the bar: the first content after it is still the List's first. */
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
   > [data-satin-search-suggestions]
@@ -6066,17 +6135,17 @@ html[data-satin-glass-appearance='dark'] [data-satin-navigation-chrome] {
 }
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
   > [data-satin-scroll-content]
-  > [data-satin-list-section]:first-child:not(:has([data-satin-section-header])),
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]):not(:has([data-satin-section-header])),
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
   > [data-satin-scroll-content]
-  > [data-satin-list-direct-row]:first-child
-  > [data-satin-list-section]:first-child:not(:has([data-satin-section-header])),
+  > [data-satin-list-direct-row]:is(:first-child, [data-satin-list-start])
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]):not(:has([data-satin-section-header])),
 [data-satin-list-navigation='inline']:is(
     [data-satin-list='insetGrouped'],
     [data-satin-list='grouped']
   )
   > [data-satin-scroll-content]
-  > [data-satin-section-item]:first-child,
+  > [data-satin-section-item]:is(:first-child, [data-satin-list-start]),
 [data-satin-list-navigation='inline']:is([data-satin-list='insetGrouped'], [data-satin-list='grouped'])
   > [data-satin-scroll-content]
   > [data-satin-search-suggestions]
@@ -6920,16 +6989,37 @@ html:is([data-satin-viewport-fit='auto'], [data-satin-viewport-fit='contain'])
   background: transparent;
 }
 
+/* Empty wrappers must beat the generic padded row and editable face recipes.
+   Keep the ancestry of a top-layer dialog rendered, without creating any boxes.
+   Stop at the dialog so a list inside a sheet retains its own layout. */
 [data-satin-section-item][data-satin-empty-row] {
-  display: none;
+  display: none !important;
 }
-/* A presentation declared among rows (a Sheet or Alert in a List) makes no row, but its <dialog>
-   must still open in the top layer, which a display:none ancestor would prevent. */
-[data-satin-section-item][data-satin-empty-row]:has(dialog) {
-  display: contents;
+[data-satin-section-item][data-satin-empty-row]:has(dialog),
+[data-satin-section-item][data-satin-empty-row] > [data-satin-list-row-options]:has(dialog),
+[data-satin-section-item][data-satin-empty-row] > [data-satin-row-actions]:has(dialog) {
+  display: contents !important;
 }
-[data-satin-section-item][data-satin-empty-row]:has(dialog)::before,
-[data-satin-section-item][data-satin-empty-row]:has(dialog)::after {
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range]
+  > [data-satin-row-scrub-sticky],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range]
+  > [data-satin-row-scrub-sticky] > [data-satin-row-action-content],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range]
+  > [data-satin-row-scrub-sticky] > [data-satin-row-action-content] > [data-satin-list-row-options] {
+  display: contents !important;
+}
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-action-access],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range]
+  > [data-satin-row-scrub-sticky] > [data-satin-swipe-tray],
+[data-satin-empty-row] > [data-satin-row-actions] > [data-satin-row-scrub] > [data-satin-row-scrub-range]
+  > [data-satin-row-scrub-sticky] > [data-satin-row-action-content] > [data-satin-swipe-face-tint],
+[data-satin-section-item][data-satin-empty-row] > [data-satin-edit-control] {
+  display: none !important;
+}
+[data-satin-section-item][data-satin-empty-row]::before,
+[data-satin-section-item][data-satin-empty-row]::after {
   display: none;
 }
 
@@ -8376,7 +8466,7 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 }
 /* The scope bar is a segmented control inside a glass capsule: 15 pt labels of one weight. Its
    thumb is drawn by the glass renderer (GlassRegion.selection: the tab bar's selection pill and
-   lift lens, native 232 over 249.6 light, 10 over 32 dark), so the control paints no pill. */
+   lift lens, native 232 over 249.6 light, 10 over 32 dark), so the DOM pill yields only after presentation. */
 [data-satin-search-scopes] [data-satin-segmented='true'] {
   display: grid;
   /* Keep the visual row inside the bar; the 44 pt buttons retain centered touch overflow. */
@@ -8389,7 +8479,23 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 [data-satin-search-scopes] [data-satin-segmented='true']::before {
   background: transparent;
 }
+/* The DOM owns the selection until a canvas actually presents it. Use a shadow so
+   foreground capture (which paints background fills) cannot bake in a second pill. */
 [data-satin-search-scopes] [data-satin-segmented-selection='true'] {
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / var(--satin-segment-count));
+  transform: translateX(calc(var(--satin-segment-index) * 100%));
+  background: transparent;
+  box-shadow: inset 0 0 0 100px rgb(0 0 0 / 8%);
+}
+:root[data-satin-appearance='dark'] [data-satin-search-scopes] [data-satin-segmented-selection='true'] {
+  box-shadow: inset 0 0 0 100px rgb(0 0 0 / 68%);
+}
+[data-satin-search-scopes][data-satin-glass-ink='true']
+  > canvas[data-satin-glass-presented='true']:not([data-satin-glass-lift], [data-satin-fallback-owned])
+  ~ [data-satin-segmented] [data-satin-segmented-selection='true'] {
   display: none;
 }
 [data-satin-search-scopes] [data-satin-segmented='true'] [data-satin-sensory-button] {
@@ -8399,8 +8505,50 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
 }
 /* Once the glass draws the labels (regionBridge selection ink), the page's stay live for VoiceOver
    and selection but paint nothing: the lens bends the glass's copy, never a DOM duplicate. */
-[data-satin-search-scopes][data-satin-glass-ink='true'] [data-satin-segmented='true'] {
+[data-satin-search-scopes][data-satin-glass-ink='true']
+  > canvas[data-satin-glass-presented='true']:not([data-satin-glass-lift], [data-satin-fallback-owned])
+  ~ [data-satin-segmented='true'] {
   -webkit-text-fill-color: transparent;
+}
+/* 16e, 27.2.1. Keep the drawer height (44 + 12 + 34), and the iPad
+   two-scope measurement above. The field retains its existing gutters. */
+[data-satin-search-scopes] [data-satin-segmented='true'] [data-satin-sensory-button] span {
+  max-width: calc(100% - 8px);
+}
+[data-satin-search-scopes] [data-satin-segmented='true'] {
+  touch-action: pan-y;
+}
+[data-satin-search-scopes][data-satin-phone] {
+  height: 34px;
+  margin-top: 12px;
+  width: 100%;
+}
+[data-satin-search] > [data-satin-search-scopes][data-satin-phone] {
+  margin-inline: calc(max(16px, var(--satin-inset-left, 0px)) - max(20px, var(--satin-inset-left, 0px)))
+    calc(max(16px, var(--satin-inset-right, 0px)) - max(20px, var(--satin-inset-right, 0px)));
+  width: auto;
+  max-width: none;
+}
+[data-satin-search-scopes][data-satin-phone] [data-satin-segmented='true'] {
+  padding: 0;
+  height: 100%;
+}
+[data-satin-search-scopes][data-satin-phone] [data-satin-segmented-selection='true'] {
+  width: calc(100% / var(--satin-segment-count) - 8px);
+  transform: translateX(calc(var(--satin-segment-index) * (100% + 8px)));
+}
+[data-satin-search-scopes][data-satin-phone] [data-satin-segmented='true'] [data-satin-sensory-button] {
+  font-size: clamp(15px, calc(15px * var(--satin-text-scale, 1)), 24px);
+}
+[data-satin-search-scopes]:not([data-satin-glass-ink='true']) [aria-pressed='false']:active {
+  opacity: 0.55;
+}
+@media (prefers-contrast: more) {
+  [data-satin-search-scopes] [aria-pressed='true'] {
+    outline: 1px solid currentColor;
+    outline-offset: -6px;
+    border-radius: 999px;
+  }
 }
 /* Suggestions stand in for the content while they show (the content stays mounted). Native rows:
    accent text, separators inset 20 pt on both sides, a separator under the scope bar. */
@@ -8689,12 +8837,12 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
    safe top 62 pt, section header origin 94 pt. Keep this inside the scroll content,
    so the header still pins at the safe top after the initial space scrolls away. */
 [data-satin-list='plain'][data-satin-primary='true'][data-satin-scroll-navigation='hidden']
-  > [data-satin-list-section]:first-child {
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]) {
   margin-block-start: 32px;
 }
 [data-satin-list='plain'][data-satin-primary='true'][data-satin-scroll-navigation='hidden']
   > [data-satin-scroll-content]
-  > [data-satin-list-section]:first-child {
+  > [data-satin-list-section]:is(:first-child, [data-satin-list-start]) {
   margin-block-start: 32px;
 }
 
@@ -9129,12 +9277,21 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
   background: transparent;
 }
 /* Separators that touch a selected row hide. Between two selected rows the translucent system
-   separator stays, composited over the highlight (native reference: 191 light, 71 dark, at 3x). */
-[data-satin-selected]:not(:has(+ [data-satin-selected]))::after,
-[data-satin-section-item]:not([data-satin-selected]):has(+ [data-satin-selected])::after {
+   separator stays, composited over the highlight (native reference: 191 light, 71 dark, at 3x).
+   A presentation declared between two rows (an empty row) does not separate them. */
+[data-satin-selected]:not(
+    :has(+ [data-satin-selected], + [data-satin-empty-row] + [data-satin-selected])
+  )::after,
+[data-satin-section-item]:not([data-satin-selected]):has(
+    + [data-satin-selected],
+    + [data-satin-empty-row] + [data-satin-selected]
+  )::after {
   display: none;
 }
-[data-satin-selected]:has(+ [data-satin-selected])::after {
+[data-satin-selected]:has(
+    + [data-satin-selected],
+    + [data-satin-empty-row] + [data-satin-selected]
+  )::after {
   background: var(--satin-separator);
 }
 /* Entries, route links and controlled List selection use the same sidebar selection.
@@ -9876,8 +10033,8 @@ html[data-satin-material-recovery-show] [data-satin-fallback-material] {
   --satin-tertiary-system-background: #ffffff;
   --satin-tertiary-system-fill: rgb(118 118 128 / 0.12);
   --satin-tertiary-system-grouped-background: #f2f2f7;
-  --satin-segmented-track: #eeeef0;
-  --satin-segmented-thumb: #fff;
+  --satin-segmented-track: #efeff0;
+  --satin-segmented-thumb: #fdfdfe;
   --satin-progress-track-color: #e4e4e6;
   --satin-list-label: #000;
   --satin-action-destructive: #ff383c;
@@ -9935,8 +10092,8 @@ html[data-satin-material-recovery-show] [data-satin-fallback-material] {
   --satin-tertiary-system-background: #2c2c2e;
   --satin-tertiary-system-fill: rgb(118 118 128 / 0.24);
   --satin-tertiary-system-grouped-background: #2c2c2e;
-  --satin-segmented-track: #313136;
-  --satin-segmented-thumb: #636366;
+  --satin-segmented-track: #1c1c1f;
+  --satin-segmented-thumb: #5a5a5f;
   --satin-progress-track-color: #3d3d41;
   --satin-list-label: #fff;
   --satin-action-destructive: #ff4245;

@@ -28,7 +28,7 @@ export function runPresentationMotion({
     tracksGlass && epoch === undefined
       ? preparePresentationGlassMotion(layer, movement, { retain: true })
       : undefined
-  let cancelled = false
+  let retired = false
   let frame = 0
   const sample = () => {
     if (epoch !== undefined || glass?.admitted) return
@@ -37,7 +37,7 @@ export function runPresentationMotion({
   }
   const deadline = glass
     ? new VisibleDeadline(GLASS_READINESS_BUDGET_MS, () => {
-        if (cancelled) return
+        if (retired) return
         reportGlassError(
           'readiness-timeout',
           new Error('Sheet motion coverage did not submit'),
@@ -48,7 +48,7 @@ export function runPresentationMotion({
       })
     : undefined
   const start = (epoch?: number) => {
-    if (cancelled) return
+    if (retired) return
     deadline?.cancel()
     if (glass || epoch !== undefined) {
       for (const animation of [movement, dimming]) {
@@ -75,16 +75,16 @@ export function runPresentationMotion({
     cancelAnimationFrame(frame)
     if (glass && !glass.admitted) glass.dispose()
   }
-  void Promise.all([movement.finished, dimming.finished]).then(
-    () => {
-      if (cancelled) return
-      stopSampling()
-      complete()
-    },
-    () => {},
-  )
+  // An independently cancelled effect rejects finished. Wait for its sibling to settle
+  // before retiring the motion marker. An explicit takeover still suppresses completion.
+  void Promise.allSettled([movement.finished, dimming.finished]).then(() => {
+    if (retired) return
+    retired = true
+    stopSampling()
+    complete()
+  })
   return () => {
-    cancelled = true
+    retired = true
     stopSampling()
     movement.cancel()
     dimming.cancel()

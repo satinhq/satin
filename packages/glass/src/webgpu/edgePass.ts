@@ -38,7 +38,9 @@ ${blurAt}
 const treatmentFields = `origin:vec4f, edge:vec4f, fade:vec4f, tint:vec4f, cap:vec4f, viewportScale:vec4f, mask:array<vec4f,10>, zoomClip:vec4f, zoomRadius:vec4f, occlusion:array<vec4f,8>, occlusionRadius:array<vec4f,8>`
 /** out = mix(base, saturate(mix(blurred, tint, tint.a)), mask * strength) inside the edge
  * rectangle; viewportScale.z is the saturation (1 leaves the tinted colour unchanged). */
-const treat = `fn treat(pos:vec2f, b:vec4f, g:vec4f)->vec4f {
+const treat = (
+  vertical: boolean,
+) => `fn treat(pos:vec2f, b:vec4f${vertical ? '' : ', g:vec4f'})->vec4f {
  let point=pos/p.origin.z*p.viewportScale.xy+p.origin.xy;
  for(var index=0u;index<8u;index++){
   let window=p.occlusion[index];
@@ -69,7 +71,18 @@ const treat = `fn treat(pos:vec2f, b:vec4f, g:vec4f)->vec4f {
    }
   }
  }
- let tinted=mix(g.rgb,p.tint.rgb,p.tint.a);
+${
+  vertical
+    ? ` // Outside the edge both masks are zero. A cap inside the edge can still
+ // tint the base even where the material mask vanishes.
+ if(!inside){return b;}
+ var g=b;
+ if(mask*p.fade.y!=0.0){
+  g=round(saturate(blurAt(pos))*255.0)/255.0;
+ }
+`
+    : ''
+} let tinted=mix(g.rgb,p.tint.rgb,p.tint.a);
  let luma=dot(tinted,vec3f(.2126,.7152,.0722));
  let saturated=vec3f(luma)+(tinted-vec3f(luma))*p.viewportScale.z;
  let treated=vec4f(clamp(saturated,vec3f(0),vec3f(1)),g.a);
@@ -85,7 +98,7 @@ struct P { ${treatmentFields} }
 @group(0) @binding(1) var s:sampler;
 @group(0) @binding(2) var base:texture_2d<f32>;
 @group(0) @binding(3) var blurred:texture_2d<f32>;
-${treat}
+${treat(false)}
 @fragment fn fragment(@builtin(position) pos:vec4f)->@location(0) vec4f {
  let texel=vec2i(pos.xy);
  return treat(pos.xy,textureLoad(base,texel,0),textureLoad(blurred,texel,0));
@@ -100,11 +113,9 @@ struct P { axis:vec4f, size:vec4f, ${treatmentFields} }
 @group(0) @binding(2) var source:texture_2d<f32>;
 @group(0) @binding(3) var base:texture_2d<f32>;
 ${blurAt}
-${treat}
+${treat(true)}
 @fragment fn fragment(@builtin(position) pos:vec4f)->@location(0) vec4f {
- // The vertical blur as the RGBA8 target held it.
- let blurred=round(saturate(blurAt(pos.xy))*255.0)/255.0;
- return treat(pos.xy,textureLoad(base,vec2i(pos.xy),0),blurred);
+ return treat(pos.xy,textureLoad(base,vec2i(pos.xy),0));
 }`
 type EdgePipelineName = keyof typeof edgeShaders
 const pipelines = new WeakMap<GPUDevice, Partial<Record<EdgePipelineName, GPURenderPipeline>>>()

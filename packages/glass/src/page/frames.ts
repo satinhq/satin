@@ -1,3 +1,4 @@
+import { pageWork } from '../webgpu/profile.ts'
 import { holdFrameDraws, releaseFrameDraws } from '../webgpu/drawCollection.ts'
 
 /**
@@ -44,6 +45,7 @@ class PageFrames {
     frame?.update.delete(token)
   }
   private schedule(): Frame {
+    pageWork.frames++
     const frame: Frame = { render: new Map(), update: new Map() }
     let collecting = false
     this.view.requestAnimationFrame(at => {

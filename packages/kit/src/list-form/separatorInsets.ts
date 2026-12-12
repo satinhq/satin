@@ -15,31 +15,30 @@ export function separatorInset(
 /** Resize notifications own geometry changes; scrolling does not remeasure rows. */
 export function observeSeparatorInsets(container: HTMLElement): () => void {
   const selector = '[data-satin-row-label], [data-satin-text-field], [data-satin-button-content]'
-  let labels: HTMLElement[] = []
-  const observed = new Set<Element>()
-  const discover = () => {
-    labels = Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-      label => label.closest('[data-satin-section-item]')?.querySelector(selector) === label,
-    )
-    const next = new Set<Element>([container])
-    for (const label of labels) {
-      next.add(label)
-      const item = label.closest('[data-satin-section-item]')
-      if (item) next.add(item)
+  const itemSelector = '[data-satin-section-item]'
+  const labels = new Map<Element, HTMLElement>()
+  // The first label owns the inset. Rediscover it only where elements entered or left.
+  function discover(item: Element) {
+    const previous = labels.get(item)
+    const label = container.contains(item) ? item.querySelector<HTMLElement>(selector) : null
+    const next = label?.closest(itemSelector) === item ? label : null
+    if (next === previous) return
+    if (previous) {
+      // A label may have moved to another observed row in the same batch.
+      const owner = previous.closest(itemSelector)
+      if (!owner || owner === item || labels.get(owner) !== previous) observer.unobserve(previous)
+      labels.delete(item)
+      if (!next) observer.unobserve(item)
     }
-    for (const element of observed) {
-      if (!next.has(element)) observer.unobserve(element)
+    if (next) {
+      labels.set(item, next)
+      observer.observe(item)
+      observer.observe(next)
     }
-    for (const element of next) {
-      if (!observed.has(element)) observer.observe(element)
-    }
-    observed.clear()
-    for (const element of next) observed.add(element)
   }
-  /** Measures the given labels (all of them by default), every read before any write. */
-  const update = (only?: readonly HTMLElement[]) => {
+  function update(only: Iterable<HTMLElement> = labels.values()) {
     const measured: { item: HTMLElement; value: string }[] = []
-    for (const label of only ?? labels) {
+    for (const label of only) {
       // Pending growth and the lifted top-layer row both leave the section's layout space.
       // Those rectangles no longer share a layout coordinate space. Keep the last
       // in-flow inset instead of feeding the preview's scale back into the list.
@@ -64,41 +63,59 @@ export function observeSeparatorInsets(container: HTMLElement): () => void {
       }
     }
   }
-  /** Labels whose row a change touched: a change to one row re-measures that row, not the list. */
-  const touched = (targets: Iterable<Node>) => {
-    const elements = [...targets].filter(target => target instanceof Element)
-    return labels.filter(label => {
-      const item = label.closest('[data-satin-section-item]')
-      return elements.some(
-        target =>
-          target.contains(label) || label.contains(target) || (item !== null && item === target),
-      )
-    })
-  }
-  const observer = new ResizeObserver((entries?: ResizeObserverEntry[]) => {
-    const targets = entries?.map(entry => entry.target) ?? [container]
-    if (targets.includes(container)) update()
-    else update(touched(targets))
-  })
-  discover()
-  update()
-  // Text/value updates keep the same leading label. Only element replacement needs
-  // discovery; size changes are delivered by the retained ResizeObserver.
-  const contentObserver = new MutationObserver(records => {
-    if (
-      records.some(record =>
-        [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element),
-      )
-    ) {
-      discover()
-      update()
-    } else {
-      // A leading accessory or margin can move a label without resizing it.
-      const affected = touched(
-        records.filter(record => record.type === 'attributes').map(record => record.target),
-      )
-      if (affected.length) update(affected)
+  function measureItems(items: Set<Element>) {
+    const affected = new Set<HTMLElement>()
+    for (const item of items) {
+      const label = labels.get(item)
+      if (label) affected.add(label)
     }
+    if (affected.size) update(affected)
+  }
+  let width: number | undefined
+  const observer = new ResizeObserver((entries?: ResizeObserverEntry[]) => {
+    if (!entries) return update()
+    const items = new Set<Element>()
+    for (const entry of entries) {
+      if (entry.target === container) {
+        // Inserting a row changes section height, not the leading edge.
+        const next = entry.contentRect?.width
+        if (next === undefined || width !== next) {
+          width = next
+          return update()
+        }
+      } else {
+        const item = entry.target.closest(itemSelector)
+        if (item) items.add(item)
+      }
+    }
+    measureItems(items)
+  })
+  observer.observe(container)
+  for (const item of container.querySelectorAll(itemSelector)) discover(item)
+  update()
+  const contentObserver = new MutationObserver(records => {
+    const items = new Set<Element>()
+    const structural = new Set<Element>()
+    for (const record of records) {
+      if (!(record.target instanceof Element)) continue
+      const item = record.target.closest(itemSelector)
+      if (record.type === 'attributes') {
+        if (item && container.contains(item)) items.add(item)
+        else for (const child of record.target.querySelectorAll(itemSelector)) items.add(child)
+        continue
+      }
+      for (const node of [...record.addedNodes, ...record.removedNodes]) {
+        if (!(node instanceof Element)) continue
+        if (item && container.contains(item)) structural.add(item)
+        if (node.matches(itemSelector)) structural.add(node)
+        for (const child of node.querySelectorAll(itemSelector)) structural.add(child)
+      }
+    }
+    for (const item of structural) {
+      discover(item)
+      items.add(item)
+    }
+    measureItems(items)
   })
   contentObserver.observe(container, {
     childList: true,
@@ -114,7 +131,18 @@ export function observeSeparatorInsets(container: HTMLElement): () => void {
       'data-satin-context-pending',
     ],
   })
-  const directionObserver = new MutationObserver(() => update())
+  const directionObserver = new MutationObserver(records => {
+    const items = new Set<Element>()
+    for (const { target } of records) {
+      if (!(target instanceof Element)) continue
+      if (target.contains(container)) return update()
+      if (!container.contains(target)) continue
+      const item = target.closest(itemSelector)
+      if (item) items.add(item)
+      for (const child of target.querySelectorAll(itemSelector)) items.add(child)
+    }
+    measureItems(items)
+  })
   directionObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['dir'],

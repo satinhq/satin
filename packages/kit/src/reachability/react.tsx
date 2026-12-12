@@ -6,13 +6,17 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   useSyncExternalStore,
   type ComponentType,
   type PropsWithChildren,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { Pressable } from '../press/Pressable.tsx'
 import { ContentUnavailableView } from '../public/controls.tsx'
 import { browserReachabilityEnvironment, createReachabilityController } from './controller.ts'
+import { mountOfflineLayer } from './offlinePlane.ts'
 import type { ReachabilityProfile, ReachabilitySurface } from './model.ts'
 
 /** What the offline view shows: why the server is unavailable, how it is presented, and the
@@ -142,21 +146,33 @@ export function ReachabilityRoute({
     if (tabActive) controller.setRoute(route)
   }, [controller, route, tabActive])
   const shown = state.connectivity === 'server' ? state.presentedSurface : undefined
+  // The view is drawn inside the top screen's sampled content (offlinePlane.ts), so glass over it
+  // shows the view. Until that layer exists (no screen yet), it renders here as before.
+  const routeContent = useRef<HTMLDivElement>(null)
+  const [layer, setLayer] = useState<HTMLElement | null>(null)
+  const surface = shown?.surface
+  useLayoutEffect(() => {
+    if (!surface || !routeContent.current) return
+    return mountOfflineLayer(routeContent.current, surface === 'full-screen', setLayer)
+  }, [surface, route])
+  const presentation =
+    shown &&
+    createElement(Presentation, {
+      ...shown,
+      goBack,
+      checking: state.connectivity === 'server' && state.pendingProbeId !== undefined,
+      recheck,
+    })
   return (
     <>
       <div
+        ref={routeContent}
         data-satin-route-content="true"
-        inert={shown?.surface === 'full-screen' ? true : undefined}
+        inert={surface === 'full-screen' && !layer ? true : undefined}
       >
         {children}
       </div>
-      {shown &&
-        createElement(Presentation, {
-          ...shown,
-          goBack,
-          checking: state.connectivity === 'server' && state.pendingProbeId !== undefined,
-          recheck,
-        })}
+      {presentation && (layer ? createPortal(presentation, layer) : presentation)}
     </>
   )
 }

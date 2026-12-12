@@ -4,6 +4,11 @@ import { createPortal } from 'react-dom'
 import { SensoryButton } from '../haptics/SensoryButton.tsx'
 import { ContentUnavailableView } from '../public/controls.tsx'
 import {
+  Alert,
+  Form,
+  ForEach,
+  HStack,
+  List,
   PhotosPicker,
   FileImporter,
   ShareLink,
@@ -672,5 +677,71 @@ it('pastes only on activation and rejects delivery after the draft is replaced',
   } finally {
     if (original) Object.defineProperty(navigator, 'clipboard', original)
     else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+it('repairs visible neighbours across hidden helpers after local changes', async () => {
+  await act(async () =>
+    root.render(
+      <Section>
+        <span>First</span>
+        <input type="hidden" />
+        <span>Last</span>
+      </Section>,
+    ),
+  )
+  const first = container.querySelector('[role="listitem"]')!
+  const last = container.querySelectorAll('[role="listitem"]')[1]!
+  const content = last.firstElementChild as HTMLElement
+  for (const display of ['none', 'block']) {
+    content.style.display = display
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(first.getAttribute('data-satin-last-row')).toBe(String(display === 'none'))
+    expect(last.getAttribute('role')).toBe(display === 'none' ? 'presentation' : 'listitem')
+  }
+  first.firstElementChild!.remove()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(last.hasAttribute('data-satin-first-row')).toBe(true)
+})
+
+it('keeps a wrapped alert out of loose, grouped and editable rows and stack gaps', () => {
+  function NotificationsAlert() {
+    return (
+      <Alert
+        title="Notifications"
+        actions={[{ id: 'ok', label: 'OK' }]}
+        isPresented={false}
+        onPresentedChange={() => {}}
+      />
+    )
+  }
+  for (const Container of [List, Form]) {
+    for (const include of [true, false, true]) {
+      act(() =>
+        root.render(
+          <Container id="notifications">
+            {include && <NotificationsAlert />}
+            <span>Account</span>
+            <Section>
+              <>
+                <HStack>
+                  <span>First</span>
+                  <NotificationsAlert />
+                  <span>Second</span>
+                </HStack>
+                {include && <NotificationsAlert />}
+              </>
+              <ForEach data={[{ id: 'notice' }]} onDelete={() => {}}>
+                {() => <NotificationsAlert />}
+              </ForEach>
+            </Section>
+            <NotificationsAlert />
+          </Container>,
+        ),
+      )
+      const rows = [...container.querySelectorAll('[role="listitem"]')]
+      expect(rows.map(row => row.textContent)).toEqual(['Account', 'FirstSecond'])
+      expect(rows[1]!.firstElementChild!.children).toHaveLength(2)
+    }
   }
 })

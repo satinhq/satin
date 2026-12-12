@@ -1,4 +1,4 @@
-import { traceStage, traceStageStart } from '../webgpu/profile.ts'
+import { pageWork, traceStage, traceStageStart } from '../webgpu/profile.ts'
 import { LENS_REACH_POINTS } from '../captureWindow.ts'
 import { drawBackgroundLayers, parseGradient, splitTop } from '../webgpu/backgroundLayers.ts'
 
@@ -468,6 +468,7 @@ export function capturePage(
   try {
     const measured = measure(scope, { x, y, width, height })
     if (measured) paint(measured)
+    pageWork.rasters++
     traceStage('page-capture-raster', started, () => `${canvas.width}x${canvas.height}`)
     return { canvas, sampledImages, origin: { x, y }, width, height, resolution, canvasColor }
   } catch (error) {

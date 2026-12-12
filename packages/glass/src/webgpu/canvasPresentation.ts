@@ -8,12 +8,13 @@ type SettlingPicture = {
   present: Present
   due: number
   remaining: number
-  waiters?: Set<(accepted: boolean) => void>
 }
 
 const pageContexts = new WeakMap<HTMLCanvasElement, GPUCanvasContext>()
 const directContexts = new WeakSet<GPUCanvasContext>()
 const acceptedPictures = new WeakMap<GPUCanvasContext, SettlingPicture>()
+// A resize waits for the canvas, even when its device is replaced before the final redraw.
+const waiters = new WeakMap<GPUCanvasContext, Set<(accepted: boolean) => void>>()
 const pending = new WeakMap<GPUCommandEncoder, Map<GPUCanvasContext, Present>>()
 const settling = new Map<GPUCanvasContext, SettlingPicture>()
 // Let consecutive input frames and short scroll pauses supersede the pending picture before
@@ -36,10 +37,16 @@ export function presentationContext(canvas: GlassCanvas) {
 }
 
 function finish(context: GPUCanvasContext, accepted = true) {
-  const picture = settling.get(context)
   settling.delete(context)
-  picture?.waiters?.forEach(resolve => resolve(accepted))
-  picture?.waiters?.clear()
+  waiters.get(context)?.forEach(resolve => resolve(accepted))
+  waiters.delete(context)
+}
+
+/** Drop callbacks that close over lost resources. Keep the direct canvas registered and any
+ * resize waiting for the next accepted submission or detach. */
+export function invalidatePresentation(context: GPUCanvasContext) {
+  settling.delete(context)
+  acceptedPictures.delete(context)
 }
 
 export function forgetPresentation(context: GPUCanvasContext) {
@@ -126,7 +133,9 @@ export function settleViewportCanvases(canvases: readonly HTMLCanvasElement[]) {
     const picture = context && settling.get(context)
     if (!picture) continue
     picture.due = 0
-    waits.push(new Promise(resolve => (picture.waiters ??= new Set()).add(resolve)))
+    const listeners = waiters.get(context) ?? new Set<(accepted: boolean) => void>()
+    waiters.set(context, listeners)
+    waits.push(new Promise(resolve => listeners.add(resolve)))
   }
   if (waits.length && !frame) {
     clearTimeout(timer)

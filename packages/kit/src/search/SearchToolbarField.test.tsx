@@ -11,6 +11,13 @@ const environment = vi.hoisted(() => ({ idiom: 'pad' }))
 vi.mock('../layout/deviceIdiom.ts', () => ({ readDeviceIdiom: () => environment.idiom }))
 vi.mock('../glass/GlassEffect.tsx', () => ({ GlassBackground: () => null }))
 vi.mock('./usePadSearchFieldMotion.ts', () => ({ usePadSearchFieldMotion: () => {} }))
+const accessories = new Set<HTMLElement>()
+vi.mock('../keyboard/accessory.ts', () => ({
+  installKeyboardAccessory: (element: HTMLElement) => {
+    accessories.add(element)
+    return () => { accessories.delete(element) }
+  },
+}))
 let cleanup = () => {}
 afterEach(() => {
   act(cleanup)
@@ -88,4 +95,31 @@ it('phone toolbar keeps its separate Close and does not own the pad bar', () => 
   act(() => view.input.focus())
   expect(view.host.querySelector('[aria-label="Close"]')).not.toBeNull()
   expect(view.owner).toBeNull()
+})
+
+it('moves keyboard ownership with the bottom search field when its toolbar changes', () => {
+  environment.idiom = 'phone'
+  const container = document.createElement('div')
+  const first = document.createElement('div')
+  const second = document.createElement('div')
+  for (const bar of [first, second]) bar.dataset.satinNavigationToolbarSlot = 'bottom'
+  document.body.append(container, first, second)
+  const root = createRoot(container)
+  cleanup = () => root.unmount()
+  const render = (host: HTMLElement) =>
+    act(() => root.render(
+      <SearchToolbarField
+        host={host}
+        scroller={{ current: container }}
+        configuration={{ text: '', onTextChange: () => {} }}
+      />,
+    ))
+  render(first)
+  const input = first.querySelector('input')!
+  act(() => input.focus())
+  expect(accessories.has(first)).toBe(true)
+  render(second)
+  expect(second.querySelector('input')).toBe(input)
+  expect(accessories.has(first)).toBe(false)
+  expect(accessories.has(second)).toBe(true)
 })

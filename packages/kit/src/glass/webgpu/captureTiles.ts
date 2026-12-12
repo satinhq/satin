@@ -346,12 +346,13 @@ export function stampCapture(host: HTMLElement, followsScroll = false): CaptureS
     }
   const { revision } = mirrorRevision(host)
   const ancestors = ancestorsOf(host)
-  const scrollDependent = followsScroll || scrollDependentContent(host)
+  const rules = styleRulesGeneration()
+  const scrollDependent = followsScroll || scrollDependentContent(host, rules)
   const stamp: CaptureStamp = {
     host,
     inputs: stampInputs(host, scrollDependent),
     followsScroll: scrollDependent,
-    rules: styleRulesGeneration(),
+    rules,
     revision,
     interactions: interactionsDropped + interactionLog.length,
     ancestors,
@@ -511,13 +512,12 @@ export function forgetCaptureStamps() {
 // ---------------------------------------------------------------------------------------------
 // Content that follows the plane's scroll
 
-let stickyRules: { sheets: number; selector: string | undefined } | undefined
+let stickyRules: { generation: number; selector: string | undefined } | undefined
 
 /** Selectors of every style rule that positions content sticky or fixed, or undefined when a
- * stylesheet cannot be read (then any content may). Read again when the stylesheets change. */
-function stickySelector() {
-  const sheets = document.styleSheets.length
-  if (stickyRules?.sheets === sheets) return stickyRules.selector
+ * stylesheet cannot be read (then any content may). Refresh on rule replacement even when the sheet count stays the same. */
+function stickySelector(generation: number) {
+  if (stickyRules?.generation === generation) return stickyRules.selector
   const selectors = new Set<string>(['[style*="sticky"]', '[style*="fixed"]'])
   let readable = true
   const visit = (rules: CSSRuleList) => {
@@ -534,7 +534,7 @@ function stickySelector() {
       if (nested) visit(nested)
     }
   }
-  for (const sheet of document.styleSheets) {
+  for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) {
     try {
       visit(sheet.cssRules)
     } catch {
@@ -542,7 +542,7 @@ function stickySelector() {
     }
   }
   const selector = readable ? [...selectors].join(',') : undefined
-  stickyRules = { sheets, selector }
+  stickyRules = { generation, selector }
   return selector
 }
 
@@ -552,8 +552,8 @@ const UNCAPTURED =
 /** Whether `host` holds painted content whose position follows its vertical scroll: vertically
  * sticky or fixed elements (a plain list's section headers). A zero-size marker with nothing in
  * it paints nothing the capture holds. */
-export function scrollDependentContent(host: HTMLElement) {
-  const selector = stickySelector()
+export function scrollDependentContent(host: HTMLElement, generation = styleRulesGeneration()) {
+  const selector = stickySelector(generation)
   if (selector === undefined) return true
   let candidates: NodeListOf<Element>
   try {

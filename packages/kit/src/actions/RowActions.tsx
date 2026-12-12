@@ -18,6 +18,9 @@ import {
 } from './rowScrub.ts'
 import { createFullSwipeContact, type FullSwipeContact } from './fullSwipeContact.ts'
 import { CONTEXT_HOLD_MS, CONTEXT_STILL_MS } from './contextMotion.ts'
+/** How late the stillness timer may fire and still prepare the menu: beyond it the main thread was
+ * blocked while the finger was down, and the contact's lift may already be waiting. */
+const CONTEXT_PREPARATION_LATE_MS = 40
 import { contextPreviewSource } from './preview.ts'
 import { listenForRowTouches } from './rowTouchDelegate.ts'
 import { armRowSourceNearViewport } from './rowSourceArming.ts'
@@ -466,7 +469,7 @@ function RowActionsEngine({
       )
         close()
     }
-    document.addEventListener('scroll', scroll, true)
+    document.addEventListener('scroll', scroll, { capture: true, passive: true })
     window.addEventListener('resize', close)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
@@ -866,9 +869,14 @@ function RowActionsEngine({
         element.dataset.satinContextPending = 'true'
         // Preserve the original touch clock. A stationary hold prepares before
         // its measured lift begins; a directional gesture never mounts the menu.
+        const preparationDue = performance.now() + CONTEXT_STILL_MS
         preparationTimer = setTimeout(() => {
           preparationTimer = undefined
           if (!session || session.status !== 'active' || props.current.disabled) return
+          // A timer this late means the page was busy through the contact: its lift may be queued
+          // behind this callback, so stillness cannot be judged. A real hold still opens its menu
+          // when the hold is recognized; only the early preparation is skipped.
+          if (performance.now() - preparationDue > CONTEXT_PREPARATION_LATE_MS) return
           const source = contextPreviewSource(element, target)
           liftTarget.current = source
           // A timer callback is outside React's render and commit: mount the presenter now, so

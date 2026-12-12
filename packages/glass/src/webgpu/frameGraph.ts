@@ -183,12 +183,14 @@ export class FrameGraph {
     role: string,
     width: number,
     height: number,
-    mip = false,
+    mip: boolean | number = false,
     sourceKey?: string,
   ): Lease<Target> {
     width = Math.max(1, Math.round(width))
     height = Math.max(1, Math.round(height))
-    const levels = mip ? 1 + Math.floor(Math.log2(Math.max(width, height))) : 1
+    // A numeric request limits the chain to the prefix the consumer samples.
+    const full = 1 + Math.floor(Math.log2(Math.max(width, height)))
+    const levels = typeof mip === 'number' ? Math.min(full, Math.max(1, mip)) : mip ? full : 1
     const key = JSON.stringify([role, width, height, levels, sourceKey ?? 'scratch'])
     let entry = this.textures.get(key)
     // A new plane capture takes a spare texture of its size when there is one (spares).

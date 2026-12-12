@@ -144,6 +144,7 @@ export { type MenuSpring, menuSpring, menuSpringSettle } from './lens/menuSpring
 
 export { type MirrorNode, type MirrorLayout, type MirrorCaptureRange } from './lens/mirrorTypes.ts'
 
+export { boundHorizontalPaint } from './page/animationChanges.ts'
 export { nearestSegment } from './lens/scopeSegments.ts'
 
 export { tabGlyphContextStyle } from './lens/tabGlyphColours.ts'
@@ -404,3 +405,11 @@ export { type ZoomGlassPose } from './zoomPose.ts'
 // These types occur in the adapter's inferred public declarations.
 export type { ReferenceVariant } from './lens/referenceProfiles.ts'
 export type { GlassTiming } from './webgpu/profile.ts'
+export {
+  segmentProfile,
+  segmentRest,
+  segmentTravel,
+  SegmentFollow,
+  type SegmentFlight,
+  type SegmentPose,
+} from './lens/segmentMotion.ts'

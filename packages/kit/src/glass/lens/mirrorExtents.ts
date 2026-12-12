@@ -205,6 +205,8 @@ class ExtentTracker {
     }
     host.addEventListener('scroll', touched, { capture: true, passive: true })
     host.addEventListener('load', touched, true)
+    // Broken images can reflow adjacent text without changing src or the host's size.
+    host.addEventListener('error', touched, true)
     host.addEventListener(GLASS_SOURCE_DAMAGE_EVENT, touched, true)
   }
   /** Drop the extents of `element` and its ancestors up to the host; `stamp` also drops every

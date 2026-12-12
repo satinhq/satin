@@ -55,12 +55,10 @@ export function startReorderDrag({
 
   item.dataset.satinReorderLifted = 'true'
 
-  const scrolled = () => (scroller?.scrollTop ?? 0) - startScroll
-
-  const place = () => {
+  const place = (top = scroller?.scrollTop ?? 0) => {
     const first = slots[0]
     const last = slots[slots.length - 1]
-    const raw = pointerY - pointer.clientY + scrolled()
+    const raw = pointerY - pointer.clientY + (top - startScroll)
     offset = Math.min(
       Math.max(raw, first.top - dragged.top),
       last.top + last.height - (dragged.top + dragged.height),
@@ -90,8 +88,12 @@ export function startReorderDrag({
           ? edgeSpeed(pointerY - (bounds.bottom - AUTOSCROLL_EDGE))
           : 0
     if (!speed) return
-    scroller.scrollTop += speed
-    place()
+    const before = scroller.scrollTop
+    scroller.scrollTop = before + speed
+    const after = scroller.scrollTop
+    // A held finger cannot move a clamped surface. The next move wakes us directly.
+    if (after === before) return
+    place(after)
     frame = requestAnimationFrame(autoscroll)
   }
 

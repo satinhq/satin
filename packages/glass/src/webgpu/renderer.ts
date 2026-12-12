@@ -712,11 +712,7 @@ export function createWebGPURenderer(
   // loudly so production fallback takes over.
   const PREWARM_HEARTBEAT_MS = 500
   const PREWARM_HEARTBEAT_CEILING_MS = 12_000
-  const prepareLaunchPipelines = async (device: GPUDevice) => {
-    if (device === preparedLaunchDevice) return
-    const started = glassNow()
-    const compileStarted = glassNow()
-    const realizeOps: RealizeOp[] = []
+  const compileHeartbeat = (device: GPUDevice, compileStarted: number) => {
     const heartbeat = setInterval(() => {
       if (
         stopped ||
@@ -728,6 +724,14 @@ export function createWebGPURenderer(
       }
       glassTiming('prewarm-pipeline-pending', glassNow(), 'compiling')
     }, PREWARM_HEARTBEAT_MS)
+    return heartbeat
+  }
+  const prepareLaunchPipelines = async (device: GPUDevice) => {
+    if (device === preparedLaunchDevice) return
+    const started = glassNow()
+    const compileStarted = glassNow()
+    const realizeOps: RealizeOp[] = []
+    const heartbeat = compileHeartbeat(device, compileStarted)
     let settled: PromiseSettledResult<void>[]
     try {
       settled = await Promise.allSettled([
@@ -1275,7 +1279,19 @@ export function createWebGPURenderer(
               reducedMotion: false,
             })
             const initDevice = owner.liveDevice ?? (await owner.ready())
-            if (initDevice) await prewarmRasterPipelines(initDevice, owner.format)
+            // This first compile precedes the full launch prewarm. Keep the same bounded
+            // progress signal here, and stop it before waiting for GPU execution.
+            if (initDevice) {
+              const ops: RealizeOp[] = []
+              const heartbeat = compileHeartbeat(initDevice, glassNow())
+              try {
+                await prewarmRasterPipelines(initDevice, owner.format, ops)
+              } finally {
+                clearInterval(heartbeat)
+              }
+              if (!stopped && owner.liveDevice === initDevice && ops.length)
+                await realizePipelines(initDevice, ops)
+            }
             await raster.init(request.canvas, owner, {
               id: 'chrome',
               depth: 0,

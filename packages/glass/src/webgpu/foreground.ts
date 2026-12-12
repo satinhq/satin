@@ -354,6 +354,21 @@ export async function captureRegionForeground(
     // Each glyph run is drawn from its left edge in its own writing direction.
     context.direction = style.direction === 'rtl' ? 'rtl' : 'ltr'
     context.textAlign = 'left'
+    // A DOM Range includes the invisible overflow and omits the ellipsis.
+    // Scope ink must fit exactly the same single-line box as its DOM label.
+    if (parent.closest('[data-satin-search-scopes]') && style.textOverflow === 'ellipsis') {
+      const box = rectFor(parent)
+      const fitted = fitScopeLabel(text, box.width, run => context.measureText(run).width)
+      const [x, y] = position(box, parent)
+      const metrics = context.measureText(fitted)
+      context.textAlign = 'center'
+      context.fillText(
+        fitted,
+        x + box.width / 2,
+        y + (box.height + metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2,
+      )
+      continue
+    }
     for (const line of options.geometry?.lines.get(node as Text) ?? textLines(node as Text)) {
       const [x, y] = position(line.rect, parent)
       const measured = context.measureText(line.text)
@@ -373,4 +388,21 @@ export async function captureRegionForeground(
     }),
   )
   return canvas
+}
+
+/** Trim at grapheme boundaries, including combining marks and joined emoji. */
+export function fitScopeLabel(text: string, width: number, measure: (text: string) => number) {
+  if (measure(text) <= width) return text
+  if (measure('…') > width) return ''
+  const ends = [0]
+  for (const { index, segment } of new Intl.Segmenter().segment(text))
+    ends.push(index + segment.length)
+  let lo = 0,
+    hi = ends.length - 1
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1
+    if (measure(text.slice(0, ends[mid]) + '…') <= width) lo = mid
+    else hi = mid
+  }
+  return text.slice(0, ends[lo]).trimEnd() + '…'
 }

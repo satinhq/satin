@@ -353,7 +353,7 @@ it('fills its consumers directly, without restyling the document, when a scroll 
   // The list scrolls under the bar: the edge fades in, settles fully visible and the band
   // darkens under it.
   let fading = true
-  edge.getAnimations = () => (fading ? [{} as Animation] : [])
+  edge.getAnimations = () => [{ playState: fading ? 'running' : 'finished' } as Animation]
   edge.setAttribute('data-satin-scroll-edge-visible', 'true')
   // A scroll edge switching on its own repaints the band on the next frame.
   await flush()
@@ -387,7 +387,9 @@ it('fills its consumers directly, without restyling the document, when a scroll 
   list.style.backgroundColor = 'rgb(200, 40, 40)'
   await flush()
   expect(writes).toHaveLength(2)
-  expect(html.style.getPropertyValue('--satin-status-band')).toBe(document.body.style.backgroundColor)
+  expect(html.style.getPropertyValue('--satin-status-band')).toBe(
+    document.body.style.backgroundColor,
+  )
   for (const consumer of [root, cap, seam]) expect(consumer.style.backgroundColor).toBe('')
 })
 
@@ -462,4 +464,31 @@ it('paints an ordinary change on the next frame even while an edge-only repaint 
   await flush()
   expect(document.body.style.backgroundColor).toBe(start)
   expect(frames.size).toBe(0)
+})
+
+it('drops queued and subsequent hidden paints and refreshes once on return', async () => {
+  const root = setup()
+  root.style.setProperty('--satin-background', 'rgb(10, 20, 30)')
+  restore = installStatusBand(root)
+  let hidden = false
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  try {
+    window.dispatchEvent(new Event('resize'))
+    expect(frames.size).toBe(1)
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect.soft(frames.size).toBe(0)
+    root.style.setProperty('--satin-background', 'rgb(20, 30, 40)')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect.soft(frames.size).toBe(0)
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(document.documentElement.style.getPropertyValue('--satin-status-band')).toBe(
+      'rgb(20 30 40)',
+    )
+    expect(frames.size).toBe(0)
+  } finally {
+    visibility.mockRestore()
+  }
 })

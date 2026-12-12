@@ -13,6 +13,7 @@ import {
   budgetedWindow,
   keptTiles,
   stampCapture,
+  stampHolds,
   damagedRows,
   damagedTiles,
   PROVISIONAL,
@@ -211,6 +212,81 @@ function assertCaptureHeight(
         `axis=${host.getAttribute('data-satin-scroll-axis')}. ` +
         'A long list requires a bounded scrollport and capture window.',
     )
+}
+
+/**
+ * A presentation changes the layer stack, but a scrolling plane underneath it
+ * often still holds the exact window. Reuse the installed signature as well as
+ * its pixels, without rebuilding fingerprints, signatures or a tile plan.
+ * Always read the current clip, origin and scroll anchors. Banded demand,
+ * damaged tiles and new coverage go through normal measurement.
+ */
+export function presentationPlane(
+  id: string,
+  host: HTMLElement,
+  frame: PlaneCaptureFrame,
+  installed: PlaneEntry,
+  hint: PlaneWindowHint,
+): Plane | undefined {
+  const { tiles, window } = installed
+  if (
+    !tiles ||
+    !window ||
+    tiles !== hint.tiles ||
+    installed.host !== host ||
+    hint.damaged ||
+    hint.remeasure ||
+    hint.unavailable?.size ||
+    frame.resolution !== installed.resolution ||
+    frame.appearance !== installed.appearance ||
+    (globalThis as { __SATIN_MIRROR_AUDIT__?: unknown }).__SATIN_MIRROR_AUDIT__ ||
+    tiles.fingerprints.some(print => print.startsWith(PROVISIONAL)) ||
+    !stampHolds(tiles.stamp)
+  )
+    return
+  const travel = presentationTravel(host)
+  const rect = atRest(host.getBoundingClientRect(), travel)
+  const next = boundedCaptureRange(
+    host,
+    {
+      left: rect.x,
+      top: rect.y,
+      right: rect.x + rect.width,
+      bottom: rect.y + rect.height,
+      width: rect.width,
+      height: rect.height,
+    },
+    frame.resolution,
+    hint,
+  ).window
+  if (!next || next.top !== window.top || next.bottom !== window.bottom) return
+  const clip = backdropClip(host, travel)
+  if (!clip) return
+  const fill = effectiveBackground(host, frame.page)
+  const width =
+    Math.max(1, Math.ceil(roundToSixtyFourth(rect.width) * frame.resolution)) / frame.resolution
+  if (width !== installed.width || tiles.key !== tilesKey(width, frame, fill, hint)) return
+  const measured = unmeasuredSource(host)
+  const contentHeight = Math.max(roundToSixtyFourth(rect.height), measured.layout.contentHeight)
+  return {
+    id,
+    host,
+    clip,
+    fill,
+    contentHeight,
+    window: next,
+    width: installed.width,
+    height: installed.height,
+    signature: installed.signature,
+    origin: { x: rect.x, y: rect.y + next.top },
+    measured: {
+      ...measured,
+      top: -next.top,
+      left: 0,
+      layout: { ...measured.layout, contentHeight: next.bottom },
+    },
+    tiles: { ...tiles, kept: tiles.rows.map((_, i) => tiles.first + i), measured: false },
+  }
 }
 
 /** Measure one backdrop host as a plane (undefined when it is clipped out of the screen). A hidden

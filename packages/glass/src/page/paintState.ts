@@ -56,6 +56,9 @@ const paintProperties = [
   'text-shadow',
   'text-transform',
   'transform',
+  'translate',
+  'rotate',
+  'scale',
   'visibility',
   'writing-mode',
   'z-index',
@@ -68,6 +71,7 @@ const paintProperties = [
 
 /** Glass is excluded from capture, but its layout and selectors can change ordinary paint. */
 type PaintState = {
+  animatedLeaves: Set<Element>
   elements: Element[]
   values: string[]
   styles: string[][]
@@ -165,6 +169,7 @@ export function pagePaintState(scope: HTMLElement, previous?: PaintState): Paint
         /^(absolute|fixed)$/.test(view.getComputedStyle(element).position)),
     )
   const lines: string[] = []
+  const animatedLeaves = new Set<Element>()
   const elements: Element[] = []
   const styles: string[][] = []
   const values: string[] = []
@@ -174,6 +179,7 @@ export function pagePaintState(scope: HTMLElement, previous?: PaintState): Paint
     const rect = element.getBoundingClientRect()
     const index = elements.length - 1
     const animated = element.getAnimations().some(animation => animation.playState !== 'idle')
+    if (animated && !element.childNodes.length && !element.shadowRoot) animatedLeaves.add(element)
     const cached =
       !animated && previous?.elements[index] === element ? previous.styles[index] : undefined
     const style = cached ? undefined : view.getComputedStyle(element)
@@ -223,12 +229,13 @@ export function pagePaintState(scope: HTMLElement, previous?: PaintState): Paint
   for (let ancestor = scope.parentElement; ancestor; ancestor = ancestor.parentElement)
     visit(ancestor, false)
   visit(scope, true)
-  return { elements, values, styles, structural, lines, lineCacheSafe, rules, container: opaqueRules || /@container/i.test(rules) }
+  return { animatedLeaves, elements, values, styles, structural, lines, lineCacheSafe, rules, container: opaqueRules || /@container/i.test(rules) }
 }
 
 export function samePagePaint(
   previous: ReturnType<typeof pagePaintState> | undefined,
   current: ReturnType<typeof pagePaintState>,
+  distant?: ReadonlySet<Element>,
 ) {
   return (
     previous !== undefined &&
@@ -236,8 +243,9 @@ export function samePagePaint(
     previous.elements.length === current.elements.length &&
     current.elements.every(
       (element, index) =>
-        element === previous.elements[index] && current.values[index] === previous.values[index] &&
-        current.lines[index] === previous.lines[index],
+        element === previous.elements[index] &&
+        ((current.values[index] === previous.values[index] && current.lines[index] === previous.lines[index]) ||
+          (distant?.has(element) && previous.animatedLeaves.has(element) && current.animatedLeaves.has(element))),
     )
   )
 }

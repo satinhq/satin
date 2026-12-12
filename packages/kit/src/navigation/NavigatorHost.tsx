@@ -432,6 +432,11 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   // Back chrome takes a tap during any automatic push, as native does from the moment it shows
   // (split detail columns included). Only compact stacks let a new contact take the push over.
   const automaticPushActive = !split && automaticPushInFlight
+  const chromeMotion = transitionActive
+    ? automaticPushInFlight
+      ? 'push'
+      : 'transition'
+    : undefined
 
   // An idle private source owns no content movement, even when a back target exists.
   // A live contact may move it before recognition; content scrollers retain their own offsets.
@@ -765,13 +770,6 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     ...style,
     ...(!split && nativeNavigation ? stackScrubHostStyle : {}),
     ...sidebarCssTokens,
-    '--satin-row-swipe-touch-action': rowSwipeTouchAction(
-      nativeNavigation,
-      tabActive && horizontal === appliedHorizontal && state.entries.length > (split ? 2 : 1),
-      directionalRowPanning,
-    ),
-    '--satin-row-compositor-touch-action':
-      state.entries.length > (split ? 2 : 1) ? 'pan-y' : 'auto',
     '--satin-sidebar-width': `${sidebarWidth}px`,
     '--satin-sidebar-tabs-height': `${split && !registerSheetChrome && tabs.height ? sidebarTokens.tabReserve : 0}px`,
     '--satin-navigation-tabs-height': `${!registerSheetChrome && tabs.height ? sidebarTokens.tabReserve : 0}px`,
@@ -786,16 +784,21 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
       throw new Error(`Satin screen "${entry.screenId}" disappeared from its registry.`)
     }
 
+    // Row sources belong to this pane. A sibling entering or leaving must not
+    // change inherited styles throughout a retained list.
+    const pushed = index > (split ? 1 : 0)
     const Screen = definition.component
     return (
       <ScreenContainer
         style={
-          split && index === 0
-            ? ({
-                '--satin-row-swipe-touch-action': 'pan-y',
-                '--satin-row-compositor-touch-action': 'auto',
-              } as CSSProperties)
-            : undefined
+          {
+            '--satin-row-swipe-touch-action': rowSwipeTouchAction(
+              nativeNavigation,
+              tabActive && horizontal === appliedHorizontal && pushed,
+              directionalRowPanning,
+            ),
+            '--satin-row-compositor-touch-action': pushed ? 'pan-y' : 'auto',
+          } as CSSProperties
         }
         contentFirst={horizontal === 'regular' && index > (split ? 1 : 0)}
         key={entry.key}
@@ -812,7 +815,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
           )
         }
         data-satin-pane={split ? (index === 0 ? 'sidebar' : 'detail') : 'stack'}
-        data-satin-row-compositor-disabled={index > (split ? 1 : 0) ? 'true' : 'false'}
+        data-satin-row-compositor-disabled={pushed ? 'true' : 'false'}
         isCovered={split && index === 0 ? false : isEntryCovered(state.entries, index)}
         prepareMotion={compositedScreens.has(index)}
         renderSuspended={!split && !paintedScreens.has(index)}
@@ -893,6 +896,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
               </ReachabilityRoute>
               {split && (
                 <NavigationChrome
+                  motion={chromeMotion}
                   navigator={navigator as NavigatorStore}
                   entries={state.entries.slice(0, 1)}
                   pane="sidebar"
@@ -904,6 +908,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
                 <div data-satin-split-placeholder="true">Select an item</div>
               )}
               <NavigationChrome
+                motion={chromeMotion}
                 trailing={trailing}
                 entries={paneEntries}
                 pane={split ? 'detail' : 'stack'}

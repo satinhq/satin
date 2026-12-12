@@ -603,7 +603,7 @@ export function bindMenuGestures(options: Options) {
     element.addEventListener('touchstart', touchStart, { passive: false })
     element.addEventListener('contextmenu', contextMenu)
   }
-  document.addEventListener('pointermove', move)
+  document.addEventListener('pointermove', move, { passive: true })
   document.addEventListener('pointerup', up)
   document.addEventListener('pointercancel', cancel)
   document.addEventListener('visibilitychange', visibility)

@@ -13,6 +13,10 @@ export type GlassInteraction = Readonly<{
   phase: 'rest' | 'pressed' | 'dragging' | 'releasing'
   /** performance.timeOrigin + performance.now(), shared by document and worker. */
   epoch: number
+  /** A segmented control resolves the release once, against its committed page selection. */
+  selectionRelease?: number
+  /** Current controlled value on a new grab or after a declined release. */
+  selectionCommitted?: number
   /** Region-local CSS pixels; input samples do not resize foreground glyphs. */
   contact?: Readonly<{ x: number; y: number }>
 }>

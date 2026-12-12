@@ -7,9 +7,13 @@ import { refreshHeight, refreshRelease, refreshReleaseOffset } from './refreshMo
 import { useRefreshAction } from './refreshable.ts'
 import { animateElement, timelineStart } from '../motion/animate.ts'
 
-// Native iPad sweep: 268 pt did not arm, 276 pt did.
-// Midpoint candidate; exact threshold and iPhone gesture parity remain pending.
-const pullThreshold = 272
+// Finger travel past the top at which a native iPhone list arms its refresh
+// (iPhone 16e, iOS 27.2, eased 700 ms pull: 280 pt did not arm, 300 pt did).
+// Measured in finger travel because the rubber band differs: the same 300 pt
+// pull overscrolls a native list 168 pt and this surface 131 pt, so a native
+// overscroll figure cannot be reached here. Native arms during the pull, so a
+// pull that reached this point still refreshes if the finger eases back.
+const pullThreshold = 290
 
 /** An additive control inside the existing native WebKit scroll surface. */
 export function RefreshControl({
@@ -37,13 +41,27 @@ export function RefreshControl({
     let touching = false
     let eligible = false
     let distance = 0
+    let origin = 0
+    let armed = false
     const paint = () => {
+      const previous = Math.min(distance, refreshHeight)
       distance = Math.max(0, -element.scrollTop)
-      indicator.style.opacity = String(Math.min(1, distance / refreshHeight))
-      indicator.style.transform = `scale(${Math.min(1, distance / refreshHeight)})`
+      // A new pull owns the spinner. The previous release must neither keep
+      // it inside the first row nor hide it when its completion runs.
+      if (distance > 0 && release.current) {
+        release.current.cancel()
+        release.current = null
+      }
+      // Keep tracking the full pull for release, even when its presentation is saturated.
+      const shown = Math.min(distance, refreshHeight)
+      if (shown === previous) return
+      indicator.style.opacity = String(shown / refreshHeight)
+      indicator.style.transform = `scale(${shown / refreshHeight})`
     }
     const reset = () => {
       distance = 0
+      armed = false
+      indicator.style.top = '-45px'
       indicator.style.opacity = '0'
       indicator.style.transform = 'scale(0)'
     }
@@ -51,12 +69,19 @@ export function RefreshControl({
       reset()
       touching = event.touches.length === 1
       eligible = touching && element.scrollTop <= 0
+      origin = event.touches[0]?.clientY ?? 0
+    }
+    const move = (event: TouchEvent) => {
+      if (!touching || !eligible || armed || event.touches.length !== 1) return
+      // The pull starts at the top, so travel below the first contact is travel
+      // past the top; it only arms while the content is actually pulled down.
+      if (event.touches[0]!.clientY - origin >= pullThreshold && element.scrollTop < 0) armed = true
     }
     const scroll = () => {
       if (touching && eligible) paint()
     }
     const end = () => {
-      if (touching && eligible && distance >= pullThreshold) run()
+      if (touching && eligible && armed) run()
       else reset()
       touching = false
       eligible = false
@@ -67,11 +92,13 @@ export function RefreshControl({
       eligible = false
     }
     element.addEventListener('touchstart', start, { passive: true })
+    element.addEventListener('touchmove', move, { passive: true })
     element.addEventListener('scroll', scroll, { passive: true })
     element.addEventListener('touchend', end, { passive: true })
     element.addEventListener('touchcancel', cancel, { passive: true })
     return () => {
       element.removeEventListener('touchstart', start)
+      element.removeEventListener('touchmove', move)
       element.removeEventListener('scroll', scroll)
       element.removeEventListener('touchend', end)
       element.removeEventListener('touchcancel', cancel)

@@ -4,7 +4,30 @@ import { armRowSourceNearViewport } from './rowSourceArming.ts'
 
 let report: (entries: { target: Element; isIntersecting: boolean }[]) => void
 
+const sizes = new Map<Element, () => void>()
 beforeEach(() => {
+  sizes.clear()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      notify: ResizeObserverCallback
+      constructor(notify: ResizeObserverCallback) {
+        this.notify = notify
+      }
+      observe(element: Element) {
+        this.report = () =>
+          this.notify(
+            [{ target: element } as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          )
+        sizes.set(element, this.report)
+      }
+      disconnect() {
+        for (const [target, callback] of sizes) if (callback === this.report) sizes.delete(target)
+      }
+      report?: () => void
+    },
+  )
   vi.useFakeTimers()
   vi.stubGlobal(
     'IntersectionObserver',
@@ -79,7 +102,7 @@ it('settles a fling by writing only the rows it brought near or took away', () =
   stop()
 })
 
-it('settles a row that was being swiped at rest once its swipe ends', () => {
+it('settles a row that was being swiped at rest once its swipe ends', async () => {
   const { rows, stop } = list(20)
   near(rows, 0, 19)
   vi.advanceTimersByTime(200)
@@ -89,7 +112,9 @@ it('settles a row that was being swiped at rest once its swipe ends', () => {
   // The swiped row keeps its live source while the others go dormant.
   expect(rows[2]!.dataset.satinRowSource).toBe('dormant')
   expect(rows[3]!.dataset.satinRowSource).toBeUndefined()
+  expect.soft(vi.getTimerCount()).toBe(0)
   delete rows[3]!.dataset.satinSwipeActive
+  await Promise.resolve()
   vi.advanceTimersByTime(1000)
   expect(rows[3]!.dataset.satinRowSource).toBe('dormant')
   stop()
@@ -145,7 +170,11 @@ it('reads all rearming widths before parking and retries if clientWidth is tempo
   near(rows, 0, 5)
   vi.advanceTimersByTime(200)
   expect(rows[0]!.dataset.satinRowSource).toBe('dormant')
+  operations.length = 0
+  vi.advanceTimersByTime(10000)
+  expect.soft(operations.length).toBe(0)
   width = 390
+  for (const scrub of scrubs) sizes.get(scrub)?.()
   vi.advanceTimersByTime(450)
   expect(rows[0]!.dataset.satinRowSource).toBeUndefined()
   expect(scrubs[0]!.scrollLeft).toBe(780)
@@ -164,7 +193,11 @@ describe('at mount', () => {
       const row = document.createElement('div')
       const scrub = document.createElement('div')
       scrub.dataset.satinRowScrub = 'true'
-      Object.defineProperty(scrub, 'clientWidth', { value: width, configurable: true, writable: true })
+      Object.defineProperty(scrub, 'clientWidth', {
+        value: width,
+        configurable: true,
+        writable: true,
+      })
       row.append(scrub)
       scroller.append(row)
       row.getBoundingClientRect = () => new DOMRect(0, index * 44, 360, 44)
@@ -248,6 +281,7 @@ describe('at mount', () => {
     expect(scrubs.map(scrub => scrub.scrollLeft)).toEqual([720, 320, 0])
     expect(rows[2].dataset.satinRowSource).toBe('dormant')
     Object.defineProperty(scrubs[2], 'clientWidth', { value: 240 })
+    for (const notify of [...sizes.values()]) notify()
     vi.advanceTimersByTime(400)
     expect(scrubs[2].scrollLeft).toBe(480)
     stop()
@@ -258,9 +292,37 @@ describe('at mount', () => {
     await Promise.resolve()
     expect(rows.every(row => row.dataset.satinRowSource === 'dormant')).toBe(true)
     for (const row of rows) (scrubOf(row) as { clientWidth: number }).clientWidth = 360
+    for (const notify of [...sizes.values()]) notify()
     vi.advanceTimersByTime(400)
     expect(rows.every(row => row.dataset.satinRowSource === undefined)).toBe(true)
     expect(rows.every(row => scrubOf(row).scrollLeft === 720)).toBe(true)
     stop()
   })
+})
+
+it('defers pending rows while hidden and ignores stale reports after teardown', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const { rows, stop } = list(1)
+  const scrub = document.createElement('div')
+  scrub.dataset.satinRowScrub = 'true'
+  rows[0]!.append(scrub)
+  try {
+    near(rows, 0, 0)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(10000)
+    expect(sizes.size).toBe(0)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(1)
+    const stale = sizes.get(scrub)!
+    expect(stale).toBeTypeOf('function')
+    stop()
+    expect(sizes.size).toBe(0)
+    Object.defineProperty(scrub, 'clientWidth', { value: 320 })
+    stale()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    hidden.mockRestore()
+  }
 })

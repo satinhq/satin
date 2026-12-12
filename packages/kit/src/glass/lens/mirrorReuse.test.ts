@@ -209,3 +209,12 @@ it('the audit measures every reuse again and reports a stale one', () => {
   expect(audit.reuses).toBe(2)
   expect(audit.mismatches).toHaveLength(1)
 })
+
+it('remeasures a pending image that fails without a DOM mutation', () => {
+  const { host, read } = sheet()
+  read()
+  expect(read().reused).toBe(true)
+  host.querySelector('img')!.dispatchEvent(new Event('error'))
+  expect(read().reused).toBe(false)
+  expect(read().reused).toBe(true)
+})

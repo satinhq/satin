@@ -97,3 +97,43 @@ it('yields a moving hold to drag, resets gesture state on native cancellation, a
     vi.useRealTimers()
   }
 })
+
+it('owns window movement only between contact and cancellation', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const add = vi.spyOn(window, 'addEventListener')
+  const remove = vi.spyOn(window, 'removeEventListener')
+  const liveMoves = () =>
+    add.mock.calls.filter(([type]) => type === 'pointermove').length -
+    remove.mock.calls.filter(([type]) => type === 'pointermove').length
+  try {
+    act(() =>
+      root.render(
+        <GestureView gesture={DragGesture({ axis: 'horizontal', onChanged: vi.fn() })}>
+          <span />
+        </GestureView>,
+      ),
+    )
+    expect.soft(liveMoves()).toBe(0)
+    host
+      .querySelector('span')!
+      .dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerId: 1,
+          isPrimary: true,
+          button: 0,
+        }),
+      )
+    expect(liveMoves()).toBe(1)
+    window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))
+    expect(liveMoves()).toBe(0)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

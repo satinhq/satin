@@ -143,6 +143,7 @@ vi.mock('../../../../glass/dist/webgpu/regionScene.js', () => ({
 }))
 vi.mock('../../../../glass/dist/webgpu/raster.js', () => ({
   WebGPURaster: class {
+    async init() {}
     navigationRoutes = 2
     spec = {}
     appearance: string | undefined
@@ -300,6 +301,32 @@ it('prewarms all launch pipelines on first source install even without any canon
   expect(state.prewarmCalls).toEqual([undefined])
   expect(state.edgePrewarmCalls).toEqual([undefined])
   expect(state.realizedOps.map(op => op.label)).toEqual(['kernel-ok', 'edge-ok'])
+})
+
+it('keeps the launch budget alive during the initial raster compile only', async () => {
+  vi.useFakeTimers()
+  const { setGlassTimingSink } = await import('../../../../glass/dist/webgpu/profile.js')
+  const stages: string[] = []
+  setGlassTimingSink(event => stages.push(event.stage))
+  try {
+    let finish!: () => void
+    state.compilation = new Promise<void>(resolve => { finish = resolve })
+    const request = enqueue({ type: 'init', canvas: {}, resolution: 1, appearance: 'light' })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reply(request)).toBeUndefined()
+    const pulses = () => stages.filter(stage => stage === 'prewarm-pipeline-pending').length
+    expect(pulses()).toBeGreaterThanOrEqual(5)
+    finish()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(reply(request)?.value).toMatchObject({ ready: true })
+    const count = pulses()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(pulses()).toBe(count)
+  } finally {
+    setGlassTimingSink(undefined)
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  }
 })
 
 it('emits pending-compile heartbeats while compiling, stops before realize, and caps wedged compiles at 6 s (REVIEW-5 M1, REVIEW-6 SF1)', async () => {

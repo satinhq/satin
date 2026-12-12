@@ -19,8 +19,6 @@
 
 /** The list counts as scrolling until this long after its last scroll event. */
 const SCROLL_IDLE_MS = 150
-/** How soon rows left pending by a swipe in progress are looked at again. */
-const BUSY_RETRY_MS = 250
 /** Rows within this margin of the list's visible part keep a live source. */
 const NEAR_MARGIN = '50% 0px'
 /** NEAR_MARGIN as a fraction of the list's height, for the decision at mount. */
@@ -39,6 +37,7 @@ type ListArming = {
    * away, never with the length of the list.
    */
   changed: Set<Element>
+  waiting: Map<Element, MutationObserver | ResizeObserver>
   lastScrollAt: number
   timer: ReturnType<typeof setTimeout> | undefined
   stopScroll: () => void
@@ -53,7 +52,7 @@ function rowBusy(row: HTMLElement) {
 type ArmedRow = { row: HTMLElement; list: ListArming; scrub: HTMLElement }
 
 /** Read every width before writing any offset. A single list can contain different widths. */
-function parkArmed(armed: ArmedRow[], onUnsized?: (list: ListArming) => void) {
+function parkArmed(armed: ArmedRow[]) {
   const widths = armed.map(({ scrub }) => scrub.clientWidth)
   armed.forEach(({ row, list, scrub }, index) => {
     const width = widths[index]!
@@ -64,9 +63,21 @@ function parkArmed(armed: ArmedRow[], onUnsized?: (list: ListArming) => void) {
     // Not sized yet: dormant and pending, as applyArming leaves it, so it rests once it has a
     // width (near stays true for that pass).
     row.dataset.satinRowSource = 'dormant'
-    list.changed.add(row)
-    onUnsized?.(list)
+    const resize = new ResizeObserver(() => {
+      if (scrub.clientWidth > 0) wake(list, row, resize)
+    })
+    list.waiting.set(row, resize)
+    resize.observe(scrub)
   })
+}
+
+// Only blocked rows need a subscription. A fresh intersection supersedes it.
+function wake(list: ListArming, row: Element, observer: MutationObserver | ResizeObserver) {
+  if (list.waiting.get(row) !== observer) return
+  observer.disconnect()
+  list.waiting.delete(row)
+  list.changed.add(row)
+  scheduleArming(list)
 }
 
 function applyArming(list: ListArming) {
@@ -76,9 +87,20 @@ function applyArming(list: ListArming) {
   // reading layout so the browser flushes style/layout at most once instead of once per row.
   for (const row of list.changed) {
     const element = row as HTMLElement
-    // A busy row keeps its source and stays pending (looked at again below).
-    if (rowBusy(element)) continue
     list.changed.delete(row)
+    list.waiting.get(row)?.disconnect()
+    list.waiting.delete(row)
+    if (rowBusy(element)) {
+      const motion = new MutationObserver(() => {
+        if (!rowBusy(element)) wake(list, row, motion)
+      })
+      list.waiting.set(row, motion)
+      motion.observe(row, {
+        attributes: true,
+        attributeFilter: ['data-satin-swipe-active', 'data-satin-row-swipe-moving'],
+      })
+      continue
+    }
     const near = list.near.get(row)
     if (near === undefined) continue
     if (near) {
@@ -92,16 +114,10 @@ function applyArming(list: ListArming) {
       element.dataset.satinRowSource = 'dormant'
   }
   parkArmed(rearmed)
-  // Rows left pending are being swiped or waiting on layout; look again shortly.
-  if (list.changed.size)
-    list.timer = setTimeout(() => {
-      list.timer = undefined
-      scheduleArming(list)
-    }, BUSY_RETRY_MS)
 }
 
 function scheduleArming(list: ListArming) {
-  if (list.timer !== undefined) return
+  if (list.timer !== undefined || document.hidden) return
   const wait = Math.max(0, list.lastScrollAt + SCROLL_IDLE_MS - performance.now())
   list.timer = setTimeout(() => {
     list.timer = undefined
@@ -118,18 +134,30 @@ function listFor(scroller: HTMLElement | null) {
   const scrolled = () => {
     list!.lastScrollAt = performance.now()
   }
+  const visibility = () => {
+    if (document.hidden) {
+      clearTimeout(list!.timer)
+      list!.timer = undefined
+    } else if (list!.changed.size) scheduleArming(list!)
+  }
+  document.addEventListener('visibilitychange', visibility)
   target.addEventListener('scroll', scrolled, { passive: true })
   list = {
     root: scroller,
     rows: new Set(),
     near: new Map(),
     changed: new Set(),
+    waiting: new Map(),
     lastScrollAt: -Infinity,
     timer: undefined,
-    stopScroll: () => target.removeEventListener('scroll', scrolled),
+    stopScroll: () => {
+      target.removeEventListener('scroll', scrolled)
+      document.removeEventListener('visibilitychange', visibility)
+    },
     observer: new IntersectionObserver(
       entries => {
         for (const entry of entries) {
+          if (!list!.rows.has(entry.target)) continue
           if (list!.near.get(entry.target) === entry.isIntersecting) continue
           list!.near.set(entry.target, entry.isIntersecting)
           list!.changed.add(entry.target)
@@ -172,14 +200,21 @@ function decideMounted() {
       bounds.set(
         list,
         box.height > 0 && box.width > 0
-          ? { top: box.top - box.height * NEAR_FRACTION, bottom: box.bottom + box.height * NEAR_FRACTION }
+          ? {
+              top: box.top - box.height * NEAR_FRACTION,
+              bottom: box.bottom + box.height * NEAR_FRACTION,
+            }
           : null,
       )
     }
     const visible = bounds.get(list)
     if (!visible) continue
     const box = row.getBoundingClientRect()
-    decided.push({ row, list, near: box.bottom >= visible.top && box.top <= visible.bottom && box.height > 0 })
+    decided.push({
+      row,
+      list,
+      near: box.bottom >= visible.top && box.top <= visible.bottom && box.height > 0,
+    })
   }
   // Step 2 (writes): arm the near rows; the observer's first report then agrees with them.
   const armed: ArmedRow[] = []
@@ -193,7 +228,7 @@ function decideMounted() {
   }
   // Step 3 (reads, then writes): an armed source rests two panes in, so either edge can swipe.
   // Each source's own width: rows of different lists (a sidebar and its content) differ.
-  parkArmed(armed, scheduleArming)
+  parkArmed(armed)
 }
 
 /**
@@ -216,6 +251,8 @@ export function armRowSourceNearViewport(row: HTMLElement) {
   list.observer.observe(row)
   return () => {
     mounted.delete(row)
+    list.waiting.get(row)?.disconnect()
+    list.waiting.delete(row)
     list.observer.unobserve(row)
     list.near.delete(row)
     list.changed.delete(row)

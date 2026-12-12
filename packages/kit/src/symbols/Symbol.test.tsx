@@ -262,6 +262,7 @@ it('updates inherited weight after an ancestor change but ignores transform-only
       parent.style.setProperty('--satin-keyboard-offset-top', '-200px')
       parent.setAttribute('data-satin-scroll-edge-visible', 'true')
       parent.setAttribute('data-satin-section-header-pinned', 'true')
+      parent.setAttribute('data-satin-row-moving', 'true')
       parent.setAttribute('data-satin-glass-presented', 'true')
       const opacityEnd = new Event('transitionend', { bubbles: true })
       Object.defineProperty(opacityEnd, 'propertyName', { value: 'opacity' })

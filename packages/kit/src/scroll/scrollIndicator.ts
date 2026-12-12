@@ -50,8 +50,7 @@ function barInset(frame: HTMLElement) {
 }
 
 /** The bottom content inset the indicator respects: the inset chain without a bottom toolbar. */
-function indicatorBottomInset(scroller: HTMLElement) {
-  const style = getComputedStyle(scroller)
+function indicatorBottomInset(style: CSSStyleDeclaration) {
   const padding = parseFloat(style.paddingBottom) || 0
   const bottomBar = parseFloat(style.getPropertyValue('--satin-bottom-bar-inset')) || 0
   const safeBottom = parseFloat(style.getPropertyValue('--satin-inset-bottom')) || 0
@@ -168,7 +167,7 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
         bottom + Math.max(TRACK_INSET_PX, padding - bottomBar + TRACK_INSET_PX),
         (frameBox.bottom - surfaceBox.bottom + bottomRadius) / scale,
       )
-    } else bottom += indicatorBottomInset(scroller)
+    } else bottom += indicatorBottomInset(scrollerStyle)
     track.style.top = `${top}px`
     track.style.bottom = `${bottom}px`
     trackLength = Math.max(0, frameHeight - top - bottom)
@@ -268,8 +267,11 @@ export function installScrollIndicator(scroller: HTMLElement, parts: ScrollIndic
   resize.observe(frame)
   resize.observe(scroller)
   for (const child of scroller.children) resize.observe(child)
-  const children = new MutationObserver(() => {
-    for (const child of scroller.children) resize.observe(child)
+  const children = new MutationObserver(records => {
+    for (const record of records) {
+      for (const child of record.removedNodes) if (child instanceof Element) resize.unobserve(child)
+      for (const child of record.addedNodes) if (child instanceof Element) resize.observe(child)
+    }
     scheduleMeasure()
   })
   children.observe(scroller, { childList: true })

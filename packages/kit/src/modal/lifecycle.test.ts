@@ -200,3 +200,23 @@ it('retains the anchor scroll surface for a body-portaled context dialog', () =>
   scroller.dispatchEvent(new Event('scroll'))
   expect(scroller.scrollTop).toBe(200)
 })
+
+it('keeps a replacement editor focused and returns to the original opener after both close', () => {
+  const opener = document.createElement('button')
+  document.body.append(opener)
+  opener.focus()
+  const first = dialog()
+  const second = dialog()
+  const editor = document.createElement('input')
+  second.append(editor)
+  const closeFirst = open(first)
+  first.querySelector('button')!.focus()
+  const closeSecond = open(second)
+  editor.focus()
+
+  closeFirst()
+  expect(document.activeElement).toBe(editor)
+  first.remove()
+  closeSecond()
+  expect(document.activeElement).toBe(opener)
+})

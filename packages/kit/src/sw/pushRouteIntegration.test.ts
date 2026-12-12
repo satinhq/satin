@@ -15,6 +15,8 @@ afterEach(() => {
 })
 it.each([
   'warm',
+  'suspended',
+  'still-loading',
   'cold',
   'cold-shell',
   'legacy-rules',
@@ -29,6 +31,8 @@ it.each([
     vi.useFakeTimers()
     const warm = [
       'warm',
+      'suspended',
+      'still-loading',
       'legacy-rules',
       'presentation',
       'quota',
@@ -127,7 +131,11 @@ it.each([
     let disconnect: (() => void) | undefined
     if (warm) {
       sw.clients.matchAll.mockResolvedValue([client])
-      disconnect = connect()
+      if (mode !== 'still-loading') disconnect = connect()
+      if (mode === 'suspended') {
+        client.postMessage.mockImplementationOnce(() => {})
+        client.focus.mockRejectedValueOnce(new Error('not yet active'))
+      }
       await drain()
     }
     // Exercise the shipped sender, including its exported codec dependency.
@@ -163,6 +171,12 @@ it.each([
     const notification = structuredClone(sw.registration.showNotification.mock.calls[0]![1])
     expect(notification.data.url).toBe(routeURL)
     await sw.dispatch('notificationclick', { notification: { ...notification, close: vi.fn() } })
+    if (mode === 'suspended' || mode === 'still-loading') {
+      expect(nav.getState().entries).toHaveLength(1)
+      expect(sw.clients.openWindow).not.toHaveBeenCalled()
+      if (mode === 'suspended') listeners.get('focus')!()
+      else disconnect = connect()
+    }
     if (!warm) {
       expect(sw.clients.openWindow).toHaveBeenCalledWith(routeURL)
       location.href = mode === 'cold' ? routeURL : scope

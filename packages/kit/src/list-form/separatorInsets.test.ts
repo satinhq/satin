@@ -76,7 +76,7 @@ it('re-measures only the row whose label a change touched', async () => {
     item.querySelector<HTMLElement>('[data-satin-row-label]')!.getBoundingClientRect = () =>
       new DOMRect(40, 0, 100, 20)
   }
-  let resize!: (entries: { target: Element }[]) => void
+  let resize!: (entries: { target: Element; contentRect?: { width: number } }[]) => void
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -111,6 +111,18 @@ it('re-measures only the row whose label a change touched', async () => {
   reads.clear()
   resize([{ target: container }])
   expect([reads.get(first!), reads.get(second!), reads.get(third!)]).toEqual([1, 1, 1])
+  resize([{ target: container, contentRect: { width: 400 } }])
+  reads.clear()
+  const added = second!.cloneNode(true) as HTMLElement
+  container.prepend(added)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  resize([{ target: container, contentRect: { width: 400 } }])
+  expect(reads.size).toBe(0)
+  added.remove()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(reads.size).toBe(0)
+  resize([{ target: container, contentRect: { width: 360 } }])
+  expect(reads.size).toBe(3)
   stop()
 })
 

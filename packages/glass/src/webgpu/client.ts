@@ -72,6 +72,7 @@ export class WebGPUClient {
       })),
     }
   }
+  private startupDeadline?: VisibleDeadline
   private adapterDeadline?: VisibleDeadline
   private failed?: Error
   private startingTransport = false
@@ -306,12 +307,15 @@ export class WebGPUClient {
       window.addEventListener('pageshow', this.adapterVisibility)
       window.addEventListener('focus', this.adapterVisibility)
       if (webgpu) {
-        let timeout: ReturnType<typeof setTimeout> | undefined
         try {
           await Promise.race([
             this.request({ type: 'capability' }),
             new Promise((_, reject) => {
-              timeout = setTimeout(() => reject(Error('WebGPU startup exceeded 2.5 seconds')), 2500)
+              // The device owner deliberately waits for foreground before returning a device.
+              this.startupDeadline = new VisibleDeadline(2500, () =>
+                reject(Error('WebGPU startup exceeded 2.5 seconds of visible time')),
+              )
+              this.startupDeadline.start()
             }),
           ])
           this.backend = 'webgpu'
@@ -323,7 +327,8 @@ export class WebGPUClient {
           this.pending.clear()
           throw this.failed
         } finally {
-          clearTimeout(timeout)
+          this.startupDeadline?.cancel()
+          this.startupDeadline = undefined
         }
       }
       this.startingTransport = false
@@ -414,6 +419,7 @@ export class WebGPUClient {
   private adapterVisibility = (event: Event) => {
     if (this.failed) return
     const visible = event.type !== 'pagehide' && document.visibilityState === 'visible'
+    this.startupDeadline?.setVisible(visible)
     this.adapterDeadline?.setVisible(visible)
     void this.request({ type: 'adapter-visibility', visible }).catch(() => {
       // Transport failures already enter the terminal diagnostic channel.

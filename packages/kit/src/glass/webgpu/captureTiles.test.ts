@@ -273,6 +273,24 @@ describe('stamps: kept tiles skip measuring only while nothing they depend on ch
     expect(scrollDependentContent(host)).toBe(false)
   })
 
+  it('tracks sticky rules added to an existing sheet before the next capture', () => {
+    const host = list()
+    host.insertAdjacentHTML('afterbegin', '<header><span>Section</span></header>')
+    const style = document.createElement('style')
+    style.textContent = 'header { color: red }'
+    document.head.append(style)
+    try {
+      expect(scrollDependentContent(host)).toBe(false)
+      style.textContent = 'header { position: sticky; top: 0px }'
+      expect(getComputedStyle(host.querySelector('header')!).position).toBe('sticky')
+      const stamp = stampCapture(host)
+      host.scrollTop = 400
+      expect(stampHolds(stamp)).toBe(false)
+    } finally {
+      style.remove()
+    }
+  })
+
   it('fixed content inside the plane follows the scroll', () => {
     const host = list()
     host.insertAdjacentHTML(
