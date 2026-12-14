@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 
-/** Shared with pull-to-refresh. Its historical cycle remains pending a native motion fit. */
+/** ProgressView's spinner. Its historical cycle remains pending a native motion fit. */
 export function ActivityIndicatorSegments({ running }: { running: boolean }) {
   const first = useRef<SVGRectElement>(null)
   useLayoutEffect(() => {

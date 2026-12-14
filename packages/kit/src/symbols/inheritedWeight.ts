@@ -126,8 +126,17 @@ export function useInheritedSymbolWeight(
     const element = ref.current
     if (!element || explicit) return
     const update = () => setWeight(symbolWeightForFont(getComputedStyle(element).fontWeight))
-    update()
     subscriptions.set(element, update)
+    // Each row sets up its scroll source after its children mount. Reading a closed
+    // tray's glyph here would flush the preceding row's style changes once per row.
+    // Share the next font read with other hidden actions. Visible glyphs still
+    // resolve their weight synchronously before paint.
+    if (
+      element.closest('[data-satin-swipe-tray][inert]') &&
+      !element.closest('[data-satin-swipe-active="true"]')
+    )
+      schedule([element])
+    else update()
     if (!observer) {
       observer = new MutationObserver(onMutations)
       observer.observe(document.documentElement, {

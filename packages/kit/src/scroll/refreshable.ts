@@ -18,31 +18,38 @@ export function useRefreshAction(action: TaskAction | undefined, active: boolean
       current.current = null
     }
   }, [enabled])
-  const run = useCallback(() => {
-    if (!enabled || current.current || !actionRef.current) return
-    const controller = new AbortController()
-    current.current = controller
-    setRunning(true)
-    const commit: TaskCommit = update => {
-      if (controller.signal.aborted || current.current !== controller) return false
-      update()
+  /** Starts the action; false when it could not start. `onSettled` runs once it finishes, even when
+   * React batches its start and its end into one render and `running` never reads true. */
+  const run = useCallback(
+    (onSettled?: () => void) => {
+      if (!enabled || current.current || !actionRef.current) return false
+      const controller = new AbortController()
+      current.current = controller
+      setRunning(true)
+      const commit: TaskCommit = update => {
+        if (controller.signal.aborted || current.current !== controller) return false
+        update()
+        return true
+      }
+      const complete = (error?: { error: unknown }) => {
+        if (current.current !== controller || controller.signal.aborted) return
+        current.current = null
+        setRunning(false)
+        if (error) setFailure(error)
+        if (typeof onSettled === 'function') onSettled()
+      }
+      try {
+        void Promise.resolve(actionRef.current(controller.signal, commit)).then(
+          () => complete(),
+          error => complete({ error }),
+        )
+      } catch (error) {
+        complete({ error })
+      }
       return true
-    }
-    const complete = (error?: { error: unknown }) => {
-      if (current.current !== controller || controller.signal.aborted) return
-      current.current = null
-      setRunning(false)
-      if (error) setFailure(error)
-    }
-    try {
-      void Promise.resolve(actionRef.current(controller.signal, commit)).then(
-        () => complete(),
-        error => complete({ error }),
-      )
-    } catch (error) {
-      complete({ error })
-    }
-  }, [enabled])
+    },
+    [enabled],
+  )
   if (failure) throw failure.error
   return { running, run }
 }

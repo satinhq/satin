@@ -54,6 +54,7 @@ import {
 import type { ScreenRegistry } from './registry.ts'
 import {
   gestureOwnsTransition,
+  navigatorRestoredMounts,
   navigatorScrollRuntime,
   navigatorTransitionRuntime,
   type NavigatorStore,
@@ -81,6 +82,7 @@ import { createPointerPopHandlers } from './pointerPop.ts'
 import { DetailScrubSource, StackScrubSource, stackScrubHostStyle } from './ScrubSourceFrames.tsx'
 import {
   ScreenContainer,
+  committedNavigators,
   renderedScreenIndices,
   compositedScreenIndices,
 } from './ScreenContainer.tsx'
@@ -776,9 +778,22 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     '--satin-navigation-edge-shadow-width': `${NAVIGATION_EDGE_SHADOW_WIDTH_PX}px`,
   } as CSSProperties
 
+  useLayoutEffect(() => {
+    committedNavigators.add(navigator)
+  }, [navigator])
   const paintedScreens = renderedScreenIndices(state.entries)
   const compositedScreens = compositedScreenIndices(state.entries)
   const renderScreen = (entry: (typeof state.entries)[number], index: number) => {
+    // A restored path can contain many large lists. Keep the root, the back-swipe pair
+    // and all transition endpoints ready. Deeper entries keep their saved scroll and
+    // scene state until first needed. ScreenContainer consumes the key on commit, so
+    // covering a mounted screen never discards its live state.
+    if (
+      (!split || committedNavigators.has(navigator)) &&
+      !paintedScreens.has(index) &&
+      navigator[navigatorRestoredMounts].has(entry.key)
+    )
+      return null
     const definition = navigator.registry.resolve(entry.screenId)
     if (!definition) {
       throw new Error(`Satin screen "${entry.screenId}" disappeared from its registry.`)

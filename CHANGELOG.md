@@ -2,7 +2,27 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
-## 0.4.0
+## 0.5.0
+
+### Changed
+
+- Restoring a deep navigation stack is faster at compact widths, including narrow iPad windows. Satin builds the root, current screen and back-swipe destination at launch. It builds deeper screens when first needed, so their effects, data fetches and title and toolbar registration run then. Refs into those screens stay null until they mount. A screen first built as the active screen can present a sheet whose binding is already true.
+
+- **Pull to refresh now starts the refresh during the pull, as an iPhone list does.** The `refreshable` action of a `List` or `ScrollView` now runs the moment the finger has pulled far enough (about 290 points past the top on an iPhone 16e), while the finger is still down, instead of when it lifts. Each pull starts at most one refresh. If your refresh does something that assumed the finger had already lifted, such as moving the list, do it when the refresh finishes instead. The list settles into its refreshing gap when the finger lifts.
+
+- The pull-to-refresh indicator has been redrawn and its motion changed. It stays in one place above the large title while the list is pulled under it. Its eight spokes appear one at a time, clockwise from the top, as the pull grows, and are all drawn when the refresh starts. Shortly after, the indicator turns half a revolution, starting from rest and turning faster after a quicker pull, then spins clockwise one spoke every 125 ms, brightest at the head. The turn and the spinning keep going while the page is busy. The indicator disappears as soon as the refresh finishes, before the list closes the gap. Reduce Motion does not change any of this (an iPhone list does not change its pull to refresh with Reduce Motion on either).
+
+### Fixed
+
+- Swiping back to the root of a restored stack now shows the saved scroll position during the gesture.
+
+- In an editable list, tapping a row’s minus button now reveals Delete. Tap Delete to remove that row or drag the row back to close it.
+
+- Long lists with swipe-to-delete open faster. Farther down the list, Satin prepares Delete when you swipe sideways or reveal the action in edit mode. Tapping a row or scrolling vertically does not prepare the Delete tray.
+
+- When you lift your finger after pulling to refresh, the list now eases into the refreshing gap instead of jumping there in a single frame, with Reduce Motion on or off. With Reduce Motion on, the gap now also closes smoothly instead of at once.
+
+## 0.4.0 - 2026-12-13
 
 ### Changed
 

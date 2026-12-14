@@ -111,12 +111,21 @@ export type RowActionsController = { current?: { revealTrailing(): void } }
 
 function RowActionsEngine({
   children,
-  swipeActions,
+  swipeActions: suppliedActions,
+  editDelete,
   contextMenu,
   disabled = false,
   content = false,
+  deferTray = false,
   controller,
-}: RowActionsEngineProps) {
+}: RowActionsEngineProps & { deferTray?: boolean; editDelete?: ActionItem }) {
+  // Only the minus control can reveal Delete in edit mode. Dragging it shut
+  // and reversing direction must never turn into a full-swipe deletion.
+  const [editRevealed, setEditRevealed] = useState(false)
+  const swipeActions: SwipeActions | undefined =
+    editRevealed && editDelete
+      ? { edge: 'trailing', actions: [editDelete], allowsFullSwipe: false }
+      : suppliedActions
   const host = useRef<HTMLDivElement>(null),
     body = useRef<HTMLDivElement>(null)
   const scrollSource = useRef<HTMLDivElement>(null)
@@ -173,11 +182,11 @@ function RowActionsEngine({
     if (!open) finishLift()
   }, [open, finishLift])
   const live = useRef({ offset: 0, open: false }),
-    props = useRef({ swipeActions, drawnSwipeActions, contextMenu, disabled })
+    props = useRef({ swipeActions, drawnSwipeActions, contextMenu, disabled, editRevealed })
   useLayoutEffect(() => {
-    props.current = { swipeActions, drawnSwipeActions, contextMenu, disabled }
+    props.current = { swipeActions, drawnSwipeActions, contextMenu, disabled, editRevealed }
     live.current.open = open
-  }, [swipeActions, drawnSwipeActions, contextMenu, disabled, open])
+  }, [swipeActions, drawnSwipeActions, contextMenu, disabled, editRevealed, open])
   // Context-only rows have no swipe labels or scroll source to size. Reading
   // every message here interleaves layout flushes with the preceding row's
   // writes, and observing each bubble repeats that work as its text grows.
@@ -186,19 +195,36 @@ function RowActionsEngine({
   const hasSwipeActions =
     swipeEdge(drawnSwipeActions, 'leading').actions.length > 0 ||
     swipeEdge(drawnSwipeActions, 'trailing').actions.length > 0
+  // The absolute, hidden stock tray has no role in the resting row's size.
+  // Its accessible controls and real row content stay mounted. A contact may
+  // arrive immediately after a jump, before a resize or intersection callback.
+  const [trayRequested, setTrayRequested] = useState(!deferTray)
+  const drawTray = !deferTray || trayRequested
   const trayLayout = useRef<ReturnType<typeof trackSwipeTray>>(undefined)
   useLayoutEffect(() => {
     const element = host.current
     const content = body.current
-    if (!hasSwipeActions || !element || !content) return
+    if (!drawTray || !hasSwipeActions || !element || !content) return
     const tray = trackSwipeTray(element, content, () => props.current.drawnSwipeActions)
     trayLayout.current = tray
     return () => {
       tray.dispose()
       trayLayout.current = undefined
     }
-  }, [hasSwipeActions])
+  }, [drawTray, hasSwipeActions])
   useLayoutEffect(() => trayLayout.current?.sync())
+  const prepareTray = useCallback((editing = false) => {
+    const ready = trayLayout.current
+    if (!editing && (ready || !props.current.drawnSwipeActions)) return
+    // The action is about to be revealed. Its glyph must inherit the row's
+    // actual weight in this commit, before the opening motion can paint.
+    if (host.current) host.current.dataset.satinSwipeActive = 'true'
+    flushSync(() => {
+      if (editing) setEditRevealed(true)
+      setTrayRequested(true)
+    })
+    trayLayout.current?.measureNow()
+  }, [])
   const performing = useRef(false)
   // While a row moves (a swipe contact, then its settle) glass defers backdrop captures, as it
   // does while a list scrolls (glass/webgpu/production.ts). A capture reads the layout and pixels
@@ -228,6 +254,7 @@ function RowActionsEngine({
   const close = useCallback(() => {
     if (performing.current) return
     setPerformedEdge(undefined)
+    setEditRevealed(false)
     settleMoving()
     scrub.current?.cancel()
     scrub.current = undefined
@@ -405,6 +432,7 @@ function RowActionsEngine({
     [claim, close],
   )
   useLayoutEffect(() => {
+    if (editRevealed && !editDelete) close()
     if (!controller) return
     controller.current = {
       // The settled open pose a released swipe reaches, entered from rest.
@@ -412,8 +440,10 @@ function RowActionsEngine({
         const element = host.current
         const content = body.current
         if (!element || !content || performing.current) return
+        if (editDelete && !editRevealed) prepareTray(true)
         const edge = swipeEdge(props.current.drawnSwipeActions, 'trailing')
         if (!edge.actions.length) return
+        prepareTray()
         claim()
         const openWidth = swipeOpenWidth(edge.actions.length, swipeWidths(element).trailing)
         element.dataset.satinSwipeSide = 'trailing'
@@ -578,6 +608,35 @@ function RowActionsEngine({
       if (pointerId !== undefined) cancelPointerPressForOwnedGesture(pointerId, 'other')
       armPointerClickSuppression(performance.now())
     }
+    let pendingSwipe: { x: number; time: number; sourceOrigin: number | undefined } | undefined
+    const beginSwipe = (x: number, time: number, sourceOrigin: number | undefined) => {
+      contentFrame = body.current ? swipeContentTrack(body.current) : undefined
+      contact = createFullSwipeContact({
+        width: rowWidth,
+        configuration: props.current.drawnSwipeActions,
+        widths: swipeWidths(element),
+        inline: element.dataset.satinSwipeLabelLayout === 'inline',
+        caught: initial ? caughtTakeovers(element, initial) : undefined,
+        reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
+        now: performance.now(),
+        trackingResponse: swipeContactResponse,
+        presentedPosition: initial,
+        origin: initial === 0 ? { finger: x - rowLeft, offset: 0, time } : undefined,
+      })
+      scrub.current =
+        sourceOrigin !== undefined && scrollSource.current && body.current
+          ? createRowScrub(
+              element,
+              scrollSource.current,
+              body.current,
+              initial,
+              rowWidth,
+              props.current.drawnSwipeActions,
+              contact,
+              sourceOrigin,
+            )
+          : undefined
+    }
     const consume = (sample: NormalizedPointerSample, event?: Event) => {
       if (!arena) return
       if (props.current.disabled) {
@@ -608,13 +667,28 @@ function RowActionsEngine({
         session.recognizers.press.state === 'canceled'
       )
         cancelPress()
-      if (session.recognizers['interactive-pop'].state === 'recognized' && scrub.current) {
+      if (
+        session.recognizers['interactive-pop'].state === 'recognized' &&
+        (scrub.current || pendingSwipe?.sourceOrigin !== undefined)
+      ) {
+        // Back owns the contact even before a deferred action has built its
+        // scrub. Neither cancellation nor lift should reset this row's source.
         navigationOwns = true
-        scrub.current.cancel()
+        pendingSwipe = undefined
+        scrub.current?.cancel()
         scrub.current = undefined
         if (body.current) body.current.style.transform = `translate3d(${initial}px,0,0)`
       }
       const swipe = session.recognizers['row-swipe'].state === 'recognized'
+      if (swipe && pendingSwipe) {
+        const { x, time, sourceOrigin } = pendingSwipe
+        pendingSwipe = undefined
+        prepareTray()
+        beginSwipe(x, time, sourceOrigin)
+        // Until recognition the pan retains just its last two finger samples.
+        if (previous) contact?.track(previous.x - rowLeft, previous.time)
+        contact?.track(sample.x - rowLeft, sample.time, sample.phase === 'end')
+      }
       if (swipe) contact?.recognize()
       const hold = session.recognizers['context-hold'].state === 'recognized'
       if (
@@ -748,7 +822,7 @@ function RowActionsEngine({
                 { time: sample.time, kind: 'drag' },
               )
             settleMoving(settling)
-            if (anchoredClose) {
+            if (anchoredClose || (closes && props.current.editRevealed)) {
               if (settling) void settling.finished.then(close, () => {})
               else close()
             }
@@ -756,10 +830,12 @@ function RowActionsEngine({
         } else if (sample.phase === 'cancel' && !hold && !navigationOwns) close()
         else if (!hold && !owned) {
           // An unclaimed contact (a tap, a vertical pan) also hands the source back retired.
-          if (scrub.current) retireRowSource(scrollSource.current)
+          if (scrub.current || pendingSwipe?.sourceOrigin !== undefined)
+            retireRowSource(scrollSource.current)
           scrub.current?.cancel()
           scrub.current = undefined
         }
+        pendingSwipe = undefined
         session = undefined
         releaseScroll()
         arena = undefined
@@ -779,7 +855,6 @@ function RowActionsEngine({
       rowWidth = rect.width
       rowLeft = rect.left
       cancelFallbackFrame()
-      contentFrame = body.current ? swipeContentTrack(body.current) : undefined
       navigationOwns = false
       startedOnAction = !!target.closest('[data-satin-swipe-action]')
       const animations = body.current ? swipeGeometryAnimations(body.current) : []
@@ -812,18 +887,6 @@ function RowActionsEngine({
       // A new contact starts a new mapping: catching a settling row never inherits
       // the previous contact's anchor, only its presented pose and pill takeover.
       if (initial === 0) resetSwipeFace(element)
-      contact = createFullSwipeContact({
-        width: rowWidth,
-        configuration: props.current.drawnSwipeActions,
-        widths: swipeWidths(element),
-        inline: element.dataset.satinSwipeLabelLayout === 'inline',
-        caught: initial ? caughtTakeovers(element, initial) : undefined,
-        reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
-        now: performance.now(),
-        trackingResponse: swipeContactResponse,
-        presentedPosition: initial,
-        origin: initial === 0 ? { finger: x - rowLeft, offset: 0, time } : undefined,
-      })
       // A contact that touched down before the retired source re-armed cannot scroll
       // it; the touch path drives that contact while the clamp holds the source.
       const sourceLive =
@@ -833,18 +896,16 @@ function RowActionsEngine({
         !rowBlocksNativeBack(target) &&
         nativeScrubSourceLiveAt(scrollSource.current, time)
       if (sourceLive && scrollSource.current) releaseNativeScrubClamp(scrollSource.current)
-      scrub.current =
-        sourceLive && scrollSource.current && body.current
-          ? createRowScrub(
-              element,
-              scrollSource.current,
-              body.current,
-              initial,
-              rowWidth,
-              props.current.drawnSwipeActions,
-              contact,
-            )
-          : undefined
+      const sourceOrigin = sourceLive ? scrollSource.current?.scrollLeft : undefined
+      pendingSwipe = undefined
+      if (!trayLayout.current && props.current.drawnSwipeActions) {
+        // A tap or vertical scroll should not mount a tray or measure its labels.
+        // Keep the original finger and native scroll origins through arbitration.
+        pendingSwipe = { x, time, sourceOrigin }
+        contact = undefined
+        scrub.current = undefined
+        contentFrame = undefined
+      } else beginSwipe(x, time, sourceOrigin)
       live.current.offset = initial
       current = initial
       owned = false
@@ -854,9 +915,12 @@ function RowActionsEngine({
       arena = createRowArena(rect, {
         canPop: rowCanPop(target, x),
         leading:
-          !!swipeEdge(props.current.drawnSwipeActions, 'leading').actions.length || initial < 0,
+          initial < 0 ||
+          (!props.current.editRevealed &&
+            !!swipeEdge(props.current.drawnSwipeActions, 'leading').actions.length),
         trailing:
-          !!swipeEdge(props.current.drawnSwipeActions, 'trailing').actions.length || initial > 0,
+          !props.current.editRevealed &&
+          (!!swipeEdge(props.current.drawnSwipeActions, 'trailing').actions.length || initial > 0),
         context: !!props.current.contextMenu && !startedOnAction,
         calibration,
       })
@@ -951,6 +1015,7 @@ function RowActionsEngine({
         if (
           event.pointerType === 'touch' &&
           (scrub.current ||
+            pendingSwipe?.sourceOrigin !== undefined ||
             navigationOwns ||
             session?.recognizers['context-hold'].state === 'recognized')
         )
@@ -1123,13 +1188,15 @@ function RowActionsEngine({
     startMoving,
     settleMoving,
     idlePresenter,
+    prepareTray,
   ])
   const select = (action: SwipeActionItem) => perform(action)
   const swipes =
     !!swipeEdge(drawnSwipeActions, 'leading').actions.length ||
     !!swipeEdge(drawnSwipeActions, 'trailing').actions.length
   const leadingDrag = !!swipeEdge(drawnSwipeActions, 'leading').actions.length || offset < 0
-  const trailingDrag = !!swipeEdge(drawnSwipeActions, 'trailing').actions.length || offset > 0
+  const trailingDrag =
+    !editRevealed && (!!swipeEdge(drawnSwipeActions, 'trailing').actions.length || offset > 0)
   return (
     <div
       ref={host}
@@ -1168,59 +1235,62 @@ function RowActionsEngine({
             {/* A row without swipe actions renders no trays: a long transcript of context-menu
                 rows paid for 2400 empty positioned trays in every rendering update. A row whose
                 actions were removed while open keeps them until it has closed. */}
-            {(swipes || offset !== 0 ? (['leading', 'trailing'] as const) : []).map(side => (
-              <div
-                key={side}
-                data-satin-swipe-tray={side}
-                inert={
-                  disabled || !offset || (offset > 0 ? side !== 'leading' : side !== 'trailing')
-                }
-              >
-                {swipeEdge(drawnSwipeActions, side).actions.map(action => (
-                  <Pressable
-                    key={action.id}
-                    disabled={disabled || action.disabled}
-                    aria-label={action.accessibilityLabel ?? action.label}
-                    onPress={() => select(action)}
-                    data-satin-swipe-action="true"
-                    data-satin-swipe-role={action.role}
-                    data-satin-swipe-icon={Boolean(action.icon || action.symbol)}
-                    data-satin-swipe-title={Boolean(action.label)}
-                    style={
-                      {
-                        '--satin-swipe-tint':
-                          action.tint ??
-                          (action.role === 'destructive'
-                            ? 'var(--satin-action-destructive)'
-                            : 'var(--satin-system-blue)'),
-                      } as import('react').CSSProperties
-                    }
-                  >
-                    <span
-                      data-satin-swipe-direction={side}
-                      data-satin-swipe-fill="start"
-                      aria-hidden="true"
-                    />
-                    <span
-                      data-satin-swipe-direction={side}
-                      data-satin-swipe-fill="middle"
-                      aria-hidden="true"
-                    />
-                    <span
-                      data-satin-swipe-direction={side}
-                      data-satin-swipe-fill="end"
-                      aria-hidden="true"
-                    />
-                    <span data-satin-swipe-direction={side} data-satin-swipe-label="true">
-                      {action.icon ?? (action.symbol ? <SymbolImage name={action.symbol} /> : null)}
-                      {action.label ? (
-                        <span data-satin-swipe-caption="true">{action.label}</span>
-                      ) : null}
-                    </span>
-                  </Pressable>
-                ))}
-              </div>
-            ))}
+            {((drawTray && swipes) || offset !== 0 ? (['leading', 'trailing'] as const) : []).map(
+              side => (
+                <div
+                  key={side}
+                  data-satin-swipe-tray={side}
+                  inert={
+                    disabled || !offset || (offset > 0 ? side !== 'leading' : side !== 'trailing')
+                  }
+                >
+                  {swipeEdge(drawnSwipeActions, side).actions.map(action => (
+                    <Pressable
+                      key={action.id}
+                      disabled={disabled || action.disabled}
+                      aria-label={action.accessibilityLabel ?? action.label}
+                      onPress={() => select(action)}
+                      data-satin-swipe-action="true"
+                      data-satin-swipe-role={action.role}
+                      data-satin-swipe-icon={Boolean(action.icon || action.symbol)}
+                      data-satin-swipe-title={Boolean(action.label)}
+                      style={
+                        {
+                          '--satin-swipe-tint':
+                            action.tint ??
+                            (action.role === 'destructive'
+                              ? 'var(--satin-action-destructive)'
+                              : 'var(--satin-system-blue)'),
+                        } as import('react').CSSProperties
+                      }
+                    >
+                      <span
+                        data-satin-swipe-direction={side}
+                        data-satin-swipe-fill="start"
+                        aria-hidden="true"
+                      />
+                      <span
+                        data-satin-swipe-direction={side}
+                        data-satin-swipe-fill="middle"
+                        aria-hidden="true"
+                      />
+                      <span
+                        data-satin-swipe-direction={side}
+                        data-satin-swipe-fill="end"
+                        aria-hidden="true"
+                      />
+                      <span data-satin-swipe-direction={side} data-satin-swipe-label="true">
+                        {action.icon ??
+                          (action.symbol ? <SymbolImage name={action.symbol} /> : null)}
+                        {action.label ? (
+                          <span data-satin-swipe-caption="true">{action.label}</span>
+                        ) : null}
+                      </span>
+                    </Pressable>
+                  ))}
+                </div>
+              ),
+            )}
 
             <div ref={body} data-satin-row-action-content="true">
               {children}
@@ -1399,10 +1469,12 @@ export function ListItemActions({
   swipeActions,
   contextMenu,
   deleteAction,
+  deferDeleteTray,
   controller,
 }: RowActionsProps & {
   children: ReactNode
   deleteAction?: ActionItem
+  deferDeleteTray?: boolean
   controller?: RowActionsController
 }) {
   const item = useContext(ListItemContext)
@@ -1452,6 +1524,8 @@ export function ListItemActions({
     <ListItemContext value={scope}>
       <RowActionsEngine
         swipeActions={item?.editing ? undefined : swipe}
+        editDelete={item?.editing ? deleteAction : undefined}
+        deferTray={deferDeleteTray && !!deleteAction && !declared}
         contextMenu={delegated?.contextMenu ?? contextMenu}
         disabled={delegated?.disabled}
         controller={controller}
