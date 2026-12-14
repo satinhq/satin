@@ -9086,6 +9086,37 @@ html[data-satin-appearance='dark'] [data-satin-tab-sidebar-dim] {
   background: var(--satin-list-accent, var(--satin-system-blue));
   transform-origin: left;
 }
+/* Pull-to-refresh (scroll/RefreshControl.tsx, values in scroll/refreshIndicator.ts). The indicator
+   is held still above the content's origin, where WebKit does not paint the scrolled content while
+   it rubber-bands: on its own layer it is drawn there, and holding it still moves only that layer. */
+[data-satin-refresh-indicator] {
+  color: var(--satin-list-secondary, var(--satin-content-secondary));
+  will-change: transform;
+}
+/* The indicator's 30 pt box: eight 3.5 x 9.8 pt spokes, rounded, from 5.1 to 14.9 pt off centre. */
+[data-satin-refresh-turn] {
+  position: absolute;
+  inset: 0;
+}
+[data-satin-refresh-spoke] {
+  position: absolute;
+  left: 13.25px;
+  top: 0.1px;
+  width: 3.5px;
+  height: 9.8px;
+  border-radius: 1.75px;
+  background: currentColor;
+  transform-origin: 1.75px 14.9px;
+}
+/* While the indicator shows, the turn and each spoke have their own layer, so the armed tracks
+   (rotation and brightness) run on the compositor from their first frame and keep running while
+   the page is busy. */
+[data-satin-refresh-shown] > [data-satin-refresh-turn] {
+  will-change: transform;
+}
+[data-satin-refresh-shown] [data-satin-refresh-spoke] {
+  will-change: opacity;
+}
 /* Activity keeps its intrinsic width, including inside custom rows. */
 [data-satin-progress-view='circular'],
 [data-satin-list-row-options] > [data-satin-progress-view='circular'] {

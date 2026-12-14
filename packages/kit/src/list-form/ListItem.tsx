@@ -49,6 +49,10 @@ export type ListItemOptions = RowActionsProps &
   Readonly<{ moveDisabled?: boolean; deleteDisabled?: boolean; selectionDisabled?: boolean }>
 
 type EditingControls = Readonly<{ delete: boolean; select: boolean; reorder: boolean }>
+// Keep a generous initial viewport of stock swipe controls ready. This is only
+// a work budget. Every row, including a row restored far down the list, can
+// prepare its tray on horizontal recognition without waiting for a scroll observer.
+const EAGER_DELETE_TRAYS = 32
 const noControls: EditingControls = { delete: false, select: false, reorder: false }
 
 /**
@@ -129,6 +133,7 @@ export function ListItem({
       swipeActions={options?.swipeActions}
       contextMenu={options?.contextMenu}
       deleteAction={deleteAction}
+      deferDeleteTray={offset !== undefined && offset >= EAGER_DELETE_TRAYS}
       controller={actionsController as RowActionsController}
     >
       {children}

@@ -10,6 +10,8 @@ import {
   type HTMLAttributes,
   type Ref,
 } from 'react'
+import { hasRestoredFlag } from '../restoration/scene.ts'
+import { markProgrammaticScroll } from '../scroll/nativeScroll.ts'
 import { RestoredScreenMountContext } from '../public/presentationContext.ts'
 import { hasFocusedTab, navigatorFocusRuntime } from '../focus/navigationFocus.ts'
 import { recordMotionPreparation } from '../motionProbe.ts'
@@ -78,6 +80,10 @@ export type ScreenContainerProps = HTMLAttributes<HTMLDivElement> &
     screenRef?: Ref<HTMLDivElement>
   }>
 
+// After the first host commit the unconsumed restored keys belong to
+// deferred screens, even if the window has since changed size.
+export const committedNavigators = new WeakSet<object>()
+
 export function ScreenContainer({
   children,
   entry,
@@ -90,9 +96,20 @@ export function ScreenContainer({
   screenRef,
   ...props
 }: ScreenContainerProps) {
-  const [restoring, setRestoring] = useState(() =>
-    navigator[navigatorRestoredMounts].has(entry.key),
+  const [restoredEntry] = useState(() => navigator[navigatorRestoredMounts].has(entry.key))
+  const firstUncover = useRef<'pending' | 'prepared' | undefined>(
+    restoredEntry && isCovered ? 'pending' : undefined,
   )
+  const [restoring, setRestoring] = useState(() => {
+    if (!restoredEntry) return false
+    // A rear screen cannot present over the visible destination on first mount,
+    // even if its binding came from a saved ID or an external store.
+    if (isCovered || !committedNavigators.has(navigator)) return true
+    // A notification can activate this entry and request a presentation together.
+    // Only a saved true on this entry is evidence of a stale binding.
+    const restoration = navigator.restoration
+    return !!restoration && hasRestoredFlag(restoration.scene, restoration.key, entry.key)
+  })
   useLayoutEffect(() => {
     navigator[navigatorRestoredMounts].delete(entry.key)
     setRestoring(false)
@@ -215,7 +232,38 @@ export function ScreenContainer({
     return () => scrollRegistry.setUncovered(false)
   }, [isCovered, scrollRegistry])
 
+  const entries = navigator.getState().entries
+  const index = entries.findIndex(candidate => candidate.key === entry.key)
+  const transitioning = transitionParticipants(entries).some(
+    pair => pair.primaryIndex === index || pair.secondaryIndex === index,
+  )
+
   useLayoutEffect(() => {
+    // A restored root can mount long before it joins the motion pair. Prepare
+    // its pixels once, even when popToRoot starts the transition in this commit.
+    if (firstUncover.current === 'pending' && prepareMotion && entry.scrollSnapshot) {
+      firstUncover.current = 'prepared'
+      for (const [id, offset] of entry.scrollSnapshot) {
+        if (!offset.atEnd && offset.x === 0 && offset.y === 0) continue
+        const surface = scrollRegistry.get(id)
+        if (!surface || surface.ownsScroll?.()) continue
+        const { element } = surface
+        const maxY = (element.scrollHeight ?? 0) - (element.clientHeight ?? 0)
+        const maxX = Math.max(0, (element.scrollWidth ?? 0) - (element.clientWidth ?? 0))
+        const top = offset.atEnd ? maxY : offset.y
+        if (top < 0 || top > maxY || offset.x > maxX) continue
+        if (element.scrollTop === top && element.scrollLeft === offset.x) continue
+        markProgrammaticScroll(element)
+        element.scrollTo({ behavior: 'auto', left: offset.x, top })
+      }
+    }
+    // A pop clears isCovered as soon as it starts. Anchor writes are blocked
+    // during that transition. Keep the first uncover pending until it commits,
+    // so a cancelled swipe cannot consume it.
+    if (firstUncover.current && !isCovered) {
+      if (transitioning) return
+      firstUncover.current = undefined
+    }
     const wasCovered = previousCovered.current
     previousCovered.current = isCovered
     if (
@@ -231,13 +279,7 @@ export function ScreenContainer({
     } else {
       scrollRegistry.reset()
     }
-  }, [entry.scrollSnapshot, isCovered, scrollRegistry])
-
-  const entries = navigator.getState().entries
-  const index = entries.findIndex(candidate => candidate.key === entry.key)
-  const transitioning = transitionParticipants(entries).some(
-    pair => pair.primaryIndex === index || pair.secondaryIndex === index,
-  )
+  }, [entry.scrollSnapshot, isCovered, prepareMotion, scrollRegistry, transitioning])
 
   // A pushed screen's dismissal pops it; a root screen's belongs to whatever presents its stack.
   const outerDismiss = useContext(DismissContext)

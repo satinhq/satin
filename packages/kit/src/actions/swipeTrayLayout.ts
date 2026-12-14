@@ -157,6 +157,10 @@ export function trackSwipeTray(
       row.trays = trays
       if (row.measured && (removed || row.measured.shapes !== shapesOf(actions()))) schedule(row)
     },
+    measureNow() {
+      pending.delete(row)
+      measure([row])
+    },
     dispose() {
       pending.delete(row)
       for (const element of [content, ...row.parts]) {

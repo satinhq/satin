@@ -445,12 +445,12 @@ export function createRowScrub(
   width: number,
   configuration: SwipeActions | undefined,
   contact: FullSwipeContact,
+  origin = source.scrollLeft,
 ) {
   if (!width || source.scrollWidth <= source.clientWidth) return undefined
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
   const widths = swipeWidths(host)
   const initialRaw = rowSwipeRaw(initial, width, configuration, widths)
-  const origin = source.scrollLeft
   const actionUpdates: Array<(now: number, raw: number, position: number) => void> = []
   const contentFrame = swipeContentTrack(content)
   for (const side of ['leading', 'trailing'] as const) {

@@ -34,6 +34,26 @@ export interface SceneRestoration {
     readonly error: string | null
   }
 }
+// Only the mounted entry can write its useSceneStorage values. Until that
+// first mount, the saved keys still refer to the previous session.
+const restoredEntryKeys = new WeakMap<SceneRestoration, string[]>()
+
+function containsTrue(value: unknown, depth = 0): boolean {
+  if (value === true) return true
+  if (!value || typeof value !== 'object' || depth > 32) return false
+  return Object.values(value).some(child => containsTrue(child, depth + 1))
+}
+
+export function hasRestoredFlag(scene: SceneRestoration, navigator: string, entry: string) {
+  const prefix = `entry:${navigator}:${entry}:`
+  for (const key of restoredEntryKeys.get(scene) ?? []) {
+    if (!key.startsWith(prefix)) continue
+    const stored = scene.read(key) as { value?: unknown } | undefined
+    if (containsTrue(stored?.value)) return true
+  }
+  return false
+}
+
 export function createSceneRestoration(options: {
   id: string
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -182,7 +202,7 @@ export function createSceneRestoration(options: {
       for (const listener of listeners) listener()
     }
   }
-  return {
+  const scene: SceneRestoration = {
     diagnostics,
     flush,
     checkpoint(key, prepare, blocked, forceBlocked = blocked) {
@@ -253,6 +273,8 @@ export function createSceneRestoration(options: {
       for (const listener of listeners) listener()
     },
   }
+  restoredEntryKeys.set(scene, Object.keys(values).filter(key => key.startsWith('entry:')))
+  return scene
 }
 
 export function readSceneValue<T>(

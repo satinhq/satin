@@ -93,7 +93,7 @@ it('keeps settled list, sheet and retained screens quiet and avoids invisible re
     expect(host.querySelector('[role=progressbar] svg')).toBe(svg)
     render()
     const list = host.querySelector<HTMLElement>('[data-satin-scroll]')!
-    const indicator = list.querySelector('svg')!
+    const indicator = list.querySelector<HTMLElement>('[data-satin-refresh-indicator]')!
     const start = new Event('touchstart')
     Object.defineProperty(start, 'touches', { value: [{}] })
     list.dispatchEvent(start)
@@ -127,7 +127,8 @@ it('keeps settled list, sheet and retained screens quiet and avoids invisible re
       .toEqual([0, 0, 0, 0])
     list.scrollTop = -30
     list.dispatchEvent(new Event('scroll'))
-    expect(indicator.style.transform).toBe('scale(0.5)')
+    // Pulled past the top, the indicator holds its place on screen.
+    expect(indicator.style.transform).toBe('translateY(-30px)')
     list.dispatchEvent(new Event('touchcancel'))
     const dialog = document.createElement('dialog')
     dialog.open = true
