@@ -537,6 +537,7 @@ it('does not delete a subsequent deployment while it is installing', async () =>
 
 it('retires unused bundles at a later cold navigation with no surviving old window', async () => {
   const harness = workerHarness()
+  harness.cache.match.mockResolvedValue(new Response('shell'))
   harness.serviceWorkerGlobal.clients.matchAll.mockResolvedValue([
     { id: 'new', url: 'https://satin.test/' },
   ] as never)
@@ -1058,4 +1059,121 @@ it.each(
   } finally {
     vi.useRealTimers()
   }
+})
+
+describe('lost installed bundle', () => {
+  function setup() {
+    const harness = workerHarness()
+    const entries = new Map<string, Response>()
+    harness.cache.put.mockImplementation(async (request, response) => {
+      entries.set(new URL(request.url).pathname, response)
+    })
+    harness.cache.match.mockImplementation(async key => entries.get(key)?.clone())
+    async function navigate() {
+      let response!: Promise<Response>
+      let cleanup!: Promise<void>
+      harness.listeners.get('fetch')!({
+        request: new TestRequest('/inbox', { mode: 'navigate' }),
+        respondWith: (work: Promise<Response>) => {
+          response = work
+        },
+        waitUntil: (work: Promise<void>) => {
+          cleanup = work
+        },
+      })
+      await cleanup
+      return response
+    }
+    async function restore(activate = false) {
+      const port = { postMessage: vi.fn() }
+      let work!: Promise<void>
+      harness.listeners.get('message')!({
+        data: { type: 'SATIN_RESTORE_BUNDLE', activate },
+        source: { id: 'repair', url: 'https://satin.test/inbox' },
+        ports: [port],
+        waitUntil: (pending: Promise<void>) => {
+          work = pending
+        },
+      })
+      await work
+      return port.postMessage.mock.calls[0]?.[0]
+    }
+    return { ...harness, entries, navigate, restore }
+  }
+
+  it('serves a standalone recovery page on a miss or read failure without pruning retained builds', async () => {
+    const h = setup()
+    h.cache.match.mockRejectedValueOnce(new Error('storage error'))
+    for (const response of [await h.navigate(), await h.navigate()]) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('content-type')).toContain('text/html')
+      const html = await response.text()
+      expect(html).toContain('SATIN_RESTORE_BUNDLE')
+      expect(html).toContain('Retry')
+      expect(html).not.toContain('reinstall')
+    }
+    expect(h.cacheStorage.delete).not.toHaveBeenCalled()
+  })
+
+  it('coalesces repairs, publishes HTML last and launches offline after recovery', async () => {
+    const h = setup()
+    let release!: (response: Response) => void
+    let start!: () => void
+    const asset = new Promise<Response>(resolve => {
+      release = resolve
+    })
+    const started = new Promise<void>(resolve => {
+      start = resolve
+    })
+    h.networkFetch.mockImplementation(async req => {
+      if ((req as TestRequest).url.endsWith('.js')) {
+        start()
+        return asset
+      }
+      return new Response('shell', { headers: { 'content-type': 'text/html' } })
+    })
+    const first = h.restore()
+    const second = h.restore()
+    await started
+    expect(h.entries.has('/')).toBe(false)
+    release(new Response('script', { headers: { 'content-type': 'text/javascript' } }))
+    expect(await Promise.all([first, second])).toEqual(['ready', 'ready'])
+    expect([...h.entries.keys()]).toEqual([manifest.entries[1]!.url, manifest.shellUrl])
+    expect(h.networkFetch).toHaveBeenCalledTimes(2)
+    expect(await (await h.navigate()).text()).toBe('shell')
+    expect(h.networkFetch).toHaveBeenCalledTimes(2)
+    expect(h.serviceWorkerGlobal.skipWaiting).not.toHaveBeenCalled()
+  })
+
+  it('leaves no launchable shell after a failed repair and can retry in the same worker', async () => {
+    const h = setup()
+    h.networkFetch.mockImplementation(async req =>
+      (req as TestRequest).url.endsWith('.js')
+        ? new Response('gone', { status: 404 })
+        : new Response('shell', { headers: { 'content-type': 'text/html' } }),
+    )
+    expect(await h.restore()).toBe('failed')
+    expect(h.entries.has('/')).toBe(false)
+    h.networkFetch.mockImplementation(async req =>
+      (req as TestRequest).url.endsWith('.js')
+        ? new Response('ok', { headers: { 'content-type': 'text/javascript' } })
+        : new Response('shell', { headers: { 'content-type': 'text/html' } }),
+    )
+    expect(await h.restore()).toBe('ready')
+    expect(await (await h.navigate()).text()).toBe('shell')
+  })
+
+  it('activates a complete successor only when no other app window is open', async () => {
+    const h = setup()
+    h.entries.set('/', new Response('new'))
+    h.serviceWorkerGlobal.clients.matchAll.mockResolvedValueOnce([
+      { id: 'other', url: 'https://satin.test/' },
+    ] as never)
+    expect(await h.restore(true)).toBe('busy')
+    expect(h.serviceWorkerGlobal.skipWaiting).not.toHaveBeenCalled()
+    expect(await h.restore(true)).toBe('ready')
+    expect(h.serviceWorkerGlobal.skipWaiting).toHaveBeenCalledOnce()
+    expect(h.networkFetch).not.toHaveBeenCalled()
+  })
 })

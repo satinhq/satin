@@ -9,7 +9,6 @@ const FONT_EXTENSIONS = new Set(['.otf', '.ttf', '.woff', '.woff2'])
 const ICON_EXTENSIONS = new Set(['.avif', '.ico', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
 const SCRIPT_AND_STYLE_EXTENSIONS = new Set(['.css', '.js', '.mjs'])
 const ICON_FILE = /(?:^|[-_.])(?:apple-touch-)?(?:favicon|icon|icons)(?:[-_.]|$)/iu
-const VITE_HASH = /(?:^|[-_.])[a-z0-9_-]{8,}(?=\.[^.]+$)/iu
 
 export interface AppShellPrecacheEntry {
   readonly bytes?: number
@@ -81,10 +80,6 @@ function isDefaultPrecacheFile(file: string) {
   if (FONT_EXTENSIONS.has(extension)) return true
   if (extension === '.webmanifest') return true
   return ICON_EXTENSIONS.has(extension) && ICON_FILE.test(basename(file))
-}
-
-function isHashedBuildAsset(file: string) {
-  return file.startsWith('assets/') && VITE_HASH.test(basename(file))
 }
 
 async function outputFiles(outDir: string) {
@@ -183,11 +178,15 @@ export async function deriveAppShellManifest({
   }
 
   const entries = await Promise.all(
-    selectedFiles.map(async (file): Promise<AppShellPrecacheEntry> => ({
-      bytes: (await readFile(resolve(outDir, file))).byteLength,
-      revision: isHashedBuildAsset(file) ? null : digest(await readFile(resolve(outDir, file))),
-      url: file === shellFile ? (requestedShellUrl ?? base) : outputUrl(file, base),
-    })),
+    selectedFiles.map(async (file): Promise<AppShellPrecacheEntry> => {
+      const content = await readFile(resolve(outDir, file))
+      // A filename alone cannot validate replacement bytes after cache loss.
+      return {
+        bytes: content.byteLength,
+        revision: digest(content),
+        url: file === shellFile ? (requestedShellUrl ?? base) : outputUrl(file, base),
+      }
+    }),
   )
   entries.sort((left, right) => left.url.localeCompare(right.url))
 

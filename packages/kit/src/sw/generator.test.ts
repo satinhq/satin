@@ -82,7 +82,9 @@ describe('app-shell generator', () => {
       '/lab/glass-landscape.svg',
       '/lab/manifest.webmanifest',
     ])
-    expect(first.manifest.entries.find(entry => entry.url.endsWith('.js'))?.revision).toBeNull()
+    expect(first.manifest.entries.find(entry => entry.url.endsWith('.js'))?.revision).toMatch(
+      /^[a-f0-9]{64}$/u,
+    )
     expect(
       first.manifest.entries.find(entry => entry.url.endsWith('.webmanifest'))?.revision,
     ).toMatch(/^[a-f0-9]{64}$/u)
