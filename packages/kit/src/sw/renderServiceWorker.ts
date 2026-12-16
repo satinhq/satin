@@ -1,3 +1,4 @@
+import { recoveryDocument } from './recoveryDocument.ts'
 import { installPushHandlers } from './pushRuntime.ts'
 import {
   APP_SHELL_APPLY_UPDATE,
@@ -48,7 +49,7 @@ const classifyAppShellRequest = ${classifier}
 
 ;(${installPushHandlers.toString()})(self, SHELL_URL)
 
-let progress = { type: 'SATIN_DOWNLOAD_PROGRESS', buildId: BUILD_ID, loaded: 0, activity: 0, total: PRECACHE_ENTRIES.reduce((sum, entry) => sum + (entry.bytes || 0), 0), downloading: false }
+const progress = { type: 'SATIN_DOWNLOAD_PROGRESS', buildId: BUILD_ID, loaded: 0, activity: 0, total: PRECACHE_ENTRIES.reduce((sum, entry) => sum + (entry.bytes || 0), 0), downloading: false }
 let installFailure
 async function reportProgress() {
   if (installFailure) return
@@ -56,140 +57,186 @@ async function reportProgress() {
   if (installFailure) return
   for (const client of clients) client.postMessage(progress)
 }
-self.addEventListener('install', (event) => {
-  event.waitUntil((async () => {
-    const cache = await caches.open(CACHE_NAME)
-    progress.downloading = true
-    await reportProgress()
-    const activeDownloads = new Set()
-    let failureReport
-    const download = async (entry, attempt = 0) => {
-      let received = 0
-      let networkFailure = true
-      let stalled = false
-      const controller = new AbortController()
-      let reader
-      let idleTimer
-      let rejectIdle
-      const idleFailure = new Promise((_resolve, reject) => {
-        rejectIdle = reject
-      })
-      const cancelDownload = error => {
-        if (controller.signal.aborted) return
-        rejectIdle(error)
-        controller.abort()
-        // Reject the race even if a broken stream ignores cancellation.
-        try {
-          reader?.cancel().catch(() => {})
-        } catch {}
-      }
-      activeDownloads.add(cancelDownload)
-      // A cold server may take longer to answer than a stream may stay silent: the response gets
-      // the deadline \`satin check\` gives it (30 s), the body 8 s between chunks.
-      const resetIdle = (seconds = 8) => {
-        clearTimeout(idleTimer)
-        idleTimer = setTimeout(() => {
-          stalled = true
-          cancelDownload(new Error('The server stopped responding for ' + seconds + ' s: ' + entry.url))
-        }, seconds * 1000)
-      }
-      resetIdle(30)
+self.addEventListener('install', event => event.waitUntil(precache(false)))
+
+async function precache(repair) {
+  const downloadProgress = repair ? { ...progress } : progress
+  const cache = await caches.open(CACHE_NAME)
+  // A repair can retry inside the same active worker. Keep its failures and
+  // progress private so a surviving app never sees a false update or failure.
+  let failure
+  let pendingShell
+  downloadProgress.loaded = 0
+  downloadProgress.downloading = true
+  if (!repair) await reportProgress()
+  const activeDownloads = new Set()
+  let failureReport
+  const download = async (entry, attempt = 0) => {
+    let received = 0
+    let networkFailure = true
+    let stalled = false
+    const controller = new AbortController()
+    let reader
+    let idleTimer
+    let rejectIdle
+    const idleFailure = new Promise((_resolve, reject) => {
+      rejectIdle = reject
+    })
+    const cancelDownload = error => {
+      if (controller.signal.aborted) return
+      rejectIdle(error)
+      controller.abort()
+      // Reject the race even if a broken stream ignores cancellation.
       try {
-        const request = new Request(entry.url, { cache: 'reload', signal: controller.signal })
-        const response = await Promise.race([fetch(request), idleFailure])
-        resetIdle()
-        progress.activity++
-        await reportProgress()
-        if (installFailure) throw new Error('Installation cancelled')
-        networkFailure = response.status >= 500 || response.status === 408 || response.status === 429
-        if (!response.ok || response.type === 'opaque') throw new Error('HTTP ' + response.status)
-        if (response.redirected) throw new Error('Precache resource redirected')
-        const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
-        const expectedMime = /\\.m?js$/.test(entry.url) ? /^(text|application)\\/(javascript|ecmascript|x-javascript)$/
-          : /\\.css$/.test(entry.url) ? /^text\\/css$/ : null
-        if (expectedMime && !expectedMime.test(mime)) throw new Error('Incorrect Content-Type: ' + mime)
-        networkFailure = true
-        reader = response.body?.getReader()
-        const chunks = []
-        if (reader) {
-          while (true) {
-            const { done, value } = await Promise.race([reader.read(), idleFailure])
-            if (installFailure) throw new Error('Installation cancelled')
-            if (done) break
-            if (value.byteLength > 0) resetIdle()
-            chunks.push(value)
-            received += value.byteLength
-            progress.loaded += value.byteLength
-            await reportProgress()
-          }
+        reader?.cancel().catch(() => {})
+      } catch {}
+    }
+    activeDownloads.add(cancelDownload)
+    // A cold server may take longer to answer than a stream may stay silent: the response gets
+    // the deadline \`satin check\` gives it (30 s), the body 8 s between chunks.
+    const resetIdle = (seconds = 8) => {
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        stalled = true
+        cancelDownload(new Error('The server stopped responding for ' + seconds + ' s: ' + entry.url))
+      }, seconds * 1000)
+    }
+    resetIdle(30)
+    try {
+      const request = new Request(entry.url, { cache: 'reload', signal: controller.signal })
+      const response = await Promise.race([fetch(request), idleFailure])
+      resetIdle()
+      downloadProgress.activity++
+      if (!repair) await reportProgress()
+      if (failure) throw new Error('Installation cancelled')
+      networkFailure = response.status >= 500 || response.status === 408 || response.status === 429
+      if (!response.ok || response.type === 'opaque') throw new Error('HTTP ' + response.status)
+      if (response.redirected) throw new Error('Precache resource redirected')
+      const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+      const expectedMime = /\\.m?js$/.test(entry.url) ? /^(text|application)\\/(javascript|ecmascript|x-javascript)$/
+        : /\\.css$/.test(entry.url) ? /^text\\/css$/ : null
+      if (expectedMime && !expectedMime.test(mime)) throw new Error('Incorrect Content-Type: ' + mime)
+      if (repair && entry.url === SHELL_URL && mime !== 'text/html') throw new Error('Expected HTML')
+      networkFailure = true
+      reader = response.body?.getReader()
+      const chunks = []
+      if (reader) {
+        while (true) {
+          const { done, value } = await Promise.race([reader.read(), idleFailure])
+          if (failure) throw new Error('Installation cancelled')
+          if (done) break
+          if (value.byteLength > 0) resetIdle()
+          chunks.push(value)
+          received += value.byteLength
+          downloadProgress.loaded += value.byteLength
+          if (!repair) await reportProgress()
         }
-        clearTimeout(idleTimer)
-        networkFailure = false
-        // Build sizes count decoded bytes, as does a fetch response stream.
-        if (entry.bytes !== undefined && received !== entry.bytes) throw new Error('Precache size mismatch: ' + entry.url)
-        const blob = new Blob(chunks)
-        if (entry.revision && /^[a-f0-9]{64}$/.test(entry.revision)) {
-          const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
-          const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
-          if (hash !== entry.revision) throw new Error('Precache SHA-256 mismatch')
-        }
-        if (installFailure) throw new Error('Installation cancelled')
-        await cache.put(request, new Response(blob, { status: response.status, statusText: response.statusText, headers: response.headers }))
-      } catch (error) {
-        if (!installFailure && (networkFailure || stalled) && attempt < 2) {
-          clearTimeout(idleTimer)
-          activeDownloads.delete(cancelDownload)
-          // Retransmitted bytes are not extra installed bytes.
-          progress.loaded -= received
-          await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt))
-          if (installFailure) throw error
-          return download(entry, attempt + 1)
-        }
-        if (!installFailure) {
-          installFailure = { type: 'SATIN_INSTALL_FAILURE', buildId: BUILD_ID, url: entry.url,
-            reason: error instanceof Error ? error.message : String(error), networkFailure, stalled }
-          progress.downloading = false
-          for (const cancel of activeDownloads) cancel(error)
-          // Report before waiting for sibling fetches or cache writes to settle.
-          failureReport = (async () => {
-            console.error('[Satin installation]', installFailure.url, installFailure.reason)
-            const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-            for (const client of clients) client.postMessage(installFailure)
-          })()
-        }
-        throw error
-      } finally {
+      }
+      clearTimeout(idleTimer)
+      networkFailure = false
+      // Build sizes count decoded bytes, as does a fetch response stream.
+      if (entry.bytes !== undefined && received !== entry.bytes) throw new Error('Precache size mismatch: ' + entry.url)
+      const blob = new Blob(chunks)
+      if (entry.revision && /^[a-f0-9]{64}$/.test(entry.revision)) {
+        const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+        const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+        if (hash !== entry.revision) throw new Error('Precache SHA-256 mismatch')
+      }
+      if (failure) throw new Error('Installation cancelled')
+      const verified = new Response(blob, { status: response.status, statusText: response.statusText, headers: response.headers })
+      if (repair && entry.url === SHELL_URL) pendingShell = [request, verified]
+      else await cache.put(request, verified)
+    } catch (error) {
+      if (!failure && (networkFailure || stalled) && attempt < 2) {
         clearTimeout(idleTimer)
         activeDownloads.delete(cancelDownload)
+        // Retransmitted bytes are not extra installed bytes.
+        downloadProgress.loaded -= received
+        await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt))
+        if (failure) throw error
+        return download(entry, attempt + 1)
       }
-    }
-    const critical = PRECACHE_ENTRIES.filter(entry => entry.url === SHELL_URL || /\\.(?:m?js|css|woff2?|ttf|otf)$/.test(entry.url))
-    // WebKit may fail an install when hundreds of fetches and cache writes run
-    // together. Keep parallelism bounded while preserving critical-first order.
-    const downloadBatch = async entries => {
-      let next = 0
-      const results = await Promise.allSettled(Array.from({ length: Math.min(6, entries.length) }, async () => {
-        while (!installFailure && next < entries.length) await download(entries[next++])
-      }))
-      const rejected = results.find(result => result.status === 'rejected')
-      if (rejected) throw rejected.reason
-    }
-    try {
-      await downloadBatch(critical)
-      await downloadBatch(PRECACHE_ENTRIES.filter(entry => !critical.includes(entry)))
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      for (const client of clients) client.postMessage({ type: 'SATIN_INSTALL_SUCCESS', buildId: BUILD_ID })
-    } catch (error) {
-      await failureReport
+      if (!failure) {
+        failure = { type: 'SATIN_INSTALL_FAILURE', buildId: BUILD_ID, url: entry.url,
+          reason: error instanceof Error ? error.message : String(error), networkFailure, stalled }
+        downloadProgress.downloading = false
+        for (const cancel of activeDownloads) cancel(error)
+        // Report before waiting for sibling fetches or cache writes to settle.
+        if (!repair) {
+          installFailure = failure
+          failureReport = (async () => {
+            console.error('[Satin installation]', failure.url, failure.reason)
+            const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+            for (const client of clients) client.postMessage(failure)
+          })()
+        }
+      }
       throw error
     } finally {
-      progress.downloading = false
-      await reportProgress()
+      clearTimeout(idleTimer)
+      activeDownloads.delete(cancelDownload)
     }
-  })())
-})
+  }
+  const critical = PRECACHE_ENTRIES.filter(entry => entry.url === SHELL_URL || /\\.(?:m?js|css|woff2?|ttf|otf)$/.test(entry.url))
+  // WebKit may fail an install when hundreds of fetches and cache writes run
+  // together. Keep parallelism bounded while preserving critical-first order.
+  const downloadBatch = async entries => {
+    let next = 0
+    const results = await Promise.allSettled(Array.from({ length: Math.min(6, entries.length) }, async () => {
+      while (!failure && next < entries.length) await download(entries[next++])
+    }))
+    const rejected = results.find(result => result.status === 'rejected')
+    if (rejected) throw rejected.reason
+  }
+  try {
+    await downloadBatch(critical)
+    await downloadBatch(PRECACHE_ENTRIES.filter(entry => !critical.includes(entry)))
+    if (repair) {
+      // Publish HTML last so a failed or interrupted repair cannot boot.
+      if (!pendingShell) throw new Error('Missing shell')
+      await cache.put(...pendingShell)
+      return true
+    }
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of clients) client.postMessage({ type: 'SATIN_INSTALL_SUCCESS', buildId: BUILD_ID })
+  } catch (error) {
+    await failureReport
+    if (repair && failure?.networkFailure) return false
+    throw error
+  } finally {
+    downloadProgress.downloading = false
+    if (!repair) await reportProgress()
+  }
+}
+
+let restoring
+async function ensureBundle() {
+  if (await caches.match(SHELL_URL, { cacheName: CACHE_NAME })) return true
+  if (!await precache(true)) return false
+  if (!await caches.match(SHELL_URL, { cacheName: CACHE_NAME })) throw new Error('Repair readback failed')
+  return true
+}
+
+async function restoreBundle(source, activate) {
+  if (!source?.id || !source.url.startsWith(self.registration.scope)) return 'failed'
+  restoring ??= ensureBundle().finally(() => { restoring = undefined })
+  if (!await restoring) return 'offline'
+  if (activate) {
+    // A recovery document has no old app modules to bind. Other live
+    // documents still require the normal cold-launch activation protocol.
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    if (clients.some(client => client.id !== source.id && client.url.startsWith(self.registration.scope))) return 'busy'
+    await self.skipWaiting()
+  }
+  return 'ready'
+}
 
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SATIN_RESTORE_BUNDLE' && event.ports[0]) {
+    event.waitUntil(restoreBundle(event.source, event.data.activate)
+      .catch(() => 'failed').then(result => event.ports[0].postMessage(result)))
+    return
+  }
   if (event.data?.type === 'SATIN_DOWNLOAD_PROGRESS_REQUEST') {
     if (!installFailure) event.source?.postMessage(progress)
     return
@@ -364,13 +411,15 @@ async function cacheFirst(request, clientId) {
   }
 }
 
-async function installedNavigation(clientId) {
-  // A scoped CacheStorage match avoids opening a Cache handle on cold fetch.
-  const shell = await caches.match(SHELL_URL, { cacheName: CACHE_NAME })
+async function installedNavigation(shell, clientId) {
+  if (!shell) {
+    return new Response(${JSON.stringify(recoveryDocument())}, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+    })
+  }
   // Metadata quota/storage trouble must not make a good cached shell unusable.
-  if (shell) await bindClient(clientId, CACHE_NAME).catch(() => {})
-  // Never mix new network HTML with assets from an older installed worker.
-  return shell ?? new Response('Installed bundle unavailable. Reconnect and reinstall.', { status: 503 })
+  await bindClient(clientId, CACHE_NAME).catch(() => {})
+  return shell
 }
 
 self.addEventListener('fetch', (event) => {
@@ -382,8 +431,9 @@ self.addEventListener('fetch', (event) => {
   )
 
   if (category === 'navigation') {
-    event.respondWith(installedNavigation(event.resultingClientId))
-    event.waitUntil(retireUnusedCaches(event.resultingClientId))
+    const shell = caches.match(SHELL_URL, { cacheName: CACHE_NAME }).catch(() => undefined)
+    event.respondWith(shell.then(response => installedNavigation(response, event.resultingClientId)))
+    event.waitUntil(shell.then(response => response && retireUnusedCaches(event.resultingClientId)))
   } else if (category === 'precache') {
     event.respondWith(cacheFirst(event.request, event.clientId))
   } else if (event.request.method === 'GET' && event.request.cache !== 'no-store' &&

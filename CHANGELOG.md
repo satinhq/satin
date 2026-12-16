@@ -2,6 +2,12 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
+## 0.5.1
+
+### Fixed
+
+- If an installed app loses its cached startup page, Satin now restores a verified copy when the server is reachable. You can retry if the connection fails. Rebuild and redeploy the app to deliver the new service worker. If the old error remains while the update installs, close all windows of the app and reopen its Home Screen icon.
+
 ## 0.5.0
 
 ### Changed
