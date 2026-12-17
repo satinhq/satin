@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -24,6 +25,8 @@ const manifest: AppShellPrecacheManifest = {
 }
 
 const ownedPrefix = ':satin:app-shell:v2:' + encodeURIComponent('https://satin.test/') + ':'
+const stagingPrefix = ':satin:installing:v1:' + encodeURIComponent('https://satin.test/') + ':'
+const stagingName = stagingPrefix + manifest.buildId
 const currentCacheName = ownedPrefix + manifest.cacheName
 
 afterEach(() => {
@@ -66,13 +69,15 @@ function workerHarness(
   diagnosticTimingHeaders = false,
 ) {
   const listeners = new Map<string, (event: Record<string, unknown>) => void>()
-  const cache = {
+  const makeCache = () => ({
     delete: vi.fn<(request: TestRequest) => Promise<boolean>>(async () => true),
     put: vi.fn<(request: TestRequest, response: Response) => Promise<void>>(async () => undefined),
     addAll: vi.fn<(requests: TestRequest[]) => Promise<void>>(async () => undefined),
     match: vi.fn<(key: string) => Promise<unknown>>(async () => undefined),
     keys: vi.fn(async () => [new TestRequest('/assets/retired-hash.js')]),
-  }
+  })
+  const cache = makeCache()
+  const staging = makeCache()
   const cacheStorage = {
     match: vi.fn(async (key: string, options: { cacheName: string }) => {
       expect(options.cacheName).toBeTruthy()
@@ -87,7 +92,7 @@ function workerHarness(
       'application-data',
       'satin-push-inbox-v1:/app/',
     ]),
-    open: vi.fn(async () => cache),
+    open: vi.fn(async (name: string) => (name === stagingName ? staging : cache)),
   }
   const serviceWorkerGlobal = {
     addEventListener: vi.fn((type: string, listener: (event: Record<string, unknown>) => void) =>
@@ -138,6 +143,7 @@ function workerHarness(
 
   return {
     cache,
+    staging,
     cacheStorage,
     listeners,
     networkFetch,
@@ -145,9 +151,147 @@ function workerHarness(
   }
 }
 
+function firstInstallHarness(entries = manifest.entries) {
+  const harness = workerHarness(entries)
+  Object.assign(harness.serviceWorkerGlobal.registration, { active: null })
+  return harness
+}
+
+function install(harness: ReturnType<typeof workerHarness>) {
+  let pending!: Promise<unknown>
+  harness.listeners.get('install')!({
+    waitUntil: (work: Promise<unknown>) => {
+      pending = work
+    },
+  })
+  return pending
+}
+
+describe('replacement installs', () => {
+  const asset = (url: string) => ({
+    url,
+    bytes: 5,
+    revision: createHash('sha256').update('bytes').digest('hex'),
+  })
+  const js = (body = 'bytes') =>
+    new Response(body, { headers: { 'Content-Type': 'text/javascript' } })
+
+  it('resumes only fully verified assets in the target cache and commits HTML last', async () => {
+    const entries = [
+      '/',
+      '/ok.js',
+      '/bad.js',
+      '/mime.js',
+      '/missing.js',
+      '/unreadable.js',
+      '/status.js',
+    ].map(asset)
+    const h = workerHarness([...entries, { url: '/unsigned.js', revision: null }])
+    h.cache.match.mockImplementation(async key => {
+      if (key === '/unreadable.js') throw new Error('evicted')
+      if (key === '/bad.js') return js('wrong')
+      if (key === '/mime.js') return new Response('bytes')
+      if (key === '/missing.js') return undefined
+      if (key === '/status.js')
+        return new Response('bytes', {
+          status: 404,
+          headers: { 'Content-Type': 'text/javascript' },
+        })
+      return js()
+    })
+    await install(h)
+    expect(h.cacheStorage.open).toHaveBeenCalledWith(currentCacheName)
+    expect(h.cacheStorage.match).not.toHaveBeenCalled()
+    const fetched = h.networkFetch.mock.calls.map(([r]) => new URL((r as TestRequest).url).pathname)
+    expect(fetched.sort()).toEqual(
+      [
+        '/',
+        '/bad.js',
+        '/mime.js',
+        '/missing.js',
+        '/unreadable.js',
+        '/status.js',
+        '/unsigned.js',
+      ].sort(),
+    )
+    expect(h.cache.put.mock.calls.at(-1)?.[0].url).toBe('https://satin.test/')
+    expect(h.serviceWorkerGlobal.skipWaiting).not.toHaveBeenCalled()
+  })
+
+  it('does not publish a startup page for an interrupted update', async () => {
+    const h = workerHarness([asset('/'), asset('/main.js'), asset('/art.png')])
+    h.networkFetch.mockImplementation(async r =>
+      (r as TestRequest).url.endsWith('.png') ? new Response('', { status: 404 }) : js(),
+    )
+    await expect(install(h)).rejects.toThrow('HTTP 404')
+    expect(h.cache.put.mock.calls.map(([r]) => r.url)).toEqual(['https://satin.test/main.js'])
+    expect(h.staging.put.mock.calls.map(([r]) => r.url)).toEqual(['https://satin.test/main.js'])
+    expect(h.cacheStorage.delete).not.toHaveBeenCalledWith(stagingName)
+  })
+
+  it('restores reverified files after a cold prune and retires only its own staging caches', async () => {
+    const h = workerHarness([asset('/'), asset('/ok.js'), asset('/bad.js')])
+    h.cacheStorage.keys.mockResolvedValue([
+      stagingPrefix + 'old',
+      stagingName,
+      ':satin:installing:v1:other:old',
+      currentCacheName,
+    ])
+    h.staging.match.mockImplementation(async key => (key === '/ok.js' ? js() : js('wrong')))
+    await install(h)
+    expect(h.networkFetch.mock.calls.map(([r]) => (r as TestRequest).url)).toEqual([
+      'https://satin.test/',
+      'https://satin.test/bad.js',
+    ])
+    expect(h.cache.put).toHaveBeenCalledTimes(3)
+    expect(h.cache.put.mock.calls.at(-1)?.[0].url).toBe('https://satin.test/')
+    expect(h.cacheStorage.delete.mock.calls).toEqual([[stagingPrefix + 'old'], [stagingName]])
+  })
+
+  it('releases retry copies and retries the target write on storage pressure', async () => {
+    const h = workerHarness([asset('/main.js')])
+    h.cache.put.mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'))
+    await install(h)
+    expect(h.cacheStorage.delete).toHaveBeenCalledWith(stagingName)
+    expect(h.cache.put).toHaveBeenCalledTimes(2)
+    expect(await h.cache.put.mock.calls[1]![1].text()).toBe('bytes')
+    expect(h.networkFetch).toHaveBeenCalledOnce()
+  })
+
+  it('keeps two streams running through a long pause without waiting on progress delivery', async () => {
+    vi.useFakeTimers()
+    const h = workerHarness(['/a.js', '/b.js', '/c.js'].map(url => ({ url, revision: null })))
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+    h.networkFetch.mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streams.push(controller)
+              controller.enqueue(new Uint8Array([1]))
+            },
+          }),
+          { headers: { 'Content-Type': 'text/javascript' } },
+        ),
+    )
+    h.serviceWorkerGlobal.clients.matchAll
+      .mockImplementationOnce(async () => [])
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const pending = install(h)
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(streams).toHaveLength(2)
+    for (const stream of streams) stream.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(streams).toHaveLength(3)
+    streams[2]!.close()
+    await pending
+    expect(h.cache.put).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('generated service worker', () => {
   it('precaches without activating itself during install', async () => {
-    const harness = workerHarness()
+    const harness = firstInstallHarness()
     let installWork: Promise<unknown> | undefined
     harness.listeners.get('install')?.({
       waitUntil: (work: Promise<unknown>) => {
@@ -172,7 +316,7 @@ describe('generated service worker', () => {
       url: `/assets/chunk-${index}.js`,
       revision: null,
     }))
-    const harness = workerHarness(entries)
+    const harness = firstInstallHarness(entries)
     let active = 0
     let peak = 0
     harness.networkFetch.mockImplementation(async () => {
@@ -197,7 +341,10 @@ describe('generated service worker', () => {
 
   it('finishes critical assets before artwork and rejects an incomplete install', async () => {
     vi.useFakeTimers()
-    const harness = workerHarness([...manifest.entries, { url: '/icon.png', revision: 'icon' }])
+    const harness = firstInstallHarness([
+      ...manifest.entries,
+      { url: '/icon.png', revision: 'icon' },
+    ])
     harness.networkFetch.mockImplementation(async request => {
       if ((request as TestRequest).url.endsWith('icon.png')) throw new Error('artwork unavailable')
       return new Response('bytes', { headers: { 'content-type': 'text/javascript' } })
@@ -220,7 +367,7 @@ describe('generated service worker', () => {
   })
 
   it('reports decoded stream bytes and rejects a truncated asset before activation', async () => {
-    const harness = workerHarness([{ revision: 'x', url: '/', bytes: 6 }])
+    const harness = firstInstallHarness([{ revision: 'x', url: '/', bytes: 6 }])
     const messages: unknown[] = []
     harness.serviceWorkerGlobal.clients.matchAll.mockResolvedValue([
       { postMessage: (data: unknown) => messages.push(structuredClone(data)) },
@@ -634,7 +781,7 @@ it.each(['headers', 'body'])(
     vi.useFakeTimers()
     const started = Date.now()
     try {
-      const harness = workerHarness([{ revision: null, url: '/stalled.js' }])
+      const harness = firstInstallHarness([{ revision: null, url: '/stalled.js' }])
       const postMessage = vi.fn()
       harness.serviceWorkerGlobal.clients.matchAll.mockResolvedValue([{ postMessage }] as never)
       const cancel = vi.fn()
@@ -697,7 +844,7 @@ it('reports the first fatal failure and aborts siblings without waiting for thei
     revision: null,
     url: '/critical-' + index + '.js',
   }))
-  const harness = workerHarness(entries)
+  const harness = firstInstallHarness(entries)
   const messages: Record<string, unknown>[] = []
   const postMessage = vi.fn(message => messages.push({ ...message }))
   harness.serviceWorkerGlobal.clients.matchAll.mockResolvedValue([{ postMessage }] as never)
@@ -762,7 +909,7 @@ it('reports the first fatal failure and aborts siblings without waiting for thei
 it('keeps downloading beyond the idle budget while bytes continue arriving', async () => {
   vi.useFakeTimers()
   try {
-    const harness = workerHarness([{ revision: null, url: '/slow.js', bytes: 3 }])
+    const harness = firstInstallHarness([{ revision: null, url: '/slow.js', bytes: 3 }])
     let deliver!: (value: { done: boolean; value?: Uint8Array }) => void
     harness.networkFetch.mockResolvedValue({
       ok: true,
@@ -803,7 +950,7 @@ it.each([7_000, 9_000])(
   async headerDelayMs => {
     vi.useFakeTimers()
     try {
-      const harness = workerHarness([{ revision: null, url: '/late.js', bytes: 1 }])
+      const harness = firstInstallHarness([{ revision: null, url: '/late.js', bytes: 1 }])
       const postMessage = vi.fn()
       harness.serviceWorkerGlobal.clients.matchAll.mockResolvedValue([{ postMessage }] as never)
       harness.networkFetch.mockImplementation(async () => {
@@ -844,7 +991,7 @@ it('starts a queued seventh resource idle budget only when a download slot opens
       revision: null,
       url: '/file' + index + '.js',
     }))
-    const harness = workerHarness(entries)
+    const harness = firstInstallHarness(entries)
     harness.networkFetch.mockImplementation(async () => {
       await new Promise(resolve => setTimeout(resolve, 7000))
       return new Response('ok', { headers: { 'content-type': 'text/javascript' } })
@@ -1040,7 +1187,7 @@ it.each(
 )('retries $fault for $name before exposing it to the module loader', async ({ name, fault }) => {
   vi.useFakeTimers()
   try {
-    const harness = workerHarness([{ url: '/app/assets/' + name, revision: null }])
+    const harness = firstInstallHarness([{ url: '/app/assets/' + name, revision: null }])
     if (fault === '502')
       harness.networkFetch.mockResolvedValueOnce(new Response('Unavailable', { status: 502 }))
     else if (fault === 'network')

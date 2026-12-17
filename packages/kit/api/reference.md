@@ -1868,4 +1868,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 12ddf3565500f54a92449497137731a6d4ff6478b72b5f93711192e24ff9f9f6
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 2c64891bd1f34b8678eea9aa5f9a498ea8a6af4a93c2fbfce4ca92a4aad9b38f

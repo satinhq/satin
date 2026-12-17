@@ -2,6 +2,12 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
+## 0.5.2
+
+### Fixed
+
+- Interrupted updates can now resume without downloading every file again. Satin checks each saved file against the new build, allows more time for slow connections and waits until every file is ready before restoring the startup page. Rebuild and redeploy your app to deliver the fix.
+
 ## 0.5.1
 
 ### Fixed
