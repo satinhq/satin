@@ -1,3 +1,4 @@
+import { FallbackBarContact } from './barContact.ts'
 import { popoverArrow } from '../popoverArrow.ts'
 import type { GlassRegionRegistry } from '../regionRegistry.ts'
 import type { GlassRegion } from '../regions.ts'
@@ -18,6 +19,7 @@ export class FallbackRegions {
   private entries = new Map<
     string,
     {
+      bar?: FallbackBarContact
       material: FallbackMaterial
       signature: string
       generation: number
@@ -46,6 +48,12 @@ export class FallbackRegions {
     this.appearance = appearance
     if (!registry) return
     this.unsubscribe = [
+      registry.subscribeInput(input => {
+        if (this.temporary) return
+        const entry = this.entries.get(input.regionId)
+        if (!entry || !entry.bar) return
+        entry.bar.input(input)
+      }),
       registry.subscribe(this.schedule),
       registry.subscribePresentation(this.schedule),
     ]
@@ -75,6 +83,7 @@ export class FallbackRegions {
     for (const [id, entry] of this.entries) {
       if (!live.has(id)) {
         entry.ink?.cancel()
+        entry.bar?.dispose()
         entry.material.dispose()
         this.entries.delete(id)
       }
@@ -138,6 +147,7 @@ export class FallbackRegions {
       const host = field?.element ?? element
       if (entry && entry.material.element.parentElement !== host) {
         entry.ink?.cancel()
+        entry.bar?.dispose()
         entry.material.dispose()
         this.entries.delete(id)
         entry = undefined
@@ -150,9 +160,20 @@ export class FallbackRegions {
         }
         this.entries.set(id, entry)
       }
-      if (this.temporary) entry.material.element.dataset.satinViewportMaterial =
-        matchMedia('(prefers-reduced-transparency: reduce)').matches ? 'opaque' : 'sampled'
+      if (this.temporary)
+        entry.material.element.dataset.satinViewportMaterial = matchMedia(
+          '(prefers-reduced-transparency: reduce)',
+        ).matches
+          ? 'opaque'
+          : 'sampled'
       if (entry.signature === signature) continue
+      // Adjacent toolbar items share a bar. A single Menu retains its own contact curve.
+      const { interactive, press } = descriptor.material
+      const kind = interactive && (press === 'bar' || press === 'menu') ? press : undefined
+      if (entry.bar?.kind !== kind) {
+        entry.bar?.dispose()
+        entry.bar = kind ? new FallbackBarContact(entry.material.element, kind) : undefined
+      }
       const previous = entry.signature
       entry.signature = signature
       const presenter = {
@@ -185,7 +206,8 @@ export class FallbackRegions {
           this.appearance,
           field.continuous,
         )
-        if (motion && !this.temporary) this.registry?.fieldMotion({ type: 'field-motion', regionId: id, ...motion })
+        if (motion && !this.temporary)
+          this.registry?.fieldMotion({ type: 'field-motion', regionId: id, ...motion })
         continue
       }
       const emerge = region.emerge
@@ -341,6 +363,7 @@ export class FallbackRegions {
     cancelAnimationFrame(this.frame)
     cancelAnimationFrame(this.commitFrame)
     this.unsubscribe.splice(0).forEach(unsubscribe => unsubscribe())
+    for (const entry of this.entries.values()) entry.bar?.dispose()
     this.canvases.dispose()
   }
 

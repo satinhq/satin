@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { resolveViewportFit } from './viewportValue.ts'
+import { resolveViewportFit, supportsStatusColumn } from './viewportValue.ts'
 import { installViewportPolicy, syncViewportPolicy } from './viewport.ts'
 import { ADAPTIVE_LAYOUT_POLICY as policy } from '../layout/layoutClass.ts'
 const fit = (ua: string, width: number, height: number, platform = 'iPhone') =>
@@ -13,6 +13,7 @@ const fit = (ua: string, width: number, height: number, platform = 'iPhone') =>
     height,
     policy.horizontal.regularMinimum,
     policy.vertical.regularMinimum,
+    supportsStatusColumn(ua),
   )
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -39,8 +40,12 @@ it('fits iPad in both orientations, compact split and Stage Manager windows', ()
 })
 it('respects every explicit override', () => {
   for (const override of ['auto', 'cover', 'contain'] as const) {
-    expect(resolveViewportFit(override, 'iPhone', 'iPhone', 5, 440, 894, 668, 500)).toBe(override)
-    expect(resolveViewportFit(override, 'iPad', 'MacIntel', 5, 1032, 1376, 668, 500)).toBe(override)
+    expect(resolveViewportFit(override, 'iPhone', 'iPhone', 5, 440, 894, 668, 500, true)).toBe(
+      override,
+    )
+    expect(resolveViewportFit(override, 'iPad', 'MacIntel', 5, 1032, 1376, 668, 500, true)).toBe(
+      override,
+    )
   }
 })
 it('owns resize and cleanup without deleting other viewport directives', () => {
@@ -254,8 +259,12 @@ it('publishes live documentElement.client dimensions at t=0 on Duo unfold and fo
   vi.stubGlobal('innerHeight', 678)
   let clientW = 382
   let clientH = 678
-  const cwSpy = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockImplementation(() => clientW)
-  const chSpy = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockImplementation(() => clientH)
+  const cwSpy = vi
+    .spyOn(document.documentElement, 'clientWidth', 'get')
+    .mockImplementation(() => clientW)
+  const chSpy = vi
+    .spyOn(document.documentElement, 'clientHeight', 'get')
+    .mockImplementation(() => clientH)
   let observerCallback: ResizeObserverCallback | undefined
   vi.stubGlobal(
     'ResizeObserver',
@@ -316,7 +325,9 @@ it('guards quirks mode, requires both client axes, and caches readLayoutViewport
     widthReads++
     return clientW
   })
-  const chSpy = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockImplementation(() => clientH)
+  const chSpy = vi
+    .spyOn(document.documentElement, 'clientHeight', 'get')
+    .mockImplementation(() => clientH)
   const root = document.createElement('div')
   const onLayoutResize = vi.fn()
   const restore = installViewportPolicy(root, 'adaptive', onLayoutResize)
@@ -587,4 +598,17 @@ it('runs resume readers once per return, after the geometry commit, in phase ord
     stopRenderer()
     stopScroll()
   }
+})
+
+it('keeps the 27.3 folded side column drawable through both fitted and cover resize reports', () => {
+  for (const width of [382, 466]) {
+    expect(fit('iPhone Version/27.3', width, 678)).toBe('cover')
+    expect(fit('iPhone Version/27.2', width, 678)).toBe('auto')
+    expect(fit('iPhone', width, 678)).toBe('auto')
+    expect(fit('iPad Version/27.3', width, 678)).toBe('auto')
+  }
+  expect(fit('iPhone Version/27.3', 402, 874)).toBe('auto')
+  expect(
+    resolveViewportFit('auto', 'iPhone Version/27.3', 'iPhone', 5, 466, 678, 668, 500, true),
+  ).toBe('auto')
 })

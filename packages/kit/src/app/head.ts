@@ -9,7 +9,7 @@ import { launchScreenMarkup, prelaunchCSS } from './launchScreen.ts'
 import { installAppearanceStore } from './appearanceStore.ts'
 import { installStatusColor } from './statusColor.ts'
 import { ADAPTIVE_LAYOUT_POLICY } from '../layout/layoutClass.ts'
-import { SATIN_VIEWPORT, resolveViewportFit } from './viewportValue.ts'
+import { SATIN_VIEWPORT, resolveViewportFit, supportsStatusColumn } from './viewportValue.ts'
 import { STARTUP_SCREENS, startupImages } from './startup.ts'
 import type { AppDefinition } from './definition.ts'
 import { appManifestStem } from './manifests.ts'
@@ -88,7 +88,7 @@ export function generateAppHead(
  const query = new URLSearchParams(location.search);
  const selected = fixtures.find(f => Object.entries(f.query).every(([k,v]) => query.get(k) === v));
  const app = selected.app;
- const fit = (${resolveViewportFit.toString()})(app.viewportFit || 'adaptive', navigator.userAgent, navigator.platform, navigator.maxTouchPoints, innerWidth, innerHeight, ${ADAPTIVE_LAYOUT_POLICY.horizontal.regularMinimum}, ${ADAPTIVE_LAYOUT_POLICY.vertical.regularMinimum});
+ const fit = (${resolveViewportFit.toString()})(app.viewportFit || 'adaptive', navigator.userAgent, navigator.platform, navigator.maxTouchPoints, innerWidth, innerHeight, ${ADAPTIVE_LAYOUT_POLICY.horizontal.regularMinimum}, ${ADAPTIVE_LAYOUT_POLICY.vertical.regularMinimum},(${supportsStatusColumn.toString()})(navigator.userAgent));
  document.querySelector('meta[name="viewport"]').content = ${JSON.stringify(SATIN_VIEWPORT)}.replace('viewport-fit=cover', 'viewport-fit=' + fit);
  document.documentElement.dataset.satinViewportFit = fit;
  (${installLaunchScreenRuntime.toString()})({

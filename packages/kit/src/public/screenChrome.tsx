@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
+import { observeStatusColumn } from '../navigation/statusColumn.ts'
 import { NavigatorContext, ScreenContext } from '../navigation/navigationContext.tsx'
 import {
   resolveNavigationDisplay,
@@ -172,6 +173,7 @@ export function screenNavigation(
 export function ScreenToolbar({
   entryKey,
   active = true,
+  railCapacity,
   motion,
   hasToolbar,
   inlineLarge,
@@ -181,6 +183,7 @@ export function ScreenToolbar({
 }: {
   entryKey?: string
   active?: boolean
+  railCapacity?: number
   /** This entry shows a back control: its leading items sit after it. */
   backVisible?: boolean
   /** Keeps both transition participants painted. Outgoing items remain inert; incoming items
@@ -197,6 +200,10 @@ export function ScreenToolbar({
   const [trailing, setTrailing] = useState<HTMLDivElement | null>(null)
   const [principal, setPrincipal] = useState<HTMLDivElement | null>(null)
   const [bottom, setBottom] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (bottom && railCapacity && (active || motion))
+      return observeStatusColumn(bottom, railCapacity)
+  }, [bottom, railCapacity, active, motion])
   const [incomingVisible, setIncomingVisible] = useState(false)
   useLayoutEffect(() => {
     setIncomingVisible(false)
@@ -245,7 +252,7 @@ export function ScreenToolbar({
       const back = header.querySelector<HTMLElement>('[data-satin-navigation-back-visible="true"]')
       const toggle = header.querySelector<HTMLElement>('[data-satin-sidebar-toggle]')
       const toggleBounds = toggle?.getBoundingClientRect()
-      const toggleLeading = header.dataset.satinPane === 'detail'
+      const toggleLeading = header.dataset.satinPane !== 'sidebar'
       const start = Math.max(
         toggleLeading && toggleBounds ? toggleBounds.right - bounds.left : 0,
         leading.childElementCount ? leading.getBoundingClientRect().right - bounds.left : 0,

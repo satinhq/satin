@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
+import { MaterialEffectContext } from '../glass/liquidContext.ts'
+import { FallbackBarContact } from '../glass/fallback/barContact.ts'
 import { NavigatorHost } from './NavigatorHost.tsx'
 import { createNavigator } from './store.ts'
 import { createScreenRegistry, defineScreen } from './registry.ts'
@@ -147,4 +149,44 @@ describe.each(['regular', 'compact'] as const)('back tap in a %s layout', horizo
     expect(html).toContain('data-satin-transition-active="true"')
     expect(backTakesInput(html)).toBe(false)
   })
+})
+
+it('keeps the fallback press on a separate layer from the transitioning back chevron', () => {
+  layout.horizontal = 'compact'
+  const { navigator } = setup()
+  navigator.push('message')
+  document.body.innerHTML = renderToStaticMarkup(
+    <MaterialEffectContext value={{ backend: 'fallback', ready: true, registerTabs() {} }}>
+      <NavigatorHost adaptive navigator={navigator} />
+    </MaterialEffectContext>,
+  )
+  const visual = document.querySelector<HTMLElement>('[data-satin-navigation-back-visual]')!
+  const ink = visual.querySelector<HTMLElement>('[data-satin-navigation-back-ink]')!
+  ink.style.scale = '0.7'
+  const material = document.createElement('div')
+  material.dataset.satinFallbackMaterial = 'true'
+  visual.prepend(material)
+  visual.getBoundingClientRect = () => new DOMRect(0, 0, 44, 44)
+  const bar = new FallbackBarContact(material)
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn))
+  try {
+    bar.input({
+      phase: 'pressed',
+      regionId: 'back',
+      epoch: performance.timeOrigin + performance.now() - 500,
+      contact: { x: 22, y: 22 },
+    })
+    frames.shift()!(performance.now())
+    expect(ink.style.scale).toBe('0.7')
+    expect(parseFloat(material.style.scale)).toBeGreaterThan(1)
+    expect(ink.parentElement!.style.scale).toBe(material.style.scale)
+    expect(visual.style.scale).toBe('')
+    ink.style.scale = '0.9'
+  } finally {
+    bar.dispose()
+    vi.unstubAllGlobals()
+  }
+  expect(ink.style.scale).toBe('0.9')
+  expect(ink.parentElement!.style.scale).toBe('')
 })

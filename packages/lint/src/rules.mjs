@@ -11,7 +11,7 @@ const definitions = [
     description: 'Keep framework geometry and styles behind the public API.',
     autofixable: false,
     message:
-      'Do not read --satin-* variables in app code. Use Overlay, SafeAreaInset, useSafeAreaInsets or public component props.',
+      'Do not read --satin-* variables in app code. Use semanticColor() or systemColor() for colors and Overlay, SafeAreaInset, useSafeAreaInsets or public component props for layout.',
   },
   {
     id: 'no-raw-image',

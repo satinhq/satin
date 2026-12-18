@@ -2698,8 +2698,9 @@ export type NavigationLinkProps<R extends Routes = RegisteredRoutes> = [
 Value
 
 ```ts
-/** Shows the declared root as a sidebar and pushes into a retained detail column. At compact
- * width it collapses to a plain stack. A `NavigationStack` never splits by itself. */
+/** Shows a sidebar and detail. With `columns={3}`, the first selection stays visible as a
+ * searchable list beside the detail. The sidebar slides over narrower splits. Compact windows
+ * show the same destinations as a stack. */
 export declare function NavigationSplitView<D = RegisteredNavigation>(props: NavigationSplitViewProps<D>): import("react").JSX.Element;
 // Resolved: <D = never>(props: NavigationSplitViewProps<D>) => Element
 ```
@@ -2712,8 +2713,10 @@ Type
 /** Selects which declared primary stack the split view renders; inside a `Tab`, its own. */
 export type NavigationSplitViewProps<D = RegisteredNavigation> = {
     tab?: TabId<D>;
+    /** Retain the first destination as a selectable content column beside its detail. */
+    columns?: 2 | 3;
 };
-// Resolved: { tab?: TabId<D> | undefined; }
+// Resolved: { tab?: TabId<D> | undefined; columns?: 2 | 3 | undefined; }
 ```
 
 ## NavigationStack
@@ -12707,6 +12710,10 @@ children?: ReactNode;
 // public/runtime.d.ts :: className
 className?: string;
 
+// public/runtime.d.ts :: columns
+/** Retain the first destination as a selectable content column beside its detail. */
+columns?: 2 | 3;
+
 // public/runtime.d.ts :: Content
 content: Content
 
@@ -12811,14 +12818,17 @@ export type NavigationArguments<P> = {} extends P ? [
 ];
 
 // public/runtime.d.ts :: NavigationSplitView
-/** Shows the declared root as a sidebar and pushes into a retained detail column. At compact
- * width it collapses to a plain stack. A `NavigationStack` never splits by itself. */
+/** Shows a sidebar and detail. With `columns={3}`, the first selection stays visible as a
+ * searchable list beside the detail. The sidebar slides over narrower splits. Compact windows
+ * show the same destinations as a stack. */
 export declare function NavigationSplitView<D = RegisteredNavigation>(props: NavigationSplitViewProps<D>): import("react").JSX.Element;
 
 // public/runtime.d.ts :: NavigationSplitViewProps
 /** Selects which declared primary stack the split view renders; inside a `Tab`, its own. */
 export type NavigationSplitViewProps<D = RegisteredNavigation> = {
     tab?: TabId<D>;
+    /** Retain the first destination as a selectable content column beside its detail. */
+    columns?: 2 | 3;
 };
 
 // public/runtime.d.ts :: NavigationStack

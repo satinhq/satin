@@ -53,6 +53,7 @@ describe('list and form kit', () => {
     expect(menu).toContain('data-satin-picker-indicator="true"')
     expect(menu).toContain('data-satin-picker-trigger="true"')
     expect(menu).toContain('aria-haspopup="menu"')
+    expect(menu).toContain('data-satin-row-value-content="wrapping"')
     const navigation = renderToStaticMarkup(
       <PickerRow
         label="Sort by"

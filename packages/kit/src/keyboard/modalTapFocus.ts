@@ -13,6 +13,8 @@ function labelledEditor(label: HTMLLabelElement): Element | null {
 
 /** A press on an editor this soon before its focus started that editor's editing. */
 const PRESS_FOCUS_MS = 1500
+/** WebKit sends the compatibility mouse sequence after the touch ends. */
+const COMPATIBILITY_MOUSE_MS = 800
 /** A focus this soon after a Tab key belongs to the Tab traversal, not the next/previous keys. */
 const TAB_FOCUS_MS = 300
 
@@ -63,6 +65,8 @@ export function installModalTapFocus(
   let press: { editor: Editor; x: number; y: number; at: number } | null = null
   /** WebKit's compatibility mouse events for a press this module has just turned into editing. */
   let synthetic: { editor: Editor; until: number; caretPlaced: boolean } | null = null
+  let buttonPointer: number | null = null
+  let buttonMouseUntil = -Infinity
   let pointerType = ''
   // The last pointer-down, and the editor a press has started editing.
   let lastDown: { target: EventTarget | null; at: number } | null = null
@@ -76,7 +80,12 @@ export function installModalTapFocus(
     focusFromFramework(editor, { preventScroll: true })
     if (editor.ownerDocument.activeElement === editor) editing = editor
     onTapFocus?.(editor)
-    if (point) synthetic = { editor, until: performance.now() + 800, caretPlaced: offset !== null }
+    if (point)
+      synthetic = {
+        editor,
+        until: performance.now() + COMPATIBILITY_MOUSE_MS,
+        caretPlaced: offset !== null,
+      }
     if (offset === null) return
     try {
       editor.setSelectionRange(offset, offset)
@@ -89,6 +98,11 @@ export function installModalTapFocus(
     pointerType = event.pointerType
     const target = event.target
     lastDown = { target, at: performance.now() }
+    buttonMouseUntil = -Infinity
+    buttonPointer =
+      pointerType !== 'mouse' && target instanceof Element && target.closest('button')
+        ? event.pointerId
+        : null
     // Focused without a press and no keyboard yet: this tap starts the editing session. Give
     // WebKit preventScroll for it (it takes the latest focus options while no keyboard is up)
     // and leave the tap itself native.
@@ -111,6 +125,12 @@ export function installModalTapFocus(
       : null
   }
   const up = (event: PointerEvent) => {
+    // A long hold still activates Close on release. Start the mouse window
+    // here, independently of how long the button was held.
+    if (buttonPointer === event.pointerId) {
+      buttonPointer = null
+      buttonMouseUntil = performance.now() + COMPATIBILITY_MOUSE_MS
+    }
     const started = press
     press = null
     if (
@@ -122,7 +142,8 @@ export function installModalTapFocus(
       return
     focusEditor(started.editor, { x: event.clientX, y: event.clientY })
   }
-  const cancel = () => {
+  const cancel = (event: PointerEvent) => {
+    if (buttonPointer === event.pointerId) buttonPointer = null
     press = null
   }
   const mouse = (event: MouseEvent) => {
@@ -143,8 +164,14 @@ export function installModalTapFocus(
     }
     // A mouse or trackpad keeps its native press: its drag selects text.
     if (event.type !== 'mousedown' || event.detail === 0 || pointerType === 'mouse') return
+    const fromButton = performance.now() <= buttonMouseUntil
+    buttonMouseUntil = -Infinity
     if (!isEditable(target) || !needsFocus(target)) return
     event.preventDefault()
+    // A button can disappear on pointer-up (for example, Search Close). Its
+    // compatibility mousedown can land on the newly widened field before
+    // click suppression runs. Only an editor press may start editing here.
+    if (fromButton) return
     focusEditor(target, { x: event.clientX, y: event.clientY })
   }
   const labelClick = (event: MouseEvent) => {

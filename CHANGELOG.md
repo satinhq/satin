@@ -2,6 +2,25 @@
 
 Release dates are the day each version was published to npm, in UTC.
 
+## 0.6.0
+
+### Added
+
+- The build now warns when iOS probably can't make clean Dark, Clear and Tinted versions of your app icon. The warning says what to change. It never stops the build, and it runs anywhere the build runs.
+- The design skill has a guide to making an app icon: how to find an idea, how to draw it as an SVG with depth, and which effects iOS can't convert.
+- Set `columns={3}` on `NavigationSplitView` to keep a searchable list beside its detail. When space is tight, swipe in from the leading edge to open the sidebar. Compact windows use a stack. Existing split views keep their two-column layout.
+
+### Changed
+
+- On iPhone Duo with iOS 27.3 or later, Satin can place Back and toolbar icons below the status indicators on the right, folded or unfolded. If the app can't use that area, the controls stay in their usual positions.
+- The starter explains how to check an installed update and when to use a separate diagnostic build. Lint messages for private color variables now point to `semanticColor()` and `systemColor()`.
+
+### Fixed
+
+- Progress bars inside list rows now share the existing cell and fill the label width. Navigation links and navigation pickers keep the value and chevron beside a wrapping label.
+- With CSS fallback glass, toolbar and menu icons stay visible during a press and follow the drag.
+- Releasing Search’s Close button no longer immediately focuses the field again, even after a long press.
+
 ## 0.5.2
 
 ### Fixed

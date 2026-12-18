@@ -1,3 +1,4 @@
+import { blocksSplitPop } from './splitPop.ts'
 import type { RefObject } from 'react'
 import { rowBlocksNativeBack } from '../actions/recognizers.ts'
 import { horizontalDragBlocksBack } from './horizontalDrag.ts'
@@ -190,12 +191,7 @@ export function createBackSwipeContact(
     if (target && horizontalDragBlocksBack(target, changedTouch(event)?.clientX))
       return 'horizontal-control'
     if (target?.closest('[data-satin-role="zoomable"]')) return 'zoomable-content'
-    if (
-      split &&
-      (navigator.getState().entries.length <= 2 ||
-        target?.closest('[data-satin-pane]')?.getAttribute('data-satin-pane') === 'sidebar')
-    )
-      return 'split-layout'
+    if (split && blocksSplitPop(target, navigator.getState().entries.length)) return 'split-layout'
     if (horizontal !== appliedHorizontal) return 'layout-changing'
     if (earlyTouchArbitrationRef.current) return 'contact-already-owned'
     if (event.touches.length !== 1) return 'multiple-contacts'

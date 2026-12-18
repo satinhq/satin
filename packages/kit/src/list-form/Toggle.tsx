@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import { ListRowContentContext } from './listContext.ts'
 import { SensoryButton } from '../haptics/SensoryButton.tsx'
 import { ControlLens, trackThumbContact, type ControlLensHandle } from '../glass/ControlLens.tsx'
 import { onPressTouchDown } from '../press/session/dispatcher.ts'
@@ -303,7 +304,7 @@ function ToggleControl({
       }}
     >
       {row ? (
-        <>
+        <ListRowContentContext value={true}>
           <span data-satin-row-leading="true">{leading}</span>
           {subtitle === undefined ? (
             <span id={labelId} data-satin-row-label="true">
@@ -325,7 +326,7 @@ function ToggleControl({
               {switchVisual}
             </span>
           </span>
-        </>
+        </ListRowContentContext>
       ) : (
         switchVisual
       )}

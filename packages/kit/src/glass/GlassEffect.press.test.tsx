@@ -21,7 +21,10 @@ afterEach(() => {
   phases.length = 0
 })
 
-function mount() {
+function mount(
+  backend: 'webgpu' | 'fallback' = 'webgpu',
+  press: 'button' | 'bar' | 'menu' = 'button',
+) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal(
     'ResizeObserver',
@@ -40,8 +43,8 @@ function mount() {
   })
   act(() =>
     root.render(
-      <MaterialEffectContext value={{ backend: 'webgpu', regions, ready: true, registerTabs() {} }}>
-        <GlassEffect glass={Glass.regular.interactive()} press="button">
+      <MaterialEffectContext value={{ backend, regions, ready: true, registerTabs() {} }}>
+        <GlassEffect glass={Glass.regular.interactive()} press={press}>
           <button>Edit</button>
         </GlassEffect>
       </MaterialEffectContext>,
@@ -168,3 +171,16 @@ it("a tap on a text field's glass edge presses the glass and focuses its editor"
   // placeholder); no separate lift canvas is laid over the field.
   expect(glass.querySelector('[data-satin-glass-lift]')).toBeNull()
 })
+
+it.each(['bar', 'menu'] as const)(
+  'leaves the fallback %s label visible and preserves the GPU highlight',
+  press => {
+    for (const backend of ['fallback', 'webgpu'] as const) {
+      const glass = mount(backend, press)
+      const button = glass.querySelector('button')!
+      pointer('pointerdown', button)
+      pointer('pointerup', button)
+      expect(phases).toEqual(backend === 'fallback' ? [] : ['pressed', 'releasing'])
+    }
+  },
+)

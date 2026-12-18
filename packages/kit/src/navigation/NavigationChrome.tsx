@@ -1,3 +1,4 @@
+import { statusToolbarCapacity } from './statusColumn.ts'
 import { NavigationTitleSlot } from './NavigationTitleSlots.tsx'
 import { screenPrimaryScroller } from '../scroll/screenPrimary.ts'
 import { SymbolImage } from '../symbols/Symbol.tsx'
@@ -71,9 +72,10 @@ type NavigationChromeProps = Readonly<{
   backButtonRef?: Ref<HTMLButtonElement>
   backButtonVisualRef?: Ref<HTMLSpanElement>
   entries?: readonly RegistryScreenEntry<ScreenRegistry>[]
-  pane?: 'sidebar' | 'detail' | 'stack'
+  pane?: 'sidebar' | 'content' | 'detail' | 'stack'
   /** iPad tabs float over this plain stack, so its bar row is the tab capsule's row. */
   tabCapsuleRow?: boolean
+  railCapacity?: number
   onToggleSidebar?: () => void
   navigator: NavigatorStore
   titleElements: Map<string, HTMLElement>
@@ -90,13 +92,14 @@ export function NavigationChrome({
   entries = navigator.getState().entries as readonly RegistryScreenEntry<ScreenRegistry>[],
   pane = 'stack',
   tabCapsuleRow = false,
+  railCapacity,
   titleElements,
 }: NavigationChromeProps) {
   const chrome = useScreenChrome()
   const chromeStore = useContext(ScreenChromeContext)
   const screenNavigation = useScreenNavigation()
   const tabActive = useContext(TabActivityContext)
-  const webgpu = Boolean(useContext(MaterialEffectContext)?.backend)
+  const backend = useContext(MaterialEffectContext)?.backend
   // Chrome buttons are interactive glass: each glass takes the finger itself (GlassBackground).
   const topIndex = entries.length - 1
   const topEntry = entries[topIndex]
@@ -490,6 +493,11 @@ export function NavigationChrome({
     const scroller = screenPrimaryScroller(topScreen(host))
     return observeNavigationEdge(edge, scroller, statusEdgeOnly)
   }, [topEntry?.key, tabActive, pane, primaryRevision, statusEdgeOnly, edgeMoving])
+  const backInk = (
+    <span data-satin-navigation-back-ink="true">
+      <SymbolImage name="chevron.left" weight="semibold" />
+    </span>
+  )
   return (
     <>
       {(topDefinition?.navigation?.display !== 'none' || barHidden) && (
@@ -592,9 +600,10 @@ export function NavigationChrome({
           <ScreenToolbar
             key={entry.key}
             entryKey={entry.key}
+            railCapacity={statusToolbarCapacity(railCapacity, isBackVisible)}
             active={entry.key === topEntry?.key}
             motion={toolbarMotion.get(index)}
-            backVisible={entryBackVisible(entry, index)}
+            backVisible={!railCapacity && entryBackVisible(entry, index)}
             hasToolbar={chrome?.get(entry.key)?.hasToolbar}
             inlineLarge={
               screenNavigation(
@@ -632,12 +641,15 @@ export function NavigationChrome({
             <span
               ref={backButtonVisualRef}
               data-satin-navigation-back-visual="true"
-              data-satin-navigation-back-glass={webgpu || undefined}
+              data-satin-navigation-back-glass={backend ? true : undefined}
             >
               {needsBackGlass && <GlassBackground shape="circle" interactive />}
-              <span data-satin-navigation-back-ink="true">
-                <SymbolImage name="chevron.left" weight="semibold" />
-              </span>
+              {/* Chrome animates the ink's scale. Give CSS contact its own transform layer. */}
+              {backend === 'fallback' ? (
+                <span style={{ display: 'grid' }}>{backInk}</span>
+              ) : (
+                backInk
+              )}
             </span>
           </span>
         </Pressable>

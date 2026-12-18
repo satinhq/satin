@@ -188,7 +188,7 @@ Components, hooks and types for building the app.
 | [`NavigationDeclaration`](../public/structure.d.ts) | An app's primary navigation: either tabs, each owning a stack, or one stack. |  |  |
 | [`NavigationLink`](../public/controls.d.ts) | Pushes a declared route. In a split sidebar it highlights the current destination. In other `List` contexts it draws a disclosure row; elsewhere it is a plain pressable. Use `prefetch={signal => resource.prefetch(key, signal)}` to start loading on press-down; scrolling or swiping cancels speculative work. | Navigation does not use browser history. Route params must match the declared schema. | push; disclosure row |
 | [`NavigationLinkProps`](../public/controls.d.ts) | A destination route and its params (typed against the registered routes), plus the row's label and accessories. |  |  |
-| [`NavigationSplitView`](../public/runtime.d.ts) | Shows the declared root as a sidebar and pushes into a retained detail column. At compact width it collapses to a plain stack. A `NavigationStack` never splits by itself. | It renders an existing declared stack; it takes no modal or ad hoc root. | sidebar and detail; split view |
+| [`NavigationSplitView`](../public/runtime.d.ts) | Shows a sidebar and detail. With `columns={3}`, the first selection stays visible as a searchable list beside the detail. The sidebar slides over narrower splits. Compact windows show the same destinations as a stack. | It renders an existing declared stack; it takes no modal or ad hoc root. | sidebar and detail; split view |
 | [`NavigationSplitViewProps`](../public/runtime.d.ts) | Selects which declared primary stack the split view renders; inside a `Tab`, its own. |  |  |
 | [`NavigationStack`](../public/runtime.d.ts) | Renders an in-memory navigation stack. A primary stack's root comes from `defineNavigation`, never from JSX. Inside a `Sheet`, `modal` with a `root` makes a stack the sheet owns. | Navigation does not use browser history. Route params must match the declared schema. | navigation stack; push; back button |
 | [`NavigationStackProps`](../public/runtime.d.ts) | Either a declared primary stack (optionally naming its tab), or a modal stack inside a `Sheet` that declares its own root. |  |  |
@@ -1856,10 +1856,10 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Declaration graph fingerprints
 
-- `@satinhq/kit:007e5fb2adf07a270dcacf731e17d06fa1d65de34e5060b02c0c3f012d46505c`
+- `@satinhq/kit:faf0de027a5634e0ab6e544336f75aae1a358badd4519d4cfa42330fe9736e00`
 - `@satinhq/kit/vite:2a5c37d7a4a86a6f4e93516451716df9b5c73b3c81ac98509061536453d43207`
 - `@satinhq/kit/install:e080a0874c9490077cf9cbb117e03d5d58252226e9424d84101be7ee4454a422`
-- `@satinhq/kit/internal:12b72f2fc05b0b6cb5eeae7cc8a55a6feb2a768f61caacbdf88584facf38a909`
+- `@satinhq/kit/internal:7970d379b583262cb667d4c28c7c3ae599b772cd7bb13e217a0dfdb5e288486b`
 - `@satinhq/kit/unstable:f85e30fedcc3d4089f2b412a57596d0b1f87066c2d25f5b837ba9b85ea93614c`
 - `@satinhq/kit/server:7d2b996d9541bd82fd0936e0482554f3182ffe004be56928e590ad4c4c8c79bd`
 - `@satinhq/kit/testing:04a86ddf0741e53228777bd599cbd00ff503b9e216a1f86a9791fdbee1bd5e12`
@@ -1868,4 +1868,4 @@ The declarations below have no dedicated reviewed behavior metadata. Type-only d
 
 ## Framework source fingerprint
 
-SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: 2c64891bd1f34b8678eea9aa5f9a498ea8a6af4a93c2fbfce4ca92a4aad9b38f
+SHA-256 of sorted TS/TSX/CSS source paths and bytes, excluding tests: c996f7c3d5ab291606a545e95be24d7fcd7efdd48f8318487d6e24df21310f9e

@@ -34,6 +34,15 @@ function Example() {
 
 Put rows in a `Section`. Use `header` and `footer` for text that describes the group.
 
+A `ProgressView` directly in a list or section gets a row. Inside a
+`NavigationLink` label, it shares the link's cell. Put the title, bar and
+caption in a leading-aligned `VStack` to give the bar the label's width.
+
+A `NavigationLink` value or a `Picker` selection with `pickerStyle="navigationLink"`
+stays beside the label with the disclosure indicator.
+Long labels can wrap in the remaining width. Use `LabeledContent` for a
+value that should move below the label when space is tight.
+
 ## Choose a list style
 
 The default is `insetGrouped`. Set `listStyle` to `plain`, `grouped` or `sidebar` when the list needs a different row layout.

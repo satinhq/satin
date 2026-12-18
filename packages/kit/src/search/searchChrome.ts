@@ -1,12 +1,17 @@
 import type { NavigatorStore } from '../navigation/store.ts'
 
-/* The shared navigation bar and its edge host over a screen's scroll view. Same lookup as the
- * drawer's (SearchDrawer.tsx), which keeps a private copy until reference adopts this module. */
+/** Each column owns its own header and edge, even when the detail has a deeper stack. */
 export function navigationChromeOf(element: HTMLElement) {
+  const pane = element.closest<HTMLElement>('[data-satin-screen-container]')?.dataset.satinPane
+  const match = pane ? `[data-satin-pane="${pane}"]` : ''
   for (let node = element.parentElement; node; node = node.parentElement) {
-    const header = node.querySelector<HTMLElement>(':scope > [data-satin-navigation-chrome]')
+    const header = node.querySelector<HTMLElement>(
+      ':scope > [data-satin-navigation-chrome]' + match,
+    )
     if (header) {
-      const edge = node.querySelector<HTMLElement>(':scope > [data-satin-navigation-edge-host]')
+      const edge = node.querySelector<HTMLElement>(
+        ':scope > [data-satin-navigation-edge-host]' + match,
+      )
       return { header, edge }
     }
   }
@@ -23,7 +28,7 @@ export function stackedOver(
 ) {
   if (!navigator || !key) return false
   const pane = scroller?.closest<HTMLElement>('[data-satin-screen-container]')?.dataset.satinPane
-  if (pane === 'sidebar') return false
+  if (pane === 'sidebar' || pane === 'content') return false
   const entries = navigator.getState().entries
   const index = entries.findIndex(entry => entry.key === key)
   return index >= 0 && index < entries.length - 1

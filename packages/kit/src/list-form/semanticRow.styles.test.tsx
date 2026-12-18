@@ -3,10 +3,11 @@ import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
 import { afterEach, expect, it } from 'vitest'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { ProgressView } from '../controls/ProgressView.tsx'
 import { Pressable } from '../press/Pressable.tsx'
 import { HStack, VStack } from '../content/content.tsx'
-import { ListRow, NavigationRow } from './ListForm.tsx'
-import { Button } from '../public/controls.tsx'
+import { ListRow, NavigationRow, PickerRow, ValueRow } from './ListForm.tsx'
+import { Button, RowLabel } from '../public/controls.tsx'
 
 // A semantic content wrapper must receive the same proposal as a div. Otherwise
 // intrinsic album artwork shrink-wraps a header at 1000pt inside a 1194pt iPad row.
@@ -288,4 +289,65 @@ it('keeps single-child, presentation-sibling and HStack ListRows on their existi
   const link = stacked!.querySelector('[data-satin-row]')!
   expect(getComputedStyle(link).flexGrow).toBe('1')
   expect(getComputedStyle(link).paddingInline).toBe('0')
+})
+
+it('reserves a centred trailing accessory for navigation while generic value rows can wrap', () => {
+  const style = document.createElement('style')
+  style.textContent = frameworkStyleDeclarations().replaceAll('\n', ' ')
+  document.head.append(style)
+  const label = (
+    <RowLabel detail="415 requests · 9.9 s typical · just now">Long account title</RowLabel>
+  )
+  document.body.innerHTML = renderToStaticMarkup(
+    <>
+      <NavigationRow label={label} value="3 failed" onPress={() => {}} />
+      <ValueRow label={label} value="3 failed" />
+      <PickerRow
+        label="Status of the latest requests for this account"
+        value="failed"
+        options={[{ id: 'failed', label: '3 failed' }]}
+        presentation="navigation"
+        onNavigate={() => {}}
+        onChange={() => {}}
+      />
+    </>,
+  )
+  const [link, generic, picker] = document.querySelectorAll('[data-satin-row-value-content]')
+  expect(getComputedStyle(link!).flexWrap).toBe('nowrap')
+  expect(getComputedStyle(link!).alignItems).toBe('center')
+  expect(getComputedStyle(link!.querySelector('[data-satin-row-label]')!).flexShrink).toBe('1')
+  const trailing = link!.querySelector('[data-satin-row-trailing]')!
+  expect(getComputedStyle(trailing).maxWidth).toBe('50%')
+  expect(trailing.querySelector('[data-satin-settings-disclosure]')).toBeTruthy()
+  expect(getComputedStyle(generic!).flexWrap).toBe('wrap')
+  expect(getComputedStyle(picker!).flexWrap).toBe('nowrap')
+  expect(getComputedStyle(picker!.querySelector('[data-satin-row-label]')!).flexShrink).toBe('1')
+  expect(picker!.querySelector('[data-satin-settings-disclosure]')).toBeTruthy()
+})
+
+it('proposes the full row label width to a linear progress bar only', () => {
+  const style = document.createElement('style')
+  style.textContent = frameworkStyleDeclarations().replaceAll('\n', ' ')
+  document.head.append(style)
+  document.body.innerHTML = renderToStaticMarkup(
+    <>
+      <NavigationRow
+        label={
+          <VStack>
+            <ProgressView value={0.42} />
+          </VStack>
+        }
+      />
+      <NavigationRow
+        label={
+          <VStack>
+            <ProgressView />
+          </VStack>
+        }
+      />
+    </>,
+  )
+  const [linear, spinner] = document.querySelectorAll('[data-satin-content="vstack"]')
+  expect(getComputedStyle(linear!).width).toBe('100%')
+  expect(getComputedStyle(spinner!).width).toBe('fit-content')
 })

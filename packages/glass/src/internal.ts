@@ -113,6 +113,7 @@ export {
 export { type IconTone } from './lens/iconTone.ts'
 
 export {
+  interactivePressScale,
   INTERACTIVE_GLASS_PRESS,
   InteractivePress,
   GLASS_MENU_MORPH,
@@ -413,3 +414,5 @@ export {
   type SegmentFlight,
   type SegmentPose,
 } from './lens/segmentMotion.ts'
+
+export { InteractiveContact } from './lens/interactiveContact.ts'

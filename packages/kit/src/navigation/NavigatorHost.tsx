@@ -1,3 +1,7 @@
+import { STATUS_RESERVED_TOP, statusColumn } from './statusColumn.ts'
+import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
+import { SidebarEdge } from './SidebarEdge.tsx'
+import { navigatorSelectFromContent } from './store.ts'
 import { SheetChromeContext } from '../presentation/sheetChromeContext.ts'
 import { NavigationLayoutContext } from '../layout/navigationLayoutContext.ts'
 import { registerRowNavigationOwner, rowSwipeTouchAction } from '../actions/recognizers.ts'
@@ -40,7 +44,11 @@ import {
   cancelLivePressesForOwnedGesture,
   cancelPointerPressForOwnedGesture,
 } from '../press/gestureArbitration.ts'
-import { NavigatorContext, NavigationPaneContext } from './navigationContext.tsx'
+import {
+  NavigatorContext,
+  NavigationPaneContext,
+  NavigationDetailIndexContext,
+} from './navigationContext.tsx'
 import { NavigationChrome } from './NavigationChrome.tsx'
 import { backButtonVisible, resolveNavigationTitle } from './navigationChromeModel.ts'
 import type { InteractivePopGesture } from './interactivePop.ts'
@@ -78,6 +86,7 @@ import {
 import { bindTouchArbitration } from './touchArbitration.ts'
 import { bindScopedBackSwipe } from './scopedBackSwipe.ts'
 import { PaneGestureScopeContext, gestureScopeFlagEnabled } from '../gestures/scopeContext.ts'
+import { blocksSplitPop } from './splitPop.ts'
 import { createPointerPopHandlers } from './pointerPop.ts'
 import { DetailScrubSource, StackScrubSource, stackScrubHostStyle } from './ScrubSourceFrames.tsx'
 import {
@@ -112,6 +121,7 @@ export type NavigatorHostProps<Registry extends ScreenRegistry> = Omit<
     navigator: NavigatorStore<Registry>
     /** Explicit split-view host. Ordinary navigation stacks never adapt into columns. */
     adaptive?: boolean
+    columns?: 2 | 3
     /** Optional zero-state diagnostic sink; no samples are created when omitted. */
     onInteractivePopDiagnostic?: (diagnostic: InteractivePopDiagnostic) => void
   }>
@@ -119,6 +129,7 @@ export type NavigatorHostProps<Registry extends ScreenRegistry> = Omit<
 export function NavigatorHost<Registry extends ScreenRegistry>({
   navigator,
   adaptive = false,
+  columns = 2,
   trailing,
   onInteractivePopDiagnostic,
   style,
@@ -144,7 +155,16 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   const glass = useContext(MaterialEffectContext)
   const tabs = useContext(AdaptiveTabsContext)
   const scopedHorizontal = useContext(NavigationLayoutContext)
-  const horizontal = adaptive ? (scopedHorizontal ?? runtime.layoutClass.horizontal) : 'compact'
+  const { layoutViewport, insets } = runtime.metrics
+  const status =
+    !registerSheetChrome && !scopedHorizontal && insets?.right
+      ? statusColumn(runtime.metrics, readDeviceIdiom(), globalThis.navigator?.userAgent ?? '')
+      : undefined
+  const available = layoutViewport.width - (insets?.right ?? 0) - (insets?.left ?? 0)
+  const horizontal =
+    adaptive && (columns !== 3 || available >= 640)
+      ? (scopedHorizontal ?? runtime.layoutClass.horizontal)
+      : 'compact'
   const stackSourceRef = useRef<HTMLDivElement>(null)
   const detailSourceRef = useRef<HTMLDivElement>(null)
   // Capability is fixed for this host's lifetime. A gesture never changes owner.
@@ -201,10 +221,27 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     ),
   )
   const sidebarKey = `sidebar:${navigator.restoration?.key ?? ''}`
-  const [sidebarHidden, setSidebarHiddenState] = useState(
+  const split = appliedHorizontal === 'regular'
+  const three = split && columns === 3 && state.entries.length > 1
+  const overlay = three && available < 1064
+  const detailIndex = split ? (three ? 2 : 1) : 0
+  // Showing the transient folder picker must not change the saved wide-window preference.
+  const [pinnedHidden, setPinnedHidden] = useState(
     () => navigator.restoration?.scene.read(sidebarKey) === true,
   )
-  const split = appliedHorizontal === 'regular'
+  const [pickerOpen, setPickerOpen] = useState(false)
+  if (pickerOpen && !overlay) setPickerOpen(false)
+  const sidebarHidden = overlay
+    ? !pickerOpen
+    : columns === 3 && state.entries.length === 1
+      ? false
+      : pinnedHidden
+  // On iOS 27.3, the Duo uses a 340 pt list and a 280 pt folder overlay.
+  const duoColumns = columns === 3 && !!status?.capacity
+  const contentWidth = duoColumns
+    ? 340
+    : Math.min(404, Math.max(300, Math.round(available * 0.465)))
+  const pickerVisible = overlay && pickerOpen
   // The sidebar slides out or in (sidebarMotion.ts): the slide runs on the host's style, and
   // React renders only its start and end.
   const [sidebarMotion, setSidebarMotion] = useState<'hiding' | 'showing'>()
@@ -224,31 +261,67 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   }, [sidebarMotion])
   // Focus inside a sidebar being hidden moves to the detail column's Show Sidebar button.
   const sidebarFocusMoves = useRef(false)
-  const setSidebarHidden = (hidden: boolean) => {
-    navigator.restoration?.scene.write(sidebarKey, hidden)
+  const setSidebarHidden = useCallback(
+    (hidden: boolean) => {
+      if (overlay) setPickerOpen(!hidden)
+      else {
+        navigator.restoration?.scene.write(sidebarKey, hidden)
+        setPinnedHidden(hidden)
+      }
+      const host = hostRef.current
+      const focused = document.activeElement
+      sidebarFocusMoves.current =
+        hidden && !!focused?.closest?.('[data-satin-pane="sidebar"]') && !!host?.contains(focused)
+      const from = sidebarSlide.current?.value() ?? (sidebarHidden ? 0 : 1)
+      const velocity = sidebarSlide.current?.velocity() ?? 0
+      sidebarSlide.current?.cancel()
+      sidebarSlide.current = undefined
+      if (host && split) {
+        const slide = slideSidebar(
+          host,
+          from,
+          hidden ? 0 : 1,
+          () => {
+            if (sidebarSlide.current === slide) endSidebarSlide()
+          },
+          velocity,
+        )
+        sidebarSlide.current = slide
+        setSidebarMotion(hidden ? 'hiding' : 'showing')
+      }
+    },
+    [endSidebarSlide, navigator, overlay, sidebarHidden, sidebarKey, split],
+  )
+  const contentKey = state.entries[1]?.key
+  const lastContent = useRef(contentKey)
+  useLayoutEffect(() => {
+    if (pickerVisible && lastContent.current !== contentKey) setSidebarHidden(true)
+    lastContent.current = contentKey
+  }, [pickerVisible, contentKey, setSidebarHidden])
+  useLayoutEffect(() => {
+    if (!pickerVisible) return
     const host = hostRef.current
-    const focused = document.activeElement
-    sidebarFocusMoves.current =
-      hidden && !!focused?.closest?.('[data-satin-pane="sidebar"]') && !!host?.contains(focused)
-    const from = sidebarSlide.current?.value() ?? (sidebarHidden ? 0 : 1)
-    const velocity = sidebarSlide.current?.velocity() ?? 0
-    sidebarSlide.current?.cancel()
-    sidebarSlide.current = undefined
-    if (host && split) {
-      const slide = slideSidebar(
-        host,
-        from,
-        hidden ? 0 : 1,
-        () => {
-          if (sidebarSlide.current === slide) endSidebarSlide()
-        },
-        velocity,
-      )
-      sidebarSlide.current = slide
-      setSidebarMotion(hidden ? 'hiding' : 'showing')
+    const background = [
+      ...(host?.querySelectorAll<HTMLElement>(
+        ':scope > [data-satin-navigation-chrome]:not([data-satin-pane="sidebar"])',
+      ) ?? []),
+    ]
+    for (const bar of background) bar.inert = true
+    host
+      ?.querySelector<HTMLElement>('[data-satin-pane="sidebar"] [data-satin-sidebar-toggle]')
+      ?.focus()
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setSidebarHidden(true)
+      }
     }
-    setSidebarHiddenState(hidden)
-  }
+    host?.addEventListener('keydown', escape)
+    return () => {
+      for (const bar of background) bar.inert = false
+      host?.removeEventListener('keydown', escape)
+    }
+  }, [pickerVisible, setSidebarHidden])
   // A sidebar sliding away takes no input: its screen is inert (interactionBlocked) and so is
   // its chrome, whose buttons sit outside that screen.
   useLayoutEffect(() => {
@@ -261,7 +334,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
       sidebarFocusMoves.current = false
       hostRef.current
         ?.querySelector<HTMLElement>(
-          ':scope > [data-satin-navigation-chrome][data-satin-pane="detail"] [data-satin-sidebar-toggle]',
+          ':scope > [data-satin-navigation-chrome]:not([data-satin-pane="sidebar"]) [data-satin-sidebar-toggle]',
         )
         ?.focus()
     }
@@ -271,8 +344,8 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
   }, [sidebarMotion])
   // A layout change (rotation, a narrower window) or unmounting ends a slide at its end.
   useEffect(() => {
-    if (!split && sidebarSlide.current) endSidebarSlide()
-  }, [split, endSidebarSlide])
+    if (sidebarSlide.current) endSidebarSlide()
+  }, [split, overlay, endSidebarSlide])
   useEffect(() => () => sidebarSlide.current?.cancel(), [])
   const nativeSourceRef = split ? detailSourceRef : stackSourceRef
   const inputEntry = state.entries.findLast(entry => entry.transition.phase !== 'exiting')
@@ -298,19 +371,19 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
       glass.preparedScreenKey !== inputEntry?.key,
     )
   const paneEntries = useMemo(
-    () => (split ? state.entries.slice(1) : state.entries),
-    [split, state.entries],
+    () => (detailIndex ? state.entries.slice(detailIndex) : state.entries),
+    [detailIndex, state.entries],
   )
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
     return registerNavigationKeyboard({
       host,
-      enabled: () => tabActive && horizontal === appliedHorizontal,
+      enabled: () => tabActive && !pickerVisible && horizontal === appliedHorizontal,
       canPop: () => {
         const entries = navigator.getState().entries
         return (
-          entries.length > (split ? 2 : 1) &&
+          entries.length > detailIndex + 1 &&
           navigator[navigatorTransitionRuntime].descriptors().length === 0
         )
       },
@@ -318,10 +391,14 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
         navigator.pop()
       },
     })
-  }, [navigator, tabActive, horizontal, appliedHorizontal, split])
+  }, [navigator, tabActive, horizontal, appliedHorizontal, split, detailIndex, pickerVisible])
   // Fresh iOS 27 captures: mini portrait (744 pt) uses 296 pt; landscape
   // (1133 pt) and Pro use 320 pt. Follow the window, not physical device size.
-  const sidebarWidth = runtime.metrics.layoutViewport.width <= 744 ? 296 : sidebarTokens.width
+  const sidebarWidth = duoColumns
+    ? 280
+    : runtime.metrics.layoutViewport.width <= 744
+      ? 296
+      : sidebarTokens.width
   const initialSelectionAvailable = useRef(horizontal === 'regular' && state.entries.length === 1)
   const claimInitialSelection = useCallback(() => {
     const available = initialSelectionAvailable.current
@@ -335,6 +412,22 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     }),
     [navigator],
   )
+  const contentNavigator = useMemo(
+    () => ({ ...navigator, push: navigator[navigatorSelectFromContent] }),
+    [navigator],
+  )
+  const detail = state.entries[2]
+  const identity =
+    three && detail ? navigator.registry.resolve(detail.screenId)?.splitSelection : undefined
+  const nextContent = {
+    mode: three ? ('split' as const) : ('stack' as const),
+    entry: detail,
+    identity:
+      typeof identity === 'function' ? identity(detail?.params) : (identity ?? detail?.screenId),
+  }
+  const [contentSelection] = useState(() => createSplitSelectionStore(nextContent))
+  contentSelection.update(nextContent)
+  useLayoutEffect(() => contentSelection.publish())
   const selectionEntry = state.entries[1]
   const selectionDefinition = selectionEntry
     ? navigator.registry.resolve(selectionEntry.screenId)
@@ -413,10 +506,9 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     return registerRowNavigationOwner(
       host,
       target =>
-        !target.closest('[data-satin-pane="sidebar"]') &&
         tabActive &&
         horizontal === appliedHorizontal &&
-        (!split || navigator.getState().entries.length > 2) &&
+        (!split || !blocksSplitPop(target, navigator.getState().entries.length)) &&
         navigator[navigatorTransitionRuntime].canBeginInteractivePop(),
     )
   }, [navigator, tabActive, horizontal, appliedHorizontal, split])
@@ -536,7 +628,15 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
           ? sidebarWidth + (nativeNavigation ? 0 : 2 * sidebarTokens.inset)
           : 0
       const detailBounds =
-        split && nativeNavigation ? detailSourceRef.current?.getBoundingClientRect() : undefined
+        split && nativeNavigation
+          ? detailSourceRef.current?.getBoundingClientRect()
+          : three
+            ? host
+                .querySelector<HTMLElement>(
+                  ':scope > [data-satin-navigation-chrome][data-satin-pane="detail"]',
+                )
+                ?.getBoundingClientRect()
+            : undefined
       const geometry = {
         // Right to left, the sidebar is on the right and the detail column starts at the left.
         left: detailBounds?.left ?? bounds.left + (layoutDirection === 'rtl' ? 0 : sidebarOffset),
@@ -700,6 +800,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     sidebarMotion,
     sidebarWidth,
     split,
+    three,
     nativeNavigation,
     layoutDirection,
   ])
@@ -768,10 +869,13 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     interactiveControllerRef,
   })
 
+  const railCapacity = !tabs.height && layoutDirection !== 'rtl' ? status?.capacity : undefined
   const hostStyle = {
     ...style,
     ...(!split && nativeNavigation ? stackScrubHostStyle : {}),
     ...sidebarCssTokens,
+    '--satin-status-actions-top': railCapacity ? `${STATUS_RESERVED_TOP}px` : undefined,
+    '--satin-content-width': `${contentWidth}px`,
     '--satin-sidebar-width': `${sidebarWidth}px`,
     '--satin-sidebar-tabs-height': `${split && !registerSheetChrome && tabs.height ? sidebarTokens.tabReserve : 0}px`,
     '--satin-navigation-tabs-height': `${!registerSheetChrome && tabs.height ? sidebarTokens.tabReserve : 0}px`,
@@ -790,6 +894,7 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
     // covering a mounted screen never discards its live state.
     if (
       (!split || committedNavigators.has(navigator)) &&
+      index >= detailIndex &&
       !paintedScreens.has(index) &&
       navigator[navigatorRestoredMounts].has(entry.key)
     )
@@ -801,7 +906,9 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
 
     // Row sources belong to this pane. A sibling entering or leaving must not
     // change inherited styles throughout a retained list.
-    const pushed = index > (split ? 1 : 0)
+    const pushed = index > detailIndex
+    const middle = three && index === 1
+    const pane = !split ? 'stack' : index === 0 ? 'sidebar' : middle ? 'content' : 'detail'
     const Screen = definition.component
     return (
       <ScreenContainer
@@ -815,12 +922,13 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
             '--satin-row-compositor-touch-action': pushed ? 'pan-y' : 'auto',
           } as CSSProperties
         }
-        contentFirst={horizontal === 'regular' && index > (split ? 1 : 0)}
+        contentFirst={horizontal === 'regular' && index > detailIndex}
         key={entry.key}
         entry={entry as RegistryScreenEntry<ScreenRegistry>}
         // Readiness gates new scrubs, never destination taps or scrolling.
         // Rear parallax and vertical scrolling have independent owners.
         interactionBlocked={
+          (pickerVisible && index > 0) ||
           (split && index === 0 && sidebarMotion === 'hiding') ||
           entry.transition.phase === 'exiting' ||
           state.entries.some(
@@ -829,9 +937,9 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
               gestureOwnsTransition(screen.transition.controller),
           )
         }
-        data-satin-pane={split ? (index === 0 ? 'sidebar' : 'detail') : 'stack'}
+        data-satin-pane={pane}
         data-satin-row-compositor-disabled={pushed ? 'true' : 'false'}
-        isCovered={split && index === 0 ? false : isEntryCovered(state.entries, index)}
+        isCovered={index < detailIndex ? false : isEntryCovered(state.entries, index)}
         prepareMotion={compositedScreens.has(index)}
         renderSuspended={!split && !paintedScreens.has(index)}
         navigator={navigator as NavigatorStore}
@@ -850,11 +958,21 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
         }}
       >
         <NavigatorContext
-          value={(split && index === 0 ? sidebarNavigator : navigator) as NavigatorStore}
+          value={
+            (split && index === 0
+              ? sidebarNavigator
+              : middle
+                ? contentNavigator
+                : navigator) as NavigatorStore
+          }
         >
-          <NavigationPaneContext value={split ? (index === 0 ? 'sidebar' : 'detail') : 'stack'}>
-            <Screen />
-          </NavigationPaneContext>
+          <NavigationDetailIndexContext value={detailIndex}>
+            <NavigationPaneContext value={pane}>
+              <SplitContext value={middle ? contentSelection : splitSelection}>
+                <Screen />
+              </SplitContext>
+            </NavigationPaneContext>
+          </NavigationDetailIndexContext>
         </NavigatorContext>
       </ScreenContainer>
     )
@@ -868,6 +986,11 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
               {...props}
               ref={hostRef}
               data-satin-navigator-host="true"
+              data-satin-status-column={status ? 'right' : undefined}
+              data-satin-rail-capacity={railCapacity || undefined}
+              data-satin-duo-columns={duoColumns || undefined}
+              data-satin-columns={three ? '3' : undefined}
+              data-satin-sidebar-overlay={overlay || undefined}
               data-satin-navigation-layout={split ? 'split' : 'stack'}
               data-satin-sidebar-hidden={split && sidebarHidden ? 'true' : undefined}
               data-satin-sidebar-motion={split ? sidebarMotion : undefined}
@@ -894,19 +1017,24 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
                 }
               >
                 {state.entries[0] && renderScreen(state.entries[0], 0)}
+                {columns === 3 && state.entries[1] && renderScreen(state.entries[1], 1)}
                 <DetailScrubSource
                   direction={layoutDirection}
                   enabled={split && nativeNavigation}
                   sourceRef={detailSourceRef}
                   left={
-                    sidebarMotion
-                      ? `calc(${sidebarWidth}px * var(--satin-sidebar-reveal, ${sidebarHidden ? 0 : 1}))`
-                      : sidebarHidden
-                        ? 0
-                        : sidebarWidth
+                    three
+                      ? 'var(--satin-detail-start)'
+                      : sidebarMotion
+                        ? `calc(${sidebarWidth}px * var(--satin-sidebar-reveal, ${sidebarHidden ? 0 : 1}))`
+                        : sidebarHidden
+                          ? 0
+                          : sidebarWidth
                   }
                 >
-                  {state.entries.slice(1).map((entry, index) => renderScreen(entry, index + 1))}
+                  {state.entries
+                    .slice(columns - 1)
+                    .map((entry, index) => renderScreen(entry, index + columns - 1))}
                 </DetailScrubSource>
               </ReachabilityRoute>
               {split && (
@@ -915,20 +1043,47 @@ export function NavigatorHost<Registry extends ScreenRegistry>({
                   navigator={navigator as NavigatorStore}
                   entries={state.entries.slice(0, 1)}
                   pane="sidebar"
-                  onToggleSidebar={() => setSidebarHidden(true)}
+                  onToggleSidebar={
+                    columns === 3 && !three ? undefined : () => setSidebarHidden(true)
+                  }
                   titleElements={new Map()}
                 />
               )}
-              {split && state.entries.length === 1 && (
+              {three && (
+                <NavigationChrome
+                  motion={chromeMotion}
+                  navigator={navigator as NavigatorStore}
+                  entries={state.entries.slice(1, 2)}
+                  pane="content"
+                  onToggleSidebar={sidebarHidden ? () => setSidebarHidden(false) : undefined}
+                  titleElements={new Map()}
+                />
+              )}
+              {overlay && sidebarHidden && (
+                <SidebarEdge rtl={layoutDirection === 'rtl'} open={() => setSidebarHidden(false)} />
+              )}
+              {pickerVisible && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-satin-sidebar-dismiss=""
+                  aria-label="Dismiss Sidebar"
+                  onClick={() => setSidebarHidden(true)}
+                />
+              )}
+              {split && state.entries.length === detailIndex && (
                 <div data-satin-split-placeholder="true">Select an item</div>
               )}
               <NavigationChrome
                 motion={chromeMotion}
                 trailing={trailing}
+                railCapacity={railCapacity}
                 entries={paneEntries}
                 pane={split ? 'detail' : 'stack'}
                 tabCapsuleRow={!split && !registerSheetChrome && tabs.height > 0}
-                onToggleSidebar={split && sidebarHidden ? () => setSidebarHidden(false) : undefined}
+                onToggleSidebar={
+                  split && !three && sidebarHidden ? () => setSidebarHidden(false) : undefined
+                }
                 backButtonMaskRef={navigationBackButtonMask}
                 backButtonRef={navigationBackButton}
                 backButtonVisualRef={navigationBackButtonVisual}

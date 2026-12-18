@@ -224,21 +224,28 @@ export function NavigationStack<R extends Routes = RegisteredRoutes, D = Registe
   return props.modal ? <ModalStack {...props} /> : <PrimaryStack tab={props.tab} />
 }
 /** Selects which declared primary stack the split view renders; inside a `Tab`, its own. */
-export type NavigationSplitViewProps<D = RegisteredNavigation> = { tab?: TabId<D> }
-/** Shows the declared root as a sidebar and pushes into a retained detail column. At compact
- * width it collapses to a plain stack. A `NavigationStack` never splits by itself. */
+export type NavigationSplitViewProps<D = RegisteredNavigation> = {
+  tab?: TabId<D>
+  /** Retain the first destination as a selectable content column beside its detail. */
+  columns?: 2 | 3
+}
+/** Shows a sidebar and detail. With `columns={3}`, the first selection stays visible as a
+ * searchable list beside the detail. The sidebar slides over narrower splits. Compact windows
+ * show the same destinations as a stack. */
 export function NavigationSplitView<D = RegisteredNavigation>(props: NavigationSplitViewProps<D>) {
   if ('root' in props || 'params' in props || 'modal' in props)
     throw new Error('NavigationSplitView uses a declared primary sidebar root')
-  return <PrimaryStack tab={props.tab} split />
+  return <PrimaryStack tab={props.tab} split columns={props.columns} />
 }
 function StackHost({
   navigator,
   adaptive,
+  columns,
   primary,
 }: {
   navigator: NavigatorStore
   adaptive?: boolean
+  columns?: 2 | 3
   primary: boolean
 }) {
   const [chrome] = useState(createScreenChrome)
@@ -247,13 +254,21 @@ function StackHost({
     <ScreenChromeContext value={chrome}>
       <NestedStackContext value={true}>
         <TabRegistrationContext value={primary ? tabRegistration : null}>
-          <NavigatorHost navigator={navigator} adaptive={adaptive ?? false} />
+          <NavigatorHost navigator={navigator} adaptive={adaptive ?? false} columns={columns} />
         </TabRegistrationContext>
       </NestedStackContext>
     </ScreenChromeContext>
   )
 }
-function PrimaryStack({ tab, split = false }: { tab?: string; split?: boolean }) {
+function PrimaryStack({
+  tab,
+  split = false,
+  columns,
+}: {
+  tab?: string
+  split?: boolean
+  columns?: 2 | 3
+}) {
   const runtime = useAppContext()
   const owningTab = useContext(PrimaryTabContext)
   const nested = useContext(NestedStackContext)
@@ -271,7 +286,7 @@ function PrimaryStack({ tab, split = false }: { tab?: string; split?: boolean })
       runtime.mountedStacks.delete(id)
     }
   }, [runtime, id])
-  return <StackHost navigator={navigator} adaptive={split} primary />
+  return <StackHost navigator={navigator} adaptive={split} columns={columns} primary />
 }
 function ModalStack({ root, params }: { root: string; params?: unknown }) {
   const runtime = useAppContext()

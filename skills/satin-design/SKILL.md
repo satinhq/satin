@@ -116,7 +116,8 @@ Load the one that matches the decision in front of you.
 | Spacing, insets, corner shapes, capsules | [references/spacing-and-shape.md](references/spacing-and-shape.md) |
 | Glass, materials, depth | [references/materials.md](references/materials.md) |
 | Animation and feedback | [references/motion.md](references/motion.md) |
-| Symbols, images, the app icon | [references/icons.md](references/icons.md) |
+| Symbols and images | [references/icons.md](references/icons.md) |
+| Making an app icon, or fixing one that looks wrong in Dark or Clear | [references/app-icon.md](references/app-icon.md) |
 | Labels, empty, loading and error states, destructive actions | [references/copy-and-states.md](references/copy-and-states.md) |
 | Text size, VoiceOver, contrast, Reduce Motion | [references/accessibility.md](references/accessibility.md) |
 | Applying a custom brand | [references/custom-brand.md](references/custom-brand.md) |
