@@ -326,7 +326,7 @@ export function ToolbarGlass() {
       const backGlass = backGlassFrame(backVisual, frameOf)
       for (const placement of placements) {
         const stableCanvas = placement === 'bottom' && layout.width > 0
-        const selector = `[data-satin-navigation-toolbar-slot="${placement}"]`
+        const selector = `[data-satin-navigation-toolbar-slot="${placement}"]:not([data-satin-rail-occluded])`
         // A screen presenting search has given its items way to the field: it owns no glass.
         const slot = (toolbar: HTMLElement | undefined) =>
           toolbar && !toolbarSearchHidden(toolbar)
@@ -622,6 +622,8 @@ export function ToolbarGlass() {
       attributes: true,
       attributeFilter: [
         'data-satin-toolbar-motion',
+        'data-satin-status-rail',
+        'data-satin-rail-occluded',
         'data-satin-entry-toolbar-active',
         'data-satin-menu-emerged',
         'data-satin-navigation-back-visible',

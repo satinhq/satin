@@ -89,6 +89,7 @@ export interface NavigatorStore<
 > extends NavigatorActions<Registry> {
   readonly registry: Registry
   readonly restoration?: NavigatorRestoration
+  readonly [navigatorSelectFromContent]: NavigatorActions<Registry>['selectDetail']
   readonly [navigatorRestoredMounts]: Set<string>
   /** Installs a decoded path atomically without replaying transitions. */
   activatePath(path: readonly SerializedRoute[]): boolean
@@ -105,6 +106,7 @@ export interface NavigatorScrollRuntime {
   bind(entryKey: string, registry: ScrollSurfaceRegistry): () => void
 }
 
+export const navigatorSelectFromContent = Symbol('satin.navigator.select-from-content')
 export const navigatorScrollRuntime = Symbol('satin.navigator.scroll-runtime')
 
 export interface NavigatorTransitionRuntime {
@@ -524,6 +526,34 @@ export function createNavigator<Registry extends ScreenRegistry>(
     },
   })
 
+  // Both selection columns settle and capture the old path before replacing its suffix.
+  const selectAfter =
+    (depth: 1 | 2): NavigatorActions<Registry>['selectDetail'] =>
+    (id, ...arguments_) => {
+      runOperation('selectDetail', () => {
+        assertRegistered(registry, id)
+        // Settle before replacing the branch, including interactive cancellation.
+        for (const descriptor of transitionRuntime.descriptors()) {
+          if (descriptor.interactive) descriptor.controller.cancel()
+          else descriptor.controller.finish()
+        }
+        focusRuntime.capture(state.entries.map(entry => entry.key))
+        prepareKeyboardForNavigation()
+        const captured = captureEntries(
+          state,
+          state.entries.map(entry => entry.key),
+        )
+        const controller = createSettledController()
+        const entry = createEntry(id, arguments_[0], controller)
+        focusRuntime.request(entry.key, 'select-detail')
+        publish({
+          entries: [
+            ...captured.entries.slice(0, depth),
+            { ...entry, transition: { controller, phase: 'settled' } },
+          ],
+        })
+      })
+    }
   const navigator: NavigatorStore<Registry> = {
     [navigatorRestoredMounts]: restoredMounts,
     [navigatorFocusRuntime]: focusRuntime,
@@ -573,27 +603,8 @@ export function createNavigator<Registry extends ScreenRegistry>(
     },
     getState,
     subscribe,
-    selectDetail(id, ...arguments_) {
-      runOperation('selectDetail', () => {
-        assertRegistered(registry, id)
-        // Settle before replacing the branch, including interactive cancellation.
-        for (const descriptor of transitionRuntime.descriptors()) {
-          if (descriptor.interactive) descriptor.controller.cancel()
-          else descriptor.controller.finish()
-        }
-        focusRuntime.capture(state.entries.map(entry => entry.key))
-        prepareKeyboardForNavigation()
-        const captured = captureEntries(
-          state,
-          state.entries.map(entry => entry.key),
-        )
-        const root = captured.entries[0]!
-        const controller = createSettledController()
-        const entry = createEntry(id, arguments_[0], controller)
-        focusRuntime.request(entry.key, 'select-detail')
-        publish({ entries: [root, { ...entry, transition: { controller, phase: 'settled' } }] })
-      })
-    },
+    selectDetail: selectAfter(1),
+    [navigatorSelectFromContent]: selectAfter(2),
     push(id, ...arguments_) {
       return runOperation('push', () => {
         assertRegistered(registry, id)

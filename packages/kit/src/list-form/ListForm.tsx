@@ -580,6 +580,7 @@ export type RowProps = RowActionsProps &
     destructive?: boolean
     className?: string
     value?: ReactNode
+    valueLayout?: 'navigation' | 'wrapping'
     accessibilityLabel?: string
   }
 export const Row: ForwardRefExoticComponent<RowProps & RefAttributes<HTMLButtonElement>> =
@@ -597,6 +598,7 @@ export const Row: ForwardRefExoticComponent<RowProps & RefAttributes<HTMLButtonE
       destructive = false,
       className,
       value,
+      valueLayout = 'wrapping',
       accessibilityLabel,
     },
     ref,
@@ -623,10 +625,10 @@ export const Row: ForwardRefExoticComponent<RowProps & RefAttributes<HTMLButtonE
       </>
     )
     const content = (
-      <>
+      <ListRowContentContext value={true}>
         <span data-satin-row-leading="true">{leading}</span>
-        {value == null ? labels : <span data-satin-row-value-content="true">{labels}</span>}
-      </>
+        {value == null ? labels : <span data-satin-row-value-content={valueLayout}>{labels}</span>}
+      </ListRowContentContext>
     )
     const shared = {
       className,
@@ -688,7 +690,9 @@ export function RowIcon({ symbol, color }: RowIconProps) {
   )
 }
 export function NavigationRow(props: Omit<RowProps, 'trailing'> & { trailing?: ReactNode }) {
-  return <Row {...props} trailing={props.trailing ?? <DisclosureIndicator />} />
+  return (
+    <Row {...props} valueLayout="navigation" trailing={props.trailing ?? <DisclosureIndicator />} />
+  )
 }
 export function ValueRow(props: Omit<RowProps, 'onPress'> & { value: ReactNode }) {
   return <Row {...props} />
@@ -826,12 +830,13 @@ export function PickerRow({
   const navigate = presentation === 'navigation'
   if (navigate && !onNavigate)
     throw new Error('PickerRow navigation presentation requires onNavigate.')
+  const PickerContent = navigate ? NavigationRow : Row
   const valueLabel = pickerSelection(options, value) ?? value
   // A selected Label shows as its icon and title in the accent colour (iOS 27 native reference menu rest).
   const decoratedValue = !navigate && selected !== undefined && isDecorated(selected)
   return (
     <div style={style} data-satin-picker="true" data-satin-picker-mode={presentation}>
-      <Row
+      <PickerContent
         label={label}
         leading={leading}
         value={
@@ -865,7 +870,6 @@ export function PickerRow({
             />
           )
         }
-        trailing={navigate ? <DisclosureIndicator /> : undefined}
         disabled={disabled}
         onPress={navigate ? onNavigate : undefined}
         accessibilityLabel={navigate ? `${label}, ${valueLabel}` : undefined}

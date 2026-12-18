@@ -1,3 +1,4 @@
+import { NavigationPaneContext } from '../navigation/navigationContext.tsx'
 import { readDeviceIdiom } from '../layout/deviceIdiom.ts'
 import {
   Children,
@@ -94,8 +95,8 @@ export type DefaultToolbarItemProps = {
 export function DefaultToolbarItem({ kind }: DefaultToolbarItemProps) {
   const slots = useContext(ToolbarSlotsContext)
   const report = useContext(SearchToolbarItemContext)
-  // iPad search is owned by the navigation column's trailing slot.
-  const destination = readDeviceIdiom() === 'pad' ? undefined : slots.bottom
+  const pane = useContext(NavigationPaneContext)
+  const destination = readDeviceIdiom() === 'pad' && pane !== 'content' ? undefined : slots.bottom
   const [element, setElement] = useState<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     report?.(element)

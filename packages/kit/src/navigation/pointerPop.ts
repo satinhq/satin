@@ -1,3 +1,4 @@
+import { blocksSplitPop } from './splitPop.ts'
 // The back gesture driven by pointer events: the fallback when the installed native scroller
 // does not drive the pop (no ScrollTimeline), and the pointer half of arbitration on every host
 // (a recognized touch contact cancels the pointer press this tracks). Touch contacts are
@@ -126,10 +127,10 @@ export function createPointerPopHandlers(context: PointerPopContext) {
       return
     if (
       (split &&
-        (navigator.getState().entries.length <= 2 ||
-          (event.target as Element)
-            .closest('[data-satin-pane]')
-            ?.getAttribute('data-satin-pane') === 'sidebar')) ||
+        blocksSplitPop(
+          event.target instanceof Element ? event.target : null,
+          navigator.getState().entries.length,
+        )) ||
       horizontal !== appliedHorizontal ||
       event.pointerType === 'mouse'
     )

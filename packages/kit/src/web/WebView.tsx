@@ -11,6 +11,7 @@ import {
   NavigatorContext,
   ScreenContext,
   NavigationPaneContext,
+  NavigationDetailIndexContext,
 } from '../navigation/navigationContext.tsx'
 import { ROW_BACK_EDGE_WIDTH } from '../navigation/horizontalDrag.ts'
 import { webURL } from './urlPolicy.ts'
@@ -127,12 +128,20 @@ function useFrameBackEdge() {
   const navigator = useContext(NavigatorContext)
   const screen = useContext(ScreenContext)
   const pane = useContext(NavigationPaneContext)
+  const detailIndex = useContext(NavigationDetailIndexContext)
   const canGoBack = () => {
-    if (!navigator || !screen || screen.lifecycle.isCovered || pane === 'sidebar') return false
+    if (
+      !navigator ||
+      !screen ||
+      screen.lifecycle.isCovered ||
+      pane === 'sidebar' ||
+      pane === 'content'
+    )
+      return false
     const entries = navigator.getState().entries
     const index = entries.findIndex(entry => entry.key === screen.key)
     // Keep the original touch target mounted until the exiting screen itself unmounts.
-    return index > (pane === 'detail' ? 1 : 0)
+    return index > (pane === 'detail' ? detailIndex : 0)
   }
   return useSyncExternalStore(
     navigator?.subscribe ?? subscribeWithoutNavigator,

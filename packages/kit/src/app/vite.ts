@@ -6,6 +6,7 @@ import { mediaTypes } from './mediaTypes.ts'
 import { extname } from 'node:path'
 import { imageAssets } from '../image/vite.ts'
 import { generateAppIcons, generateStartupImage } from './icons.ts'
+import { iconConversionWarning } from './iconConversion.ts'
 import { generateWebClipProfile } from './mdm.ts'
 import { launchScreenMarkup, prelaunchCSS } from './launchScreen.ts'
 import { startupImages } from './startup.ts'
@@ -222,6 +223,7 @@ export function satinAppFixtures(
         }
         building = config.command === 'build'
         production = config.command === 'build' && config.isProduction
+        const checkedIcons = new Set<string>()
         for (const { app } of fixtures) {
           const warning = platformBuildWarning(
             app,
@@ -261,6 +263,17 @@ export function satinAppFixtures(
                 `Invalid Satin app definition at icons[${index}].src: missing public file ${icon.src}`,
               )
             }
+          }
+          const touchIcon = app.icons.find(icon => icon.type === 'image/png') ?? app.icons[0]!
+          if (building && touchIcon.type !== 'image/svg+xml' && !checkedIcons.has(touchIcon.src)) {
+            checkedIcons.add(touchIcon.src)
+            const file = touchIcon.src.slice(base.length)
+            const iconWarning = await iconConversionWarning(
+              app.name,
+              touchIcon.src,
+              generatedIcons.get(file) ?? (await readFile(resolve(config.publicDir, file))),
+            )
+            if (iconWarning) config.logger.warn(iconWarning)
           }
           const launchIcon =
             app.launchScreen?.icon ??

@@ -257,6 +257,8 @@ export function GlassEffect({
   // Button-like glass also answers with its label highlight (labels stay live DOM above the glass).
   const highlight = (phase: 'pressed' | 'releasing' | 'rest', epoch: number) => {
     if (!press || !element.current) return
+    // CSS carries the live ink with the material. Only the GPU paints a replacement highlight.
+    if (liquid?.backend === 'fallback' && (press === 'bar' || press === 'menu')) return
     glassPressHighlight(
       {
         host: element.current,
@@ -690,7 +692,7 @@ export function GlassBackground({
       yieldsTo: owner => owner !== 'back-swipe' || !yieldsBackSwipe,
       region: () => id,
       send: (phase, point, epoch) => {
-        if (phase !== 'dragging')
+        if (phase !== 'dragging' && liquid.backend !== 'fallback')
           glassPressHighlight(
             { host, labels: [...host.children].filter(child => !child.matches('canvas')) },
             phase,
@@ -723,7 +725,7 @@ export function GlassBackground({
       contact.end('rest')
       glassRegionClock.forget(id)
     }
-  }, [interactive, liquid?.regions, id])
+  }, [interactive, liquid?.regions, liquid?.backend, id])
   return (
     <>
       <canvas

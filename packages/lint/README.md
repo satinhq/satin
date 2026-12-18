@@ -96,9 +96,13 @@ Content components such as `Text` and `VStack` are the recommended default vocab
 
 
 App source must not read `--satin-*` CSS variables. `no-private-css-variable`
-checks CSS values, inline styles and JavaScript strings. Use `Overlay`,
-`SafeAreaInset`, public component props, or `useSafeAreaInsets` instead. The
-framework lab can explicitly use `--allow-internal`; production apps must not.
+checks CSS values, inline styles and JavaScript strings. For colors, import
+`semanticColor` or `systemColor` from `@satinhq/kit`. Replace
+`var(--satin-secondary-label)` with `semanticColor('secondaryLabel')` in a
+style prop. For a named palette color, use `systemColor('blue')`.
+
+For layout, use `Overlay`, `SafeAreaInset`, public component props or
+`useSafeAreaInsets`. Only the framework lab may use `--allow-internal`.
 
 `no-global-focus-reset` rejects document-wide removal of focus outlines. Satin
 owns non-keyboard outline suppression on the active element; hardware-keyboard

@@ -12,7 +12,10 @@ type ScreenContextValue = Readonly<{
   scrollRegistry: ScrollSurfaceRegistry
 }>
 
-export const NavigationPaneContext = createContext<'stack' | 'sidebar' | 'detail'>('stack')
+export const NavigationDetailIndexContext = createContext(1)
+export const NavigationPaneContext = createContext<'stack' | 'sidebar' | 'content' | 'detail'>(
+  'stack',
+)
 
 const EMPTY_LIFECYCLE_CALLBACKS: ScreenLifecycleCallbacks = Object.freeze({})
 

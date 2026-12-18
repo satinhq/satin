@@ -143,3 +143,39 @@ it('owns those mouse events even when the tap placed no caret', () => {
   tap(fields[0]!)
   expect(webkitMousePress(fields[0]!).press.defaultPrevented).toBe(false)
 })
+
+it.each([50, 2200])('keeps search dismissed after holding Close for %i ms', duration => {
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const { fields, root } = fixture()
+  const editor = fields[0]!
+  editor.focus()
+  const close = document.createElement('button')
+  close.innerHTML = '<svg></svg>'
+  root.append(close)
+  const icon = close.firstElementChild!
+  const touch = { bubbles: true, pointerType: 'touch', pointerId: 7 }
+  icon.dispatchEvent(new PointerEvent('pointerdown', touch))
+  now += duration
+  icon.dispatchEvent(new PointerEvent('pointerup', touch))
+  editor.blur()
+  close.remove()
+  now += 30
+  const { press } = webkitMousePress(editor)
+  expect(press.defaultPrevented).toBe(true)
+  expect(document.activeElement).not.toBe(editor)
+  tap(editor)
+  expect(document.activeElement).toBe(editor)
+  expect(editor.selectionStart).toBe(3)
+})
+
+it('does not suppress editor focus after a cancelled button press', () => {
+  const { fields, root } = fixture()
+  const button = document.createElement('button')
+  root.append(button)
+  const touch = { bubbles: true, pointerType: 'touch', pointerId: 7 }
+  button.dispatchEvent(new PointerEvent('pointerdown', touch))
+  button.dispatchEvent(new PointerEvent('pointercancel', touch))
+  webkitMousePress(fields[0]!)
+  expect(document.activeElement).toBe(fields[0])
+})

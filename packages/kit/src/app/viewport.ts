@@ -14,7 +14,12 @@ import {
   snapshotHeld,
   snapshotPreludeActive,
 } from './resumeGeometry.ts'
-import { SATIN_VIEWPORT, resolveViewportFit, type ViewportFitPolicy } from './viewportValue.ts'
+import {
+  SATIN_VIEWPORT,
+  resolveViewportFit,
+  supportsStatusColumn,
+  type ViewportFitPolicy,
+} from './viewportValue.ts'
 
 const viewportSizeProperties = ['--satin-viewport-width', '--satin-viewport-height'] as const
 
@@ -38,7 +43,8 @@ export function readLayoutViewport(
   doc: Document | undefined = typeof document === 'undefined' ? undefined : document,
   win: Window = window,
 ): Readonly<{ width: number; height: number }> {
-  const isDefault = doc === (typeof document === 'undefined' ? undefined : document) && win === window
+  const isDefault =
+    doc === (typeof document === 'undefined' ? undefined : document) && win === window
   const iw = win.innerWidth
   const ih = win.innerHeight
   if (
@@ -74,11 +80,7 @@ export function readLayoutViewport(
   return result
 }
 
-function applyViewportPolicy(
-  root: HTMLElement,
-  meta: HTMLMetaElement,
-  policy: ViewportFitPolicy,
-) {
+function applyViewportPolicy(root: HTMLElement, meta: HTMLMetaElement, policy: ViewportFitPolicy) {
   const { width, height } = readLayoutViewport()
   const fit = resolveViewportFit(
     policy,
@@ -89,6 +91,7 @@ function applyViewportPolicy(
     readKeyboardLayoutHeight(width, height),
     ADAPTIVE_LAYOUT_POLICY.horizontal.regularMinimum,
     ADAPTIVE_LAYOUT_POLICY.vertical.regularMinimum,
+    supportsStatusColumn(navigator.userAgent),
   )
   const content = SATIN_VIEWPORT.replace('viewport-fit=cover', `viewport-fit=${fit}`)
   if (meta.content !== content) meta.content = content
@@ -117,8 +120,7 @@ export function syncViewportPolicy(root: HTMLElement, policy: ViewportFitPolicy 
 function editing(root: HTMLElement) {
   if (root.dataset.satinKeyboard === 'visible') return true
   let active = document.activeElement as HTMLElement | null
-  while (active?.shadowRoot?.activeElement)
-    active = active.shadowRoot.activeElement as HTMLElement
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement
   return (
     !!active &&
     (active.isContentEditable ||
@@ -133,7 +135,8 @@ function editing(root: HTMLElement) {
 function switcherPicturesAnnounced() {
   const agent = navigator.userAgent
   const ios =
-    /iPhone|iPad|iPod/i.test(agent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    /iPhone|iPad|iPod/i.test(agent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   const standalone =
     (typeof window.matchMedia === 'function' &&
       window.matchMedia('(display-mode: standalone)').matches) ||
@@ -253,7 +256,9 @@ export function installViewportPolicy(
   const windowSettled = () => {
     const client = document.documentElement
     const agree = (inner: number, measured: number) => measured === 0 || measured === inner
-    return agree(window.innerWidth, client.clientWidth) && agree(window.innerHeight, client.clientHeight)
+    return (
+      agree(window.innerWidth, client.clientWidth) && agree(window.innerHeight, client.clientHeight)
+    )
   }
   const finishSettle = () => {
     if (!settling) return

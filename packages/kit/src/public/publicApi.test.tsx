@@ -3,6 +3,9 @@ import { Link, useOpenURL, type OpenURLAction } from '../web/openURL.tsx'
 import { frameworkStyleDeclarations } from '../../test/domStyles.ts'
 import { ScreenContentContext } from './screenChrome.tsx'
 import { Section } from '../list-form/ListForm.tsx'
+import { ProgressView } from '../controls/ProgressView.tsx'
+import { ColorPicker } from '../controls/ColorPicker.tsx'
+import { VStack } from '../content/content.tsx'
 import { generateSatinManifestJson } from '../app/definition.ts'
 import { ControlStyleProvider } from './controlStyle.tsx'
 import { Label } from './Label.tsx'
@@ -882,6 +885,60 @@ it('preserves the destructive role inside a toolbar group', () => {
   expect(document.querySelector('[data-satin-button-role=destructive]')?.textContent).toBe(
     'Grouped delete',
   )
+})
+
+it('keeps nested controls inside one cell and direct controls in their own grouped rows', () => {
+  function Home() {
+    return (
+      <Screen title="Accounts" titleDisplay="large">
+        <List id="accounts">
+          <Section header="Usage">
+            <NavigationLink<typeof routes>
+              to="detail"
+              value={<ProgressView aria-label="Accessory" />}
+            >
+              <VStack alignment="leading" spacing={8}>
+                Account name
+                <ProgressView value={42} total={100} aria-label="42% used" />
+                Weekly usage
+              </VStack>
+            </NavigationLink>
+            <LabeledContent
+              label="Colour"
+              value={<ColorPicker label="Pick" selection="#ff0000" onSelectionChange={() => {}} />}
+            />
+            <Toggle
+              label="Notify"
+              leading={<ProgressView aria-label="Syncing" />}
+              isOn={false}
+              onChange={() => {}}
+            />
+            <ProgressView value={0.3} aria-label="Overall" />
+            <ColorPicker label="Tint" selection="#ff0000" onSelectionChange={() => {}} />
+          </Section>
+        </List>
+      </Screen>
+    )
+  }
+  const routes = defineRoutes({
+    home: route(Home),
+    detail: route(() => <Screen title="Detail">Destination</Screen>),
+  })
+  act(() => {
+    root = runApp({
+      app,
+      routes,
+      navigation: defineNavigation(routes, { stack: { root: 'home' } }),
+    })
+  })
+  const list = document.querySelector('[data-satin-list="insetGrouped"]')!
+  const cell = '[data-satin-list-row-options]'
+  expect(list.querySelectorAll('[data-satin-row]')).toHaveLength(3)
+  expect(list.querySelectorAll('[data-satin-row] ' + cell)).toHaveLength(0)
+  expect(list.querySelectorAll(cell)).toHaveLength(2)
+  expect(list.querySelectorAll('button[data-satin-row] [role="progressbar"]')).toHaveLength(2)
+  expect(list.querySelector('[aria-label="Overall"]')?.closest(cell)).toBeTruthy()
+  expect(list.querySelector(cell + ' input[type=color]')).toBeTruthy()
 })
 
 it('forwards public row actions without losing button identity, semantics or navigation', () => {

@@ -534,7 +534,7 @@ function NavigationLinkBody<R extends Routes = RegisteredRoutes>({
           (typeof selectionIdentity === 'function'
             ? selectionIdentity(params)
             : selectionIdentity)),
-    !listSelection && pane === 'sidebar',
+    !listSelection && (pane === 'sidebar' || pane === 'content'),
   )
   const configuration = useControlStyle({
     disabled: 'disabled' in props ? Boolean(props.disabled) : undefined,
@@ -543,16 +543,18 @@ function NavigationLinkBody<R extends Routes = RegisteredRoutes>({
     const accepted = (navigation.push as (id: string, params?: unknown) => boolean)(to, params)
     // Split selection returns void; only an explicit false rejects navigation. Unlike an
     // arbitrary Button action, a destination link also selects its identified List row.
-    if (accepted !== false && pane === 'sidebar' && listSelection) item?.select()
+    if (accepted !== false && (pane === 'sidebar' || pane === 'content') && listSelection)
+      item?.select()
     // Whether it pushed (press/pushHighlight.ts).
     return accepted !== false
   }
   return list ? (
     // A row outside a sidebar stays highlighted while the screen it pushes covers it.
-    <PushHighlightContext value={pane !== 'sidebar'}>
+    <PushHighlightContext value={pane !== 'sidebar' && pane !== 'content'}>
       <Rows.NavigationRow
         {...props}
         {...{ swipeActions, contextMenu }}
+        trailing={pane === 'content' ? false : undefined}
         buttonProps={{ 'aria-current': selected ? 'page' : undefined }}
         label={children}
         leading={

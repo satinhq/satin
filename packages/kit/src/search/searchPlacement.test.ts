@@ -24,6 +24,18 @@ describe('search placement by device idiom', () => {
       }),
     ).toBe('navigationBarToolbar')
   })
+  it.each(['phone', 'pad'] as const)(
+    'keeps content defaults separate from explicit %s placement',
+    idiom => {
+      const content = { ...screen, compact: false, idiom, pane: 'content' as const }
+      expect(resolveSearchPlacement(undefined, content)).toBe('toolbar')
+      expect(resolveSearchPlacement('automatic', content)).toBe('toolbar')
+      expect(resolveSearchPlacement('navigationBarDrawer', content)).toBe('navigationBarDrawer')
+      expect(resolveSearchPlacement('toolbar', content)).toBe(
+        idiom === 'pad' ? 'navigationBarToolbar' : 'toolbar',
+      )
+    },
+  )
   it('places automatic sidebar search below the sidebar toolbar', () => {
     expect(resolveSearchPlacement(undefined, { ...screen, idiom: 'pad', pane: 'sidebar' })).toBe(
       'navigationBarDrawer',

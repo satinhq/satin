@@ -23,7 +23,7 @@ import {
 } from '../press/contactReceipt.ts'
 import { focusFromFramework } from '../focus/programmaticFocus.ts'
 import { NavigatorContext, ScreenContext } from '../navigation/navigationContext.tsx'
-import type { NavigatorStore } from '../navigation/store.ts'
+import { navigationChromeOf, stackedOver, subscribeNever } from './searchChrome.ts'
 import { SymbolImage } from '../symbols/Symbol.tsx'
 import { TextField } from '../text-input/TextField.tsx'
 import { searchScopesForText, validateSearchPresentation, type Searchable } from './searchable.ts'
@@ -313,33 +313,6 @@ function PhoneSearchDrawer({
 }
 
 const closeContactOwner = {}
-
-function navigationChromeOf(element: HTMLElement) {
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    const header = node.querySelector<HTMLElement>(':scope > [data-satin-navigation-chrome]')
-    if (header) {
-      const edge = node.querySelector<HTMLElement>(':scope > [data-satin-navigation-edge-host]')
-      return { header, edge }
-    }
-  }
-  return { header: null, edge: null }
-}
-
-const subscribeNever = () => () => {}
-
-/** A screen entering, settled or leaving over this one in its pane (a split sidebar has none). */
-function stackedOver(
-  navigator: NavigatorStore | undefined,
-  key: string | undefined,
-  scroller: HTMLElement | null,
-) {
-  if (!navigator || !key) return false
-  const pane = scroller?.closest<HTMLElement>('[data-satin-screen-container]')?.dataset.satinPane
-  if (pane === 'sidebar') return false
-  const entries = navigator.getState().entries
-  const index = entries.findIndex(entry => entry.key === key)
-  return index >= 0 && index < entries.length - 1
-}
 
 /** This screen's own title layer and toolbar in the shared bar. */
 function ownBarParts(header: HTMLElement | null, key: string | undefined) {

@@ -752,6 +752,16 @@ test('Symbol-only Button actions require a control name', () => {
 
 test('rejects private framework variable reads in CSS and app inline styles', () => {
   const id = 'no-private-css-variable'
+  const color = violations(
+    'app.css',
+    '.chart-scale { color: var(--satin-secondary-label, #8a8a8e); }',
+    id,
+  )
+  assert.equal(color.length, 1)
+  assert.match(color[0].message, /semanticColor\(\)/)
+  assert.match(color[0].message, /systemColor\(\)/)
+  flags('app.tsx', '<div style={{ color: "var(--satin-secondary-label, #8a8a8e)" }} />', id)
+  clean('app.tsx', '<div style={{ color: semanticColor("secondaryLabel") }} />', id)
   flags('app.css', '.jump { bottom: var(--satin-scroll-inset-bottom, 0px) }', id)
   flags('app.tsx', '<div style={{ paddingBottom: "var(--satin-inset-bottom)" }} />', id)
   flags('app.ts', 'const style = `bottom: var(--satin-scroll-${edge});`', id)

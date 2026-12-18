@@ -8,7 +8,7 @@ export function resolveSearchPlacement(
   placement: SearchFieldPlacement | undefined,
   screen: Readonly<{
     idiom?: DeviceIdiom
-    pane?: 'stack' | 'sidebar' | 'detail'
+    pane?: 'stack' | 'sidebar' | 'content' | 'detail'
     compact: boolean
     bottomBarItems: boolean
     searchToolbarItem: boolean
@@ -17,10 +17,11 @@ export function resolveSearchPlacement(
   }>,
 ): 'navigationBarDrawer' | 'toolbar' | 'navigationBarToolbar' {
   if (placement === 'navigationBarDrawer') return 'navigationBarDrawer'
+  if (screen.idiom === 'pad' && placement === 'toolbar') return 'navigationBarToolbar'
+  if (screen.pane === 'content') return 'toolbar'
   // iPad remains iPad in a narrow window. Sidebar search belongs below its own
   // toolbar; an explicit toolbar request always stays in the trailing slot.
   if (screen.idiom === 'pad') {
-    if (placement === 'toolbar') return 'navigationBarToolbar'
     return screen.pane === 'sidebar' ? 'navigationBarDrawer' : 'navigationBarToolbar'
   }
   if (placement === 'toolbar' || screen.searchToolbarItem) {

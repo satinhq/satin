@@ -210,6 +210,17 @@ Explain the notification's value before showing `NotificationPermissionExplainer
 
 Use an authenticated HTTPS relay on your deployment. Match closed route rules on client and server. `runApp` owns routing and retries refused transitions when navigation becomes available. A tap uses the current stack or a declared tab; it never reloads an existing app. Send visible title/body/route payloads only, never badge-only pushes or arbitrary destination URLs. Keep the single generated worker. Show denial and retry states; subscription loss or key rotation needs an explicit Enable action. A send receipt and a badge API success do not prove display.
 
+## Testing a deployment
+
+1. For fast Safari-tab checks, set `advanced.updateProfile` to `'preview'` in the app definition and rebuild. Preview can reload during a session. For installed testing, restore `'release'`, leave the dev menu and strict glass disabled, then rebuild and deploy.
+2. On the iPhone simulator, open the deployed HTTPS URL in Safari. Choose Share (under the page menu on some versions), then Add to Home Screen (under View More if needed). Keep Open as Web App enabled, tap Add and launch from the icon. A release build showing installation instructions in Safari is expected.
+3. After redeploying, save edits and leave the app open online while the update downloads. Swipe only that app away in the app switcher and reopen the same icon. A background resume can keep the previous build. Verify a change unique to the new revision in the running app. Keep the icon and website data in place.
+4. Time first installation separately from a cached reopen. For a slow launch, record the build, connection, elapsed time, failed requests and whether the app reached its first screen.
+
+**Optional diagnostics.** A normal release has no test menu. Building with `SATIN_DEV_MENU=1` also enables strict glass. On a simulator without WebGPU, expect a glass error instead of the release build’s CSS fallback. Use a separate deployment for these diagnostics and verify launch and updates on the normal release.
+
+In that diagnostic build, hold two fingers still for one second outside editors and selectable text to see Commit and Build ID. Use Check for update, then Apply update now when available. Reserve Force update for recovery with a reachable deployment. It removes the app's generated shell caches and registers the worker again.
+
 ## Before calling the app done
 
 - Run `npm run build`, including typecheck, lint and the production build. State any unavailable check.

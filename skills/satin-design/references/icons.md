@@ -26,15 +26,16 @@ failure have their own states.
 
 ## The app icon
 
-The icon is the first thing people see. A good default:
+A brand's own icon always wins. If the app has one, use it.
 
-- one simple, recognisable glyph or shape, centered;
-- a solid single-color background, filling the whole square (iOS applies the mask; don't round
-  the corners yourself or leave transparent edges);
-- no text, no photos, no fine detail that vanishes at small sizes;
-- provide the sizes in `defineApp` `icons` (180, 192 and 512 pixel PNGs).
+If it has none, or the user asks for one, follow [app-icon.md](app-icon.md). It covers finding an
+idea, drawing it as an SVG with depth, and what iOS does to the icon.
 
-iOS 27 can render Home Screen icons dark, clear or tinted, and builds those versions from your one
-icon. A solid background with a simple glyph converts cleanly; busy artwork does not.
+In both cases:
 
-A brand's own icon always wins over this default.
+- fill the whole square with the background. iOS rounds the corners, and transparent areas turn
+  black;
+- give the build one source: `icons: { source: '/icon.svg' }` in `defineApp`, or a square PNG of at
+  least 512 pixels;
+- prefer a solid background with no shadow or glow around the symbol. iOS builds the Dark, Clear and
+  Tinted versions from this one picture, and the build warns when that will probably go wrong.

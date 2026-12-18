@@ -98,6 +98,7 @@ NavigationLink uses `to` and `params`. The framework owns the in-memory stack an
 
 | Prop | Type | Description |
 | --- | --- | --- |
+| `columns` | `2` or `3` | Defaults to two. Use three to keep a list beside the selected detail. |
 | `tab` | `TabId` | Selects a declared primary tab. |
 | `modal` | `true` | NavigationStack can own a modal stack. |
 | `root` | `RouteId` | Required only for a modal stack. |
@@ -138,5 +139,22 @@ selection directly; it receives the same sidebar treatment.
 ```
 
 A controlled List binding owns selection when it contains NavigationLinks too. Activating a link
-updates its ForEach row selection. Programmatic navigation should update the binding as well. For mailbox → message list → message detail, retain the
-mailbox as the sidebar identity while message selection belongs to the detail column.
+updates its ForEach row selection. Programmatic navigation should update the binding as well.
+
+## Keeping a list beside its detail
+
+For a folder, message list and reader, render `<NavigationSplitView columns={3} />`.
+Use the folder screen as the root. A link in the folder screen selects the message list.
+A link in the list changes the reader while keeping the list mounted. Further links
+inside the reader push onto its own stack. Declare search on the list to place the
+field at the bottom of that column. An explicit search placement takes precedence.
+
+On narrower split views, use the sidebar button or swipe in from the leading edge
+to choose another folder. In compact windows, Back walks through the same screens
+one at a time. Returning to regular width restores the columns from that stack.
+
+On supported iPhone windows with a status column on the right, Satin can place
+Back and an icon-only bottom toolbar below the system indicators. Declare actions
+with `ToolbarItem placement="bottomBar"`. Satin keeps them horizontal when the
+window or controls need more room. When the software keyboard leaves too little
+space below the indicators, Satin hides the vertical actions until it closes.
