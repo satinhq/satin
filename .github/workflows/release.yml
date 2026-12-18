@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       manifest-sha256: ${{ steps.prepare.outputs.manifest-sha256 }}
+      artifact-name: npm-release-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,7 +49,7 @@ jobs:
   publish:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     environment: npm-publish
     permissions:
       contents: read
@@ -60,7 +61,8 @@ jobs:
           node-version: 24.22.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: npm-release-${{ github.run_id }}-${{ github.run_attempt }}
+          # A publish-only retry has a new run attempt but reuses the approved build.
+          name: ${{ needs.prepare.outputs.artifact-name }}
           path: artifacts
       - name: Validate approved artifacts and publish without lifecycle hooks
         env:
@@ -74,6 +76,7 @@ jobs:
           import assert from 'node:assert/strict'
           import { readFileSync } from 'node:fs'
           import { resolve } from 'node:path'
+          import { setTimeout as delay } from 'node:timers/promises'
           import { createHash } from 'node:crypto'
           import { execFileSync, spawnSync } from 'node:child_process'
           const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim().split('.').map(Number)
@@ -107,7 +110,7 @@ jobs:
           }
           function registryIntegrity(pkg) {
             const coordinate = `${pkg.name}@${pkg.version}`
-            const result = spawnSync('npm', ['view', coordinate, 'dist.integrity', '--json', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' })
+            const result = spawnSync('npm', ['view', coordinate, 'dist.integrity', '--json', '--prefer-online', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' })
             if (result.error) throw result.error
             if (result.status === 0) return JSON.parse(result.stdout)
             const error = result.stdout ? JSON.parse(result.stdout).error : undefined
@@ -123,6 +126,16 @@ jobs:
           })
           for (const pkg of missing) {
             execFileSync('npm', ['publish', archivePath(pkg), '--ignore-scripts', '--access', 'public', '--provenance', '--registry=https://registry.npmjs.org', '--tag', tag], { stdio: 'inherit' })
-            assert.equal(registryIntegrity(pkg), pkg.integrity)
+            // npm can accept a signed upload minutes before the registry serves it.
+            // Retry only a missing version. Never repeat the upload or ignore a mismatch.
+            for (let attempt = 0; ; attempt++) {
+              const integrity = registryIntegrity(pkg)
+              if (integrity !== null) {
+                assert.equal(integrity, pkg.integrity, `Published bytes differ for ${pkg.name}@${pkg.version}`)
+                break
+              }
+              if (attempt === 30) throw new Error(`${pkg.name}@${pkg.version} was uploaded but is not visible after five minutes`)
+              await delay(10_000)
+            }
           }
           JS
